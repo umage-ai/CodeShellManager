@@ -332,6 +332,22 @@ impl eframe::App for App {
     }
 }
 
+/// eframe's options for a window, with the graphics backend chosen for the platform. On Windows
+/// that is DX12 (GL as a fallback), not Vulkan, which wgpu would otherwise pick first: AMD's
+/// Vulkan driver (seen on a Radeon 840M) stalls about 2 s on every swapchain resize, so each
+/// maximize, restore or drag out of maximized froze the window for seconds. `WGPU_BACKEND`
+/// still overrides.
+fn native_options(viewport: egui::ViewportBuilder) -> eframe::NativeOptions {
+    #[allow(unused_mut)]
+    let mut options = eframe::NativeOptions { viewport, ..Default::default() };
+    #[cfg(windows)]
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
+        setup.instance_descriptor.backends =
+            eframe::wgpu::Backends::from_env().unwrap_or(eframe::wgpu::Backends::DX12 | eframe::wgpu::Backends::GL);
+    }
+    options
+}
+
 /// The monitors as winit reports them, in physical pixels. winit has no work area, so the full
 /// bounds stand in for it (a caption under a taskbar counts as reachable).
 fn monitors_of(event_loop: &ActiveEventLoop) -> Vec<MonitorArea> {
@@ -609,7 +625,7 @@ fn run_remote_window(args: &Args, host_id: String, fonts: FontSet) {
         .with_icon(std::sync::Arc::new(csm_ui::app::app_icon(64)));
     #[cfg(windows)]
     let viewport = viewport.with_decorations(false);
-    let options = eframe::NativeOptions { viewport: start.viewport(viewport, start.offscreen()), ..Default::default() };
+    let options = native_options(start.viewport(viewport, start.offscreen()));
     let monitors = Monitors::default();
     let created = Arc::new(AtomicBool::new(false));
     let (app_monitors, app_created) = (monitors.clone(), created.clone());
@@ -901,7 +917,7 @@ fn main() {
     // title bar draws the caption buttons and the edges resize). Elsewhere the OS frame stays.
     #[cfg(windows)]
     let viewport = viewport.with_decorations(false);
-    let options = eframe::NativeOptions { viewport: start.viewport(viewport, start.offscreen()), ..Default::default() };
+    let options = native_options(start.viewport(viewport, start.offscreen()));
     let shutdown = engine.clone();
     // The window opens where it was: the app's first frame restores the saved bounds against
     // these monitors (`csm_ui::placement`), which the event loop below keeps current.
