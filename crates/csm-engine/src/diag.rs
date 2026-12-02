@@ -399,16 +399,32 @@ mod tests {
 
     #[test]
     fn the_hook_writes_a_report_for_a_panic_on_a_thread_and_chains() {
-        // The only test that installs the hook (it is process-global); the thread's panic is
-        // joined, so the test itself does not fail.
+        // The only test that installs the hook, but the hook is process-global: while it is in,
+        // a panic in any other test (engine's `panicky` tool panics on purpose) also lands in
+        // this folder. So only this thread's reports count, and the hook is taken out at the end.
+        // The thread's panic is joined, so the test itself does not fail.
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static CHAINED: AtomicUsize = AtomicUsize::new(0);
+        const THREAD: &str = "diag-hook-test-doomed";
         let t = tempfile::tempdir().unwrap();
+        std::panic::set_hook(Box::new(|_| {
+            if std::thread::current().name() == Some(THREAD) {
+                CHAINED.fetch_add(1, Ordering::SeqCst);
+            }
+        }));
         install_panic_hook(Some(t.path().to_path_buf()), "test");
-        let r = std::thread::Builder::new().name("doomed".into()).spawn(|| panic!("kaboom")).unwrap().join();
+        let r = std::thread::Builder::new().name(THREAD.into()).spawn(|| panic!("kaboom")).unwrap().join();
+        drop(std::panic::take_hook());
         assert!(r.is_err());
-        let logs = crash_logs(t.path());
-        assert_eq!(logs.len(), 1);
-        let text = std::fs::read_to_string(&logs[0]).unwrap();
-        assert!(text.contains("thread: doomed") && text.contains("message: kaboom") && text.contains("backtrace:"), "{text}");
+        assert_eq!(CHAINED.load(Ordering::SeqCst), 1, "the previous hook did not run");
+        let ours: Vec<String> = crash_logs(t.path())
+            .iter()
+            .map(|p| std::fs::read_to_string(p).unwrap())
+            .filter(|text| text.contains(&format!("thread: {THREAD}\n")))
+            .collect();
+        assert_eq!(ours.len(), 1, "{ours:#?}");
+        let text = &ours[0];
+        assert!(text.contains("message: kaboom") && text.contains("backtrace:"), "{text}");
     }
 
     #[test]
