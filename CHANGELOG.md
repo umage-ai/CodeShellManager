@@ -13,15 +13,23 @@ replaces 0.x: winget and Chocolatey upgrade it like any other release.
 
 ### Upgrading from 0.x
 
-- 2.0 keeps its data in its own folder and never writes to 0.x's (`%AppData%\CodeShellManager`).
-- On first start, with no sessions yet, **Import from CodeShellManager 0.x** brings 0.x's
-  sessions and groups across, asleep: nothing starts until you wake it.
-- *Import notes from CodeShellManager 0.x…* (palette) brings the per-folder notes from 0.x's
-  `output.db`, read-only; a newer note wins.
-- Settings: export a `.csm` backup in 0.x and use *Import setup* in 2.0. It previews the change,
-  keeps your API key if the backup's is blank, and adopts the backup's Open with list only if you
-  tick it. A 2.0 export can be read by 0.x's Import.
-- Not carried over: 0.x's search history (`output.db` output). 2.0 starts a new index.
+The step-by-step guide, including how to go back to 0.11, is [docs/upgrading.md](docs/upgrading.md).
+
+- 2.0 keeps its data in its own folder (`%AppData%\CodeShellManager2`) and never writes to 0.x's
+  (`%AppData%\CodeShellManager`), which it only reads.
+- **On the first start, 2.0 imports 0.x by itself**: sessions and groups (they arrive asleep, so
+  nothing starts until you wake one), the per-folder notes from 0.x's `output.db`, and the settings
+  that mean the same in 2.0 (theme, default folder and command, launch commands, restore and
+  resume, the Claude launch stagger, the close warning, notifications, git branch, Windows Terminal
+  profiles, group view, the status probe, terminal font size). 0.x's Open with list is only
+  offered: a card, *Use these editors from CodeShellManager 0.x?*, asks once. The palette commands
+  *Import from CodeShellManager 0.x…* and *Import notes from CodeShellManager 0.x…* do the same by
+  hand later; they add what is missing and keep what is there (a newer note wins).
+- Not carried over: 0.x's search history (`output.db` output; 2.0 starts a new index), the API
+  key (nothing in 2.0 uses it), the xterm.js font settings, window positions and 0.x's layouts.
+- A `.csm` backup from 0.x still imports with *Import setup*, but that **replaces** the sessions
+  you have (they move to Recently closed). After the automatic import you do not need it. A 2.0
+  export can be read by 0.x's Import.
 - No WebView2 runtime or .NET is needed any more.
 - **CodeShellManager 2 installs under `C:\Program Files\umage.ai\`** (`umage.ai\CodeShellManager`;
   the beta in `umage.ai\CodeShellManager Beta`), so the company name reads "umage.ai" everywhere.
@@ -34,6 +42,12 @@ replaces 0.x: winget and Chocolatey upgrade it like any other release.
 - **Check for updates**, as in 0.x: once a day the app asks GitHub whether a newer release is
   out and shows "Update available" in the title bar, which opens the release page. Nothing is
   downloaded. Settings › General › Updates turns it off and has *Check now*.
+- **The beta runs beside the release.** *CodeShellManager Beta* has its own install folder, data
+  folder (`%AppData%\CodeShellManager2-Beta`) and Start menu entry. On its first start it copies the
+  release's data once (sessions, notes, add-ons; not remote access, paired devices or the Claude
+  config backups), and from then on the two never share anything. Installing the release removes a
+  beta; if the release has no data of its own yet, its first start offers *Import from the beta* for
+  the beta's sessions and groups.
 
 ### New
 
@@ -94,7 +108,7 @@ replaces 0.x: winget and Chocolatey upgrade it like any other release.
   selection, F2 renames the focused row or group, Left and Right collapse and expand a group.
   `Ctrl+PgUp`/`Ctrl+PgDn` switch the add-on screen tab (with one open) and `Ctrl+Alt+PgUp`/`Ctrl+Alt+PgDn` the rail tab.
 - **Layouts per group**: Focus, Side by side (pins), Overview (every live session as a live
-  mini-terminal), Board, Grid (presets or custom up to 6×6) and Free (split tree with draggable
+  mini-terminal), Board, Grid (presets or custom up to 8×8, the last few custom sizes remembered) and Free (split tree with draggable
   dividers, floating panes, panes torn off into their own window).
 - **Groups in their own window**, with their own layout; closing the window docks the group back.
 - **Group views**: a rail of group tabs (`Ctrl+1…9`), collapsible headers, or flat.
@@ -102,13 +116,45 @@ replaces 0.x: winget and Chocolatey upgrade it like any other release.
   notes, run-output and git drawers.
 - **Docs tab**: the project's `CLAUDE.md`, `AGENTS.md`, `README.md` and related files, rendered as
   Markdown and refreshed when they change.
-- **Claude usage**: context-window fill per session (also as a chip in the sidebar), API-equivalent
-  cost today, in total and for subagents, cache hits, compactions; a cost summary per project in
+- **Claude usage**: context-window fill per session (also as a chip in the sidebar), and, with the
+  built-in **Claude usage** add-on turned on (Settings → Add-ons; off by default), API-equivalent
+  cost today, in total and for subagents, cache hits, compactions, a usage dashboard (ranges, per
+  day, session, project and model, cache-miss cost) and a cost summary per project in
   Settings → Usage.
 - **The Board**: tasks and agents in Backlog, Working, Needs you, Review, Idle and Done columns.
   Drag a task onto an agent to send it (after a confirm showing the exact prompt), accept or reopen
   it in Review. Each Claude session's card lists its subagents and workflow runs.
 - **Command palette** (`Ctrl+K`) over every command and every session.
+- **Crash reports and a log file.** If the app or `csm` panics, it writes
+  `%AppData%\CodeShellManager2\logs\crash-<UTC time>.log` (the newest 20 are kept). The app also
+  logs to `logs\codeshell.log`, which rotates at about 5 MB and keeps three files (`CSM_LOG` sets
+  the level). When the last run did not end with a normal quit, the next start says so once:
+  *CodeShellManager closed unexpectedly last time*, or *hit an internal error last time*, with the
+  path of the crash report. `csm doctor` warns while crash reports are saved and names the newest,
+  to attach to a bug report. The beta writes to `CodeShellManager2-Beta\logs`. A `--clean` run
+  leaves the log and the run marker alone.
+- **The search index stays bounded.** A closed session's output is dropped 30 days after it was
+  last seen, all output together stays under 1 GB (the oldest lines go first), and Claude usage rows
+  older than about 13 months are removed. Settings › General › Storage has the limits (`IndexMaxMb`,
+  `ClaudeUsageRetentionDays`), *Clean up now* and *Show sizes*; tools `storage_info` and
+  `storage_clean`.
+- **SSH sessions and localhost links.** A Ctrl+click on `localhost` or `127.x` in an SSH session
+  opens it through the session's configured port forward; with none, a card offers *Forward and
+  open* or *Copy link*. The Session tab lists the forwards with Stop. See
+  [docs/ssh-ports.md](docs/ssh-ports.md). An SSH session's menus hide the local-folder items (Open
+  folder, Open with, Open a shell here).
+- **Claude Code Remote Control** shows as a phone mark on the session's sidebar row and pane header;
+  a click opens its claude.ai link.
+- **Copy from Claude, cleanly**: *Copy last reply* (`Ctrl+Shift+C`) and *Copy reply…* copy a reply
+  or one of its code blocks from the transcript, as Claude wrote it; a selection copied from a
+  Claude pane loses Claude's markers and wrapping (`Ctrl+Alt+C` copies it as shown).
+- **Claude sessions follow a `/clear`**: the context fill, cost and resume move to the new
+  conversation (when the session is the only Claude session the app runs in that folder).
+- **Themes from add-on packs**: a pack lists colours, Settings › Appearance picks the dark and the
+  light theme, and an edited theme reloads live. Tools `theme_list` and `theme_set`.
+- **The inspector can be resized**: drag its left edge (up to 70% of the window); a double click
+  resets it.
+- **Open on GitHub** in the Git tab, for a repository whose remote is on github.com.
 - **Files and images into a remote session.** In a remote window, dropping files onto a pane, or
   pasting an image (Ctrl+V with an image on the laptop's clipboard), uploads them to the office over
   the encrypted link and pastes their office paths into the session, quoted for its shell. A progress
@@ -132,8 +178,10 @@ replaces 0.x: winget and Chocolatey upgrade it like any other release.
   Settings → MCP. Optionally offered to the Claude sessions the app starts (off by default).
 - **Add-ons**: declarative packs (agent launch profiles with status rules, run templates, slash
   presets, palette commands) and process add-ons (their own tools and screens), enabled only after
-  you see what they add. Samples ship with the app: Codex CLI, GitHub Copilot CLI, Gemini CLI, OpenCode, Review and Session
-  summary.
+  you see what they add. Samples ship with the app: Codex CLI, GitHub Copilot CLI, Gemini CLI,
+  OpenCode, Review, Session summary, Themes and Fun themes. A process add-on can also offer places
+  to open a session (shown as chips under SSH and WSL in the New session dialog, and in the palette)
+  and its own tab in the New session dialog with a form (`[[new_session]]`, docs/addons.md).
 - **Run commands from `package.json`**: a Node project gets one run command per script; MCP
   clients can add and edit run commands (with consent); a local dev server's URL opens as soon as
   it is listening.
@@ -155,7 +203,8 @@ replaces 0.x: winget and Chocolatey upgrade it like any other release.
 ### Kept from 0.x
 
 Local, SSH and WSL sessions; sleep and wake; restart (single, group, all); restore with Claude
-`--resume` and a launch stagger; full-text search over all output, including closed sessions;
+`--resume` and a launch stagger; full-text search over all output, including closed sessions
+(for 30 days after they were last seen);
 per-folder notes; run commands with `F5` / `Shift+F5`; git chip, fetch, fast-forward pull, switch
 branch and worktrees (read-mostly: no commit, push or merge); Open with… detection; Windows
 Terminal profile import; OSC 9001 shell integration; close warnings for busy sessions; Recently
@@ -170,6 +219,9 @@ file drop; Claude slash-command menu; `--clean`.
 - **Project docs** are read only from sessions' folders for MCP clients; links and network folders are refused. The Review add-on only works on repositories CSM knows (no network paths, at most 32 per caller).
 - **Add-on pack palette commands** may call only read-only and navigation tools, and a plugin screen button may open only its own add-on's screens.
 - **A terminal can set the clipboard (OSC 52) only while it is the focused session**, and a toast says which session did.
+- **The terminal holds up against hostile output** (SEC-1, SEC-2, SEC-30): over-long escape strings (titles, links, OSC payloads) are cut, a cell keeps at most 16 combining marks, and replies to the program are dropped once a backlog builds up. What you type is never dropped.
+- **Pasting** (SEC-28): pasting several lines into a program that did not ask for bracketed paste (a shell) asks first, since each line runs as it arrives; a paste is capped at 8 MiB; hidden (concealed) text is blanked in copies. A theme's font is checked before it is used and refused with a toast if it is broken (SEC-31).
+- **Consent cards come one at a time** (SEC-7, SEC-8, SEC-18, SEC-23, SEC-27), with "+N waiting", a cap on how many a client may queue, invisible characters shown, and a short delay before a button can be pressed so a held key cannot answer one.
 - **Paired devices are trusted per device** (SEC-9): a device you pair is not trusted unless you tick "Trust this device (no prompts)"; an untrusted device needs your approval on the office screen before it types into a session or starts a process, and cannot answer those approvals itself. Existing pairings were migrated as trusted. `peer_device_trust` (the app only) and a Trusted box per device change it.
 - **Remote access holds up better** (COR-19 to COR-26, COR-50, SEC-33 to SEC-39): a Wi-Fi flap or a listener restart no longer makes a remote window give up for good (it retries a silent close during the handshake five times before calling it a refusal); a reconnect starts each terminal's follower over, so half an old screen is never glued to a new one and a lost follower asks for a fresh screen instead of resuming; a connection gets its Welcome before it is sent anything else; an open pairing link is not replayed to the relay after it expired and is sent to a relay you set up after opening it; **you choose Viewer, Operator or Full when you allow a pairing** (Full by default); the office clamps the relay's announced rates so one frame always fits and sends control messages first; one stalled device no longer holds up the others (each connection has its own bounded queue and writer, and consent answers are capped); a host added without a name gets a short valid name; a device may hold up to four connections at once (the oldest beyond that is replaced) instead of a second one cutting off the first. Security: remote access that comes back at start says so ("Remote access resumed: N devices, listening on ..."), and a saved "every interface" choice is only honoured when its keyed hash (key in the keychain) shows this app wrote it, otherwise the office listens on this PC only until you confirm it in Remote access; the relay enrolment token is saved with its address and dropped if the address differs; the pre-authentication pool is separate for direct and relay connections, limited per address, evicts the oldest connection when full, expects the first frame within 3 s, and a pairing offer is no longer used up by anyone who saw its cleartext id; **each new pairing gets its own random relay routing token** (pairings made before keep the token derived from the device key until you pair again; an older laptop pairing with this office, or this laptop with an older office, falls back to that as well); the log records session-content reads and terminal subscriptions, counts repeats instead of writing them, and keeps five rotated files; keys are never written when the folder cannot be limited to your account, and the limit names your account by the SID of the process token, not by environment variables.
 
@@ -182,6 +234,15 @@ file drop; Claude slash-command menu; `--clean`.
 
 ### Fixed
 
+- **Resizing no longer freezes the window** (#200, #201). On Windows the app now draws with DX12
+  (GL as the fallback) instead of Vulkan, which wgpu picked first: AMD's Vulkan driver stalled about
+  2 s on every resize, so maximize and restore froze the window for seconds. On DX12 a resize takes
+  well under a tenth of a second. The `WGPU_BACKEND` environment variable still overrides the choice.
+- **Open folder uses your file manager.** It goes through the Shell's default verb, so a
+  replacement for Explorer (File Pilot, Directory Opus) opens it; Explorer is the fallback.
+- **The quit prompt counts only sessions that are really busy**: a running process that reports
+  working or waiting, or is printing. A quiet session with an old "needs you" alert, or one whose
+  process already ended, no longer makes the app ask.
 - **Suggestions fit the OS on Linux and macOS.** A fresh install's launch-command list offers `bash` on Linux and `zsh`, `bash` on macOS instead of `pwsh` and `cmd` (a saved list is never rewritten), and *Open a shell here* starts your login shell (`$SHELL`) rather than `pwsh`. WSL, which exists only on Windows, is gone from the new-session dialog (the *Where* row and Alt+R) and from the Open with settings; a WSL session restored from a Windows backup says it cannot start there instead of trying.
 
 - **An older pre-release can no longer silently replace a newer one** (SEC-48): the MSI records a build order (see `docs/release.md`, "Version scheme") and refuses to install an older build over it, with `ALLOWOLDER=1` as the way round it. Dev builds neither check nor record.
@@ -203,15 +264,16 @@ file drop; Claude slash-command menu; `--clean`.
 - **Overlapping add-on scans** install only the latest result (COR-34).
 
 ### Changed
+
 - **Restored sessions do not notify** (popups or screen-text alerts) until you have addressed them.
-- **`csm doctor`** reports its channel, the app id it looks for and which apps are published.
+- **`csm doctor`** reports its channel, the app id it looks for and which apps are published, and
+  any crash reports the app or `csm` saved.
 - Development (dispatch) builds are signed and verified like release builds.
 - **A slashed zero in the terminal**: at small sizes the dot inside the default font's `0` filled in and
   it read as an `8`. The default terminal font now draws `0` with a slash through it. A font you
+  chose yourself (`--font`) is drawn as designed.
 - **A Sleep button in the pane header**, left of Minimize: ends the process and keeps the session in the sidebar (`session_sleep`). A header too narrow for it leaves Sleep to the Actions menu.
 - **Starting a run that is already running shows it instead of restarting it.** Clicking a running run in the pane header, its dropdown, the Runs tab, the menus or the palette, or pressing `F5`, opens its output and leaves it running (the Run button reads "Running"). **Restart** is separate (`run_restart`, `Ctrl+Shift+F5`, a Restart row beside Stop) and asks first when the run has been going for more than a few seconds; the `run_start` tool no longer kills a running run.
-  chose yourself (`--font`) is drawn as designed.
-
 - **Quitting closes Claude sessions several at a time** (Settings > General > "Claude sessions closed at once when quitting", `QuitClaudeConcurrency`, default 4, 1 to 8). With about 70 Claude sessions a quit took 5 to 8 minutes; it now takes around a minute and a half. Claude rewrites `~/.claude.json` as it exits, so the quit keeps a copy of it first and restores that copy if the file is left unreadable (some individual updates to it can still be lost); set the number to 1 for the old one-at-a-time quit. The shutdown board says how many close at once and shows several rows closing together. See docs/quit.md.
 - The relay server (`csm-relay`) and the Phone remote add-on moved out of this repository to the private
   `umage-ai/csm-relay` repository, until they are released. The wire protocol CSM uses for its own
@@ -222,5 +284,7 @@ file drop; Claude slash-command menu; `--clean`.
 
 ### Platforms
 
-Windows 10 (1903 or later) and Windows 11, x64. macOS and Linux are coming: the code builds and
-its tests pass on both in CI, without packages yet.
+Windows 10 (1903 or later) and Windows 11, x64. macOS and Linux are not released yet: the release
+workflow builds test packages for both (a `.deb`, an AppImage and a tarball for x86_64 and
+aarch64 Linux, a universal `.dmg` for macOS), but they are not published, and a few gaps remain
+before they are (docs/distribution.md, "Runtime gaps").
