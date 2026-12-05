@@ -140,7 +140,8 @@ impl ScreenUi {
         if self.sent.len() >= SENT_MAX {
             self.sent.remove(0);
         }
-        self.sent.push((instance.to_owned(), e.clone()));
+        // What was sent is kept for tests and diagnostics; a secret's value never.
+        self.sent.push((instance.to_owned(), e.redacted()));
         self.awaiting.insert(instance.to_owned(), Await { rev, at: now });
     }
 }

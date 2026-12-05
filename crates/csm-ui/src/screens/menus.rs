@@ -121,6 +121,19 @@ fn is_local(s: &crate::model::SessionView) -> bool {
     s.kind != crate::model::Kind::Ssh
 }
 
+/// An awake SSH session's Reconnect now (`session_reconnect`: at once, also after a network
+/// change), and Stop retrying while it reconnects by itself (`session_reconnect_stop`).
+fn reconnect_entries(s: &crate::model::SessionView, sid: &serde_json::Value) -> Vec<Entry> {
+    if s.kind != crate::model::Kind::Ssh || s.status == Status::Asleep {
+        return Vec::new();
+    }
+    let mut v = vec![hinted("restart", "Reconnect now", "a fresh connection", tool("session_reconnect", sid.clone()))];
+    if s.reconnect.is_some() {
+        v.push(item("x", "Stop retrying", tool("session_reconnect_stop", sid.clone())));
+    }
+    v
+}
+
 /// A session whose folder git can read (local or WSL, on a branch): the worktree items apply.
 fn in_repo(s: &crate::model::SessionView) -> bool {
     s.branch.is_some() && s.kind != crate::model::Kind::Ssh
@@ -340,6 +353,7 @@ pub fn pane_menu(model: &UiModel, id: &str, keys: &Keymap) -> Vec<Entry> {
         hinted("moon", "Sleep", "keeps it in the sidebar", tool("session_sleep", sid.clone())),
         demo_status(id),
     ]);
+    v.extend(reconnect_entries(s, &sid));
     if s.accent_overridden {
         v.push(item("palette", "Reset accent colour", tool("session_accent_reset", sid.clone())));
     }
@@ -436,6 +450,7 @@ pub fn row_menu(model: &UiModel, id: &str, targets: &[String], keys: &Keymap) ->
     v.push(demo_status(id));
     v.push(Entry::Sep);
     v.push(item("restart", "Restart", tool("session_restart", sid.clone())));
+    v.extend(reconnect_entries(s, &sid));
     if s.status.is_live() {
         v.push(item("moon", "Sleep", tool("session_sleep", sid.clone())));
     } else {

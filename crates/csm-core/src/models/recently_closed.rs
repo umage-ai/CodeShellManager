@@ -53,6 +53,8 @@ pub struct RecentlyClosedEntry {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ssh_remote_argv: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ssh_reconnect: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub resume_rerun: bool,
 
     #[serde(deserialize_with = "nd")]
@@ -107,6 +109,7 @@ impl Default for RecentlyClosedEntry {
             ssh_config_file: String::new(),
             ssh_key_file: String::new(),
             ssh_remote_argv: Vec::new(),
+            ssh_reconnect: false,
             resume_rerun: false,
             wsl_distro: String::new(),
             wsl_user: String::new(),
@@ -166,6 +169,7 @@ impl RecentlyClosedEntry {
             ssh_config_file: s.ssh_config_file.clone(),
             ssh_key_file: s.ssh_key_file.clone(),
             ssh_remote_argv: s.ssh_remote_argv.clone(),
+            ssh_reconnect: s.ssh_reconnect,
             resume_rerun: s.resume_rerun,
             wsl_distro: s.wsl_distro.clone(),
             wsl_user: s.wsl_user.clone(),

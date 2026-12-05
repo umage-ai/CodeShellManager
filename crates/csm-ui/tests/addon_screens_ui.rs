@@ -159,6 +159,60 @@ fn a_click_sends_a_screen_event_and_a_typed_draft_survives_a_re_render() {
     assert_eq!(lock(&h.state().ui.screens).draft("i1", "name"), Some(""));
 }
 
+/// A `secret` text input: dots on screen, no value in the accessibility tree, nothing sent while
+/// typing, the draft emptied on submit, the real value only in the event to the add-on, and the
+/// UI's own record of sent events redacted.
+#[test]
+fn a_secret_field_is_masked_and_its_value_goes_only_to_the_add_on() {
+    const TYPED: &str = "sk-ant-oat01-UI-SECRET";
+    let root = json!({"type": "column", "children": [
+        {"type": "text", "key": "status", "text": "Paste the token"},
+        {"type": "text_input", "key": "token", "secret": true, "value": "plugin-sent-this", "placeholder": "Token", "submit_label": "Set token", "on_change": true}
+    ]});
+    let (mut h, handle) = app_with_screen(root);
+    h.get_by_label("Token").click();
+    h.step();
+    h.get_by_label("Token").type_text(TYPED);
+    settle(&mut h);
+    let node = h.get_by_label("Token");
+    let shown = node.accesskit_node().value().unwrap_or_default();
+    assert!(!shown.contains(TYPED) && !shown.contains("plugin-sent-this"), "masked: {shown:?}");
+    assert!(events(&handle).is_empty(), "nothing is sent while typing, even with on_change");
+    h.get_by_label("Set token").click();
+    settle(&mut h);
+    let sent = events(&handle);
+    assert_eq!(sent.len(), 1);
+    assert_eq!((sent[0].1.key.as_str(), sent[0].1.kind, &sent[0].1.value), ("token", EventKind::Submit, &json!({"value": TYPED})), "the add-on gets the value");
+    assert!(!format!("{:?}", sent[0].1).contains(TYPED), "its Debug form (a log line) does not");
+    let screens = lock(&h.state().ui.screens);
+    assert_eq!(screens.draft("i1", "token"), Some(""), "the field is empty after submit");
+    assert!(!format!("{:?}", screens.sent()).contains(TYPED), "the UI's record of sent events is redacted");
+    drop(screens);
+    // An empty field sends nothing.
+    h.get_by_label("Set token").click();
+    settle(&mut h);
+    assert_eq!(events(&handle).len(), 1);
+}
+
+/// `remote_open` for the add-on's own remotes and `session_new_dialog` (with a command) run
+/// directly; another add-on's remote draws disabled.
+#[test]
+fn buttons_open_the_add_ons_own_remotes_and_the_new_session_dialog() {
+    let root = json!({"type": "column", "children": [
+        {"type": "button", "label": "Open agent 1", "action": {"tool": "remote_open", "params": {"addon": "echo-test", "remote_id": "agent-1"}}},
+        {"type": "button", "label": "Open theirs", "action": {"tool": "remote_open", "params": {"addon": "other", "remote_id": "x"}}},
+        {"type": "button", "label": "Log in to Claude", "action": {"tool": "session_new_dialog", "params": {"command": "claude setup-token"}}}
+    ]});
+    let (mut h, _) = app_with_screen(root);
+    assert!(h.get_by_label("Open theirs").accesskit_node().is_disabled());
+    h.get_by_label("Open theirs").click();
+    h.get_by_label("Open agent 1").click();
+    h.get_by_label("Log in to Claude").click();
+    settle(&mut h);
+    assert_eq!(calls(&h, "remote_open"), vec![json!({"addon": "echo-test", "remote_id": "agent-1"})]);
+    assert_eq!(calls(&h, "session_new_dialog"), vec![json!({"command": "claude setup-token"})]);
+}
+
 #[test]
 fn a_busy_plugin_refuses_the_event_with_a_toast() {
     let (mut h, handle) = app_with_screen(demo_view());

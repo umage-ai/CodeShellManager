@@ -59,6 +59,43 @@ under **Ports** on the Session tab until the port is forwarded again or the sess
 `session_port_forwards` returns the same in `failures` (`remote_port`, `message`,
 `needs_prompt_free_login`).
 
+## Reconnect
+
+An SSH session can connect again by itself when the connection drops (a laptop lid closed, Wi-Fi
+changed, the far side restarted). It is off by default; turn it on per session with
+`ssh.reconnect: true` in `session_new` / `session_edit` (an add-on's remotes can set it in their
+`session` object). It is stored in `state.json` as `SshReconnect` and left out when off, so older
+files read as before. Pair it with a remote command that reattaches, such as
+`["tmux","new-session","-A","-s","main"]` and `resume: "rerun"`: the program keeps running on the
+far side and the new connection picks it up.
+
+- **When.** Only exit code **255** counts: that is ssh's own "connection lost or could not
+  connect". Any other exit (the remote program ended, you typed `exit`) leaves the session exited as
+  before, and so does every session without the flag.
+- **Reconnecting.** The session keeps its place, its pane and its screen (dimmed), and shows
+  "Reconnecting… (attempt 3, next in 8 s)" in the sidebar and on the pane, with **Reconnect now**
+  and **Stop retrying**. Over the remote-access wire it shows as starting.
+- **Backoff.** Attempts wait 1, 2, 4, 8, 16, 30 and then 60 seconds, and keep going every 60 s.
+  An attempt that stays up for a minute counts as connected, and the next drop starts again at 1 s.
+  The same command line is run every time, with no shell in between.
+- **The screen stays.** The last screen is carried into the new terminal before the new ssh prints
+  anything, so the pane never goes blank; tmux then redraws over it.
+- **Wake.** A jump of the wall clock against the monotonic clock (checked every 5 seconds in the
+  engine's tick, no thread and no OS hook) means the machine slept. Every waiting attempt runs at
+  once, and every live session with the flag (not held, not asleep) is reconnected at once, since
+  its TCP connection is most likely dead even if ssh has not noticed yet.
+- **Stops.** Stop retrying (`session_reconnect_stop`), putting the session to sleep, closing it,
+  restarting it and quitting the app end the retries. The add-on that owns the session can pause
+  them with `session_annotate` `reconnect: "hold"` (it knows its agent is stopped) and resume them
+  with `"go"`; the session then shows "Reconnect on hold". Nothing busy-loops: the waits are checked
+  on the engine's 100 ms tick and the UI repaints once a second only while it counts down.
+
+| tool | what | effects |
+|---|---|---|
+| `session_reconnect` | Connect again now: `session_id`, `force` (needed when the session is live and busy, since its connection is ended) | state, launch, network, may discard data |
+| `session_reconnect_all` | Every waiting, not held, reconnecting session now: `{reconnecting:[ids], held:[ids]}` | state, launch, network |
+| `session_reconnect_stop` | Stop retrying one session: `{stopped}` | state |
+
 ## Limits
 
 - Only SSH sessions have a remote host to forward from. The forward uses the session's ssh

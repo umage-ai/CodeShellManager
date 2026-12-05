@@ -369,6 +369,64 @@ fn events_become_notification_params() {
 }
 
 #[test]
+fn a_secret_input_never_holds_a_value_and_sends_only_on_submit() {
+    let t = ok(json!({"type": "column", "children": [
+        {"type": "text_input", "key": "token", "secret": true, "value": "sk-ant-oat01-PLUGINSENT", "placeholder": "Claude token",
+         "multiline": true, "on_change": true, "max_len": 200, "submit_label": "Set token", "reset": true},
+        {"type": "text_input", "key": "plain", "value": "visible"}
+    ]}));
+    let Some(Node { kind: Kind::TextInput { value, placeholder, multiline, on_change, secret, max_len, submit_label, reset }, .. }) = t.find("token") else { panic!() };
+    assert!(*secret);
+    assert_eq!(value, "", "a plugin cannot put a secret into the tree");
+    assert!(!*multiline && !*on_change, "one line, nothing sent while typing");
+    assert_eq!((placeholder.as_str(), *max_len, submit_label.as_deref(), *reset), ("Claude token", 200, Some("Set token"), true));
+    assert!(!format!("{t:?}").contains("PLUGINSENT"), "not kept anywhere in the tree");
+    let Some(Node { kind: Kind::TextInput { value, secret, .. }, .. }) = t.find("plain") else { panic!() };
+    assert_eq!((value.as_str(), *secret), ("visible", false), "secret is off by default");
+    // A secret of the wrong type is not a secret, like any other flag.
+    let t = ok(json!({"type": "text_input", "key": "x", "secret": "yes", "value": "v"}));
+    assert!(matches!(&t.root.kind, Kind::TextInput { secret: false, .. }));
+}
+
+#[test]
+fn a_secret_event_reaches_its_add_on_and_shows_nowhere_else() {
+    let e = ScreenEvent::secret_submit("token", "sk-ant-oat01-TYPED".to_owned());
+    assert_eq!((e.kind, e.secret), (EventKind::Submit, true));
+    // The message to the add-on that owns the screen carries it...
+    assert_eq!(e.params("i1", 3)["value"], json!({"value": "sk-ant-oat01-TYPED"}));
+    // ...and nothing else does: not its Debug form (log lines, test dumps, crash reports)...
+    let dbg = format!("{e:?}");
+    assert!(!dbg.contains("TYPED") && dbg.contains(REDACTED), "{dbg}");
+    // ...nor the copy CSM keeps of what it sent.
+    let kept = e.redacted();
+    assert!(!kept.params("i1", 3).to_string().contains("TYPED"));
+    assert_eq!(kept.value, json!({"value": REDACTED}));
+    // An ordinary event is kept and shown as it is.
+    let plain = ScreenEvent::new("name", EventKind::Submit, json!({"value": "Ada"}));
+    assert_eq!(plain.redacted(), plain);
+    assert!(format!("{plain:?}").contains("Ada"));
+}
+
+#[test]
+fn buttons_may_open_their_own_remotes_and_the_new_session_dialog() {
+    let open = |params: Value| action_policy(ADDON, "remote_open", &params);
+    assert_eq!(open(json!({"addon": ADDON, "remote_id": "agent:proj-3"})), ActionPolicy::Direct, "its own remote runs as the click");
+    for bad in [json!({"addon": "other", "remote_id": "x"}), json!({"remote_id": "x"}), json!({"addon": 5}), json!({"addon": ""}), json!({})] {
+        assert!(matches!(open(bad.clone()), ActionPolicy::Refused(_)), "{bad}");
+    }
+    // Only shows the dialog (with a folder and a command filled in): nothing starts.
+    assert_eq!(action_policy(ADDON, "session_new_dialog", &json!({"command": "claude setup-token"})), ActionPolicy::Direct);
+    // Starting a session from a button is still refused.
+    for t in ["session_new", "session_reconnect", "remote_list"] {
+        assert!(matches!(action_policy(ADDON, t, &json!({})), ActionPolicy::Refused(_)), "{t}");
+    }
+    let t = ok(json!({"type": "button", "label": "Open", "action": {"tool": "remote_open", "params": {"addon": "other", "remote_id": "a"}}}));
+    let Kind::Button(b) = &t.root.kind else { panic!() };
+    let Bind::Action(a) = &b.bind else { panic!() };
+    assert!(matches!(&a.policy, ActionPolicy::Refused(r) if r.contains("own add-on")), "{:?}", a.policy);
+}
+
+#[test]
 fn the_render_rate_gate_lets_thirty_a_second_through() {
     let mut g = RateGate::new();
     assert!(g.admit(1_000));

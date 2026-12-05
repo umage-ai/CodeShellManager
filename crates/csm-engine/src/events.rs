@@ -80,8 +80,12 @@ pub enum Event {
     /// The UI should open the New session dialog, with this folder filled in when there is one
     /// (`session_new_dialog`: Explorer's "Open in CodeShellManager"). The dialog only shows; the
     /// person starts the session.
+    /// `command`, when given, is filled into the dialog's command row (a screen button's
+    /// `session_new_dialog` with `command`); it is not run until the person starts the session.
     NewSessionRequested {
         folder: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
     },
 }
 

@@ -89,6 +89,12 @@ pub struct ShellSession {
     /// main`). Empty: `command` and `args` are the remote command, as before. Not in the WPF format.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ssh_remote_argv: Vec<String>,
+    /// Reconnect by itself when ssh loses the connection (exit 255): the session waits and tries
+    /// again with a backoff, and at once after the machine wakes (`csm_core::reconnect`). Set by
+    /// `session_new`'s `ssh.reconnect` (add-on remotes set it for agents that keep running
+    /// remotely). Not in the WPF format.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ssh_reconnect: bool,
 
     /// WSL distro name (matches `wsl -l -q`), e.g. "Ubuntu".
     #[serde(deserialize_with = "nd")]
@@ -173,6 +179,7 @@ impl Default for ShellSession {
             ssh_config_file: String::new(),
             ssh_key_file: String::new(),
             ssh_remote_argv: Vec::new(),
+            ssh_reconnect: false,
             wsl_distro: String::new(),
             wsl_user: String::new(),
             wsl_working_folder: String::new(),

@@ -16,7 +16,8 @@
 //! `screen/event` is remembered and answered with a new `screen/render` whose `status` shows it,
 //! except a few special keys: `patch` answers with a `screen/patch` of `status`, `badpatch` with a
 //! patch on the wrong base (CSM must answer `screen/refresh`, which gets a full render), `bad` with
-//! an over-cap tree (CSM must refuse it and answer `screen/error`), `flood` with 200 renders.
+//! an over-cap tree (CSM must refuse it and answer `screen/error`), `flood` with 200 renders,
+//! `token` (a secret field's submit) with a render that says only how long the value was.
 //! `screen/closed`, `screen/refresh` and `screen/error` are remembered; `echo-test.screen_state`
 //! reports everything it has seen. Mode `badopen` answers `screen/open` with an over-cap tree.
 //! Code and diff: an event with the key `showcode` is answered with a view that has a `code` node
@@ -161,6 +162,13 @@ fn main() {
                     "patch" => {
                         screen_rev.insert(instance.clone(), rev + 1);
                         send(&mut out, &line("screen/patch", json!({"instance": instance, "rev": rev + 1, "base": rev, "ops": [{"op": "replace", "key": "status", "node": {"type": "text", "key": "status", "text": format!("patched {}", rev + 1)}}]})));
+                    }
+                    "token" => {
+                        // A secret field's submit: kept (the log is how tests see it arrived) and
+                        // acknowledged without echoing it, as a well-behaved add-on does.
+                        screen_rev.insert(instance.clone(), rev + 1);
+                        let n = params["value"]["value"].as_str().map_or(0, |v| v.chars().count());
+                        send(&mut out, &line("screen/render", json!({"instance": instance, "rev": rev + 1, "root": view(&instance, &format!("token received ({n} characters)"))})));
                     }
                     "badpatch" => {
                         send(&mut out, &line("screen/patch", json!({"instance": instance, "rev": rev + 10, "base": rev + 5, "ops": []})));

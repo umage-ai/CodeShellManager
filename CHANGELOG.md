@@ -72,6 +72,23 @@ The step-by-step guide, including how to go back to 0.11, is [docs/upgrading.md]
   beta; if the release has no data of its own yet, its first start offers *Import from the beta* for
   the beta's sessions and groups.
 
+### Remote agents: reconnecting SSH sessions, secret inputs, more screen buttons
+
+- **SSH sessions can reconnect by themselves** (`ssh.reconnect: true` in `session_new` and
+  `session_edit`, or set by an add-on's remotes). When ssh loses the connection (exit code 255)
+  the session shows "Reconnecting… (attempt n, next in 8 s)" in the sidebar and on its pane, keeps
+  its screen, and tries again after 1, 2, 4 … seconds, then every 60 s. After the machine wakes
+  from sleep it reconnects at once. **Reconnect now** and **Stop retrying** are on the pane and in
+  the session's menu; the tools are `session_reconnect`, `session_reconnect_all` and
+  `session_reconnect_stop`. The add-on that owns a session can hold the retries
+  (`session_annotate` `reconnect: "hold"`). See docs/ssh-ports.md, "Reconnect".
+- **Secret text inputs in add-on screens** (`text_input` with `secret: true`): drawn as dots, no
+  copy, sent only on submit and only to the add-on that owns the screen, and never kept in the
+  screen tree, the snapshot, logs or the accessibility tree.
+- **Two more tools a screen button may run:** `remote_open` for the add-on's own remotes, and
+  `session_new_dialog`, which now takes an optional `command` that is filled into the New session
+  dialog's command row (nothing starts until you confirm).
+
 ### New
 
 - **"Open in CodeShellManager" in Explorer's right-click menu.** The installer adds an entry on

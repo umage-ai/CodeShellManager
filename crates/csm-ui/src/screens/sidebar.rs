@@ -1043,7 +1043,10 @@ fn row_at(ui: &mut Ui, app: &mut CsmApp, s: &SessionView, nested: bool, actions:
         live.iter().position(|x| x.id == s.id).is_some_and(|i| i as u32 >= r.done)
     });
     let status = if queued { Status::Starting } else { s.status };
-    let h = if selected { size::ROW + space::LG + space::XXS } else { size::ROW };
+    // The active row, and a reconnecting one ("Reconnecting… (attempt 2, next in 8 s)"), have a
+    // second line with the status.
+    let two_line = selected || s.reconnect.is_some();
+    let h = if two_line { size::ROW + space::LG + space::XXS } else { size::ROW };
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
     let asleep = s.status == Status::Asleep;
     // Live rows drag (onto a rail tab, a group header, or between rows); sleeping ones don't.
@@ -1099,6 +1102,10 @@ fn row_at(ui: &mut Ui, app: &mut CsmApp, s: &SessionView, nested: bool, actions:
     if status == Status::Working {
         icons::request_spinner_repaint(&child);
     }
+    if s.reconnect.as_ref().is_some_and(|r| r.next_at_ms.is_some()) {
+        // The countdown moves once a second.
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+    }
     let mut right = gx - space::SM;
     // Claude Code Remote Control is on: a quiet phone mark (opens the session's claude.ai link).
     if s.remote_control && !asleep {
@@ -1140,7 +1147,7 @@ fn row_at(ui: &mut Ui, app: &mut CsmApp, s: &SessionView, nested: bool, actions:
             kind_badge(&child, pos2(nr.max.x + space::XS, cy), b);
         }
     }
-    if selected {
+    if two_line {
         let y2 = rect.max.y - space::SM - space::XXS;
         let label = if queued { "Queued".to_string() } else { s.status_text() };
         let lr =

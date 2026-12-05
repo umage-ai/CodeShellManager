@@ -258,8 +258,9 @@ pub(super) fn node(ui: &mut Ui, cx: &mut Cx<'_>, n: &Node) {
         }
         Kind::Comment(c) => comment(ui, cx, &key, c),
         Kind::Button(b) => button(ui, cx, &key, b),
-        Kind::TextInput { value, placeholder, multiline, max_len, submit_label, on_change, reset } => {
-            text_input(ui, cx, &key, value, placeholder, *multiline, *max_len, submit_label.as_deref(), *on_change, *reset);
+        Kind::TextInput { value, placeholder, multiline, max_len, submit_label, on_change, reset, secret } => {
+            let opts = InputOpts { multiline: *multiline, max_len: *max_len, submit_label: submit_label.as_deref(), on_change: *on_change, reset: *reset, secret: *secret };
+            text_input(ui, cx, &key, value, placeholder, &opts);
         }
         Kind::Checkbox { label, checked } => {
             let mut c = *checked;
@@ -363,8 +364,21 @@ fn button(ui: &mut Ui, cx: &mut Cx<'_>, key: &str, b: &csm_core::addons::screen:
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn text_input(ui: &mut Ui, cx: &mut Cx<'_>, key: &str, value: &str, placeholder: &str, multiline: bool, max_len: usize, submit_label: Option<&str>, on_change: bool, reset: bool) {
+/// A `text_input`'s options (see `Kind::TextInput`).
+struct InputOpts<'a> {
+    multiline: bool,
+    max_len: usize,
+    submit_label: Option<&'a str>,
+    on_change: bool,
+    reset: bool,
+    secret: bool,
+}
+
+fn text_input(ui: &mut Ui, cx: &mut Cx<'_>, key: &str, value: &str, placeholder: &str, o: &InputOpts<'_>) {
+    if o.secret {
+        return secret_input(ui, cx, key, placeholder, o);
+    }
+    let InputOpts { multiline, max_len, submit_label, on_change, reset, .. } = *o;
     let t = cx.t;
     let id = (cx.info.instance.clone(), key.to_owned());
     let rev = cx.rev;
@@ -415,6 +429,39 @@ fn text_input(ui: &mut Ui, cx: &mut Cx<'_>, key: &str, value: &str, placeholder:
     }
     if submit {
         cx.event(key, EventKind::Submit, json!({"value": text_now}));
+    }
+}
+
+/// A masked `text_input` (`secret: true`): dots, no copy or cut (egui's password mode), and an
+/// accessible name that is the placeholder, never the text. What is typed stays in this draft only
+/// until it is submitted: it goes once, in the `submit` event to the add-on that owns the screen,
+/// and the draft is emptied at once. It never takes a value from the plugin, and sends nothing
+/// while typing.
+fn secret_input(ui: &mut Ui, cx: &mut Cx<'_>, key: &str, placeholder: &str, o: &InputOpts<'_>) {
+    let t = cx.t;
+    let id = (cx.info.instance.clone(), key.to_owned());
+    let draft = cx.st.drafts.entry(id).or_insert_with(|| super::Draft { text: String::new(), reset_rev: if o.reset { cx.rev } else { 0 }, change_at: None });
+    if o.reset && draft.reset_rev < cx.rev {
+        draft.text.clear();
+        draft.reset_rev = cx.rev;
+    }
+    let widget = egui::TextEdit::singleline(&mut draft.text).password(true).desired_width(f32::INFINITY);
+    let resp = ui.add(widget.hint_text(egui::RichText::new(placeholder).color(t.faint)).font(theme::regular(text::BODY)).char_limit(o.max_len).id_salt(("addon-input", &cx.info.instance, key)));
+    named(&resp, WidgetType::TextEdit, if placeholder.is_empty() { format!("Secret input: {key}") } else { placeholder.to_owned() });
+    let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let mut submit = enter && !draft.text.is_empty();
+    if let Some(label) = o.submit_label {
+        ui.add_space(space::XS);
+        if widgets::button(ui, ButtonKind::Primary, None, label, None).clicked() && !draft.text.is_empty() {
+            submit = true;
+        }
+    }
+    if submit {
+        // Taken out of the draft, not copied: the field is empty from now on.
+        let text = std::mem::take(&mut draft.text);
+        // egui keeps an undo history of the field: it goes too.
+        egui::text_edit::TextEditState::default().store(ui.ctx(), resp.id);
+        cx.out.push(super::Out::Event(csm_core::addons::screen::ScreenEvent::secret_submit(key, text)));
     }
 }
 

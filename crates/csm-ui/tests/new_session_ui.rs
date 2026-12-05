@@ -298,6 +298,31 @@ fn an_ssh_session_takes_a_key_file_and_a_typed_command() {
     assert_eq!(p["ssh"]["host"], "box");
 }
 
+/// `session_new_dialog` with a `command` (a screen's "Log in to Claude" button): a listed command
+/// is picked; any other goes in "Other…" typed in. Nothing starts until the person confirms.
+#[test]
+fn a_requested_command_fills_the_command_row() {
+    use csm_ui::screens::palette::{quick_commands, typed_command_index};
+    let mut b = backend(ThemeKind::Mocha);
+    b.model_mut().launch_commands = vec!["claude".into(), "codex".into()];
+    b.publish();
+    let mut h = harness(app_with(b));
+    settle(&mut h);
+    open_dialog(&mut h);
+    h.state_mut().fill_quick_command("codex");
+    let want = quick_commands(h.state()).iter().position(|c| c == "codex").unwrap();
+    assert_eq!(h.state().ui.quick.cmd, want, "a listed command is selected");
+    h.state_mut().fill_quick_command("claude setup-token");
+    assert_eq!(h.state().ui.quick.cmd, typed_command_index(h.state()), "another goes in Other…");
+    assert_eq!(h.state().ui.quick.typed_cmd, "claude setup-token");
+    settle(&mut h);
+    assert!(call_of(&h, "session_new").is_none(), "nothing starts by itself");
+    h.key_press(egui::Key::Enter);
+    settle(&mut h);
+    let p = call_of(&h, "session_new").expect("session_new on Enter");
+    assert_eq!((p["command"].as_str(), p["args"].as_str()), (Some("claude"), Some("setup-token")), "{p}");
+}
+
 #[test]
 fn a_narrow_window_still_shows_the_start_buttons_and_every_command() {
     let mut b = backend(ThemeKind::Mocha);

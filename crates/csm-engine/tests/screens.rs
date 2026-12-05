@@ -187,6 +187,28 @@ fn an_event_round_trips_and_a_rev_is_attached() {
 }
 
 #[test]
+fn a_secret_submit_reaches_its_add_on_and_nothing_else_keeps_it() {
+    const TYPED: &str = "sk-ant-oat01-ENGINE-SECRET";
+    let (h, _dir) = started("ok");
+    let i = open(&h);
+    wait_status(&h, &i, "opened");
+    let event = ScreenEvent::secret_submit("token", TYPED.to_owned());
+    assert!(!format!("{event:?}").contains(TYPED), "a log line of the event shows no value");
+    h.engine.screen_event(&i, event).unwrap();
+    wait_status(&h, &i, &format!("token received ({} characters)", TYPED.len()));
+    // The add-on that owns the screen got the value, in its `screen/event`…
+    let st = plugin_state(&h);
+    let ev = st["log"].as_array().unwrap().iter().find(|l| l["event"] == "token").cloned().unwrap();
+    assert_eq!((ev["kind"].as_str(), ev["value"]["value"].as_str()), (Some("submit"), Some(TYPED)));
+    // …and nothing CSM keeps or shows has it: the screen tree, the screen list, the snapshot.
+    let tree = h.engine.screens().tree(&i).unwrap();
+    assert!(!format!("{tree:?}").contains(TYPED));
+    assert!(!h.ok("screen_list", json!({})).data.to_string().contains(TYPED));
+    assert!(!format!("{:?}", h.engine.view()).contains(TYPED));
+    h.engine.shutdown();
+}
+
+#[test]
 fn a_keyed_patch_is_applied_and_a_wrong_base_makes_csm_ask_for_a_full_render() {
     let (h, _dir) = started("ok");
     let i = open(&h);

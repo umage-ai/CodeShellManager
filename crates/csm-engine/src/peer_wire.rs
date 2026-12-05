@@ -22,6 +22,9 @@ impl From<Status> for wire::Status {
             Status::Idle => wire::Status::Idle,
             Status::Asleep => wire::Status::Asleep,
             Status::Exited => wire::Status::Exited,
+            // Not in the wire vocabulary (an older remote window would refuse an unknown status):
+            // a remote window shows a reconnecting session as starting again, which it is.
+            Status::Reconnecting => wire::Status::Starting,
         }
     }
 }
@@ -206,7 +209,9 @@ impl From<&Event> for wire::Event {
             Event::ScreenChanged { instance } => wire::Event::ScreenChanged { instance: instance.clone() },
             Event::ScreenFocusRequested { instance } => wire::Event::ScreenFocusRequested { instance: instance.clone() },
             Event::SettingChanged { key, value } => wire::Event::SettingChanged { key: key.clone(), value: value.clone() },
-            Event::NewSessionRequested { folder } => wire::Event::NewSessionRequested { folder: folder.clone() },
+            // The command is not sent: a remote window cannot be asked to open the dialog (`session_new_dialog`
+            // refuses paired devices), and an older one would not know the field.
+            Event::NewSessionRequested { folder, .. } => wire::Event::NewSessionRequested { folder: folder.clone() },
         }
     }
 }
@@ -237,6 +242,8 @@ mod tests {
             assert_eq!(engine, wire, "{s:?}");
             assert_eq!(engine, json!(s.id()), "{s:?} is its own id");
         }
+        // The one engine status the wire does not carry goes as the nearest one it does.
+        assert_eq!(wire::Status::from(Status::Reconnecting), wire::Status::Starting);
     }
 
     #[test]
@@ -266,8 +273,8 @@ mod tests {
             Event::ScreenChanged { instance: "screen-1".into() },
             Event::ScreenFocusRequested { instance: "screen-1".into() },
             Event::SettingChanged { key: "ui_zoom".into(), value: json!(1.25) },
-            Event::NewSessionRequested { folder: Some("/work".into()) },
-            Event::NewSessionRequested { folder: None },
+            Event::NewSessionRequested { folder: Some("/work".into()), command: None },
+            Event::NewSessionRequested { folder: None, command: None },
         ];
         for e in &events {
             let engine: Value = serde_json::to_value(e).unwrap();

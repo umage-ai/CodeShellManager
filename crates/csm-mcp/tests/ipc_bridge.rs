@@ -422,7 +422,7 @@ fn the_explorer_handoff_goes_through_the_dialog_tool_and_starts_nothing() {
     let got = open_folder_in_running(opts(), &state, &folder_text).unwrap();
     assert!(matches!(&got, FolderHandoff::Opened(m) if m.contains("New session dialog")), "{got:?}");
     let seen: Vec<Event> = events.try_iter().collect();
-    assert!(seen.iter().any(|e| matches!(e, Event::NewSessionRequested { folder: Some(f) } if std::path::Path::new(f) == folder)), "{seen:?}");
+    assert!(seen.iter().any(|e| matches!(e, Event::NewSessionRequested { folder: Some(f), .. } if std::path::Path::new(f) == folder)), "{seen:?}");
     assert!(engine.view().sessions.is_empty(), "the dialog only shows; no session was started");
 
     // A hostile or vanished folder is refused (the window gets a toast), and no dialog opens.
