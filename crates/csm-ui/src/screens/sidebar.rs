@@ -725,6 +725,11 @@ fn inbox_row(ui: &mut Ui, model: &UiModel, s: &SessionView, order: &[Id], action
     }
 }
 
+/// The first of `long` and `short` that `fits`, or nothing. Pure.
+fn count_text(long: &str, short: &str, fits: impl Fn(&str) -> bool) -> Option<String> {
+    [long, short].into_iter().find(|s| fits(s)).map(str::to_string)
+}
+
 fn section_header(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     let t = Tokens::get(ui.ctx());
     let model = app.model.clone();
@@ -798,13 +803,19 @@ fn section_header(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     if model.group_mode != GroupMode::Rail {
         let live = model.sessions.iter().filter(|s| s.status.is_live()).count();
         let asleep = model.sessions.len() - live;
-        ui.painter().text(
-            pos2(seg.min.x - space::SM, cy),
-            Align2::RIGHT_CENTER,
-            format!("{live} live · {asleep} asleep"),
-            theme::mono(text::MONO_SM),
-            t.muted,
-        );
+        // Between the sort button and the view switch: the long count, the short one, or none
+        // (never under the buttons); the whole count is the tooltip when it is shortened.
+        let full = format!("{live} live · {asleep} asleep");
+        let room = seg.min.x - space::SM - (sr.max.x + space::SM);
+        let font = theme::mono(text::MONO_SM);
+        if let Some(shown) = count_text(&full, &format!("{live} · {asleep}"), |s| widgets::text_width(ui, s, font.clone()) <= room) {
+            let r = ui.painter().text(pos2(seg.min.x - space::SM, cy), Align2::RIGHT_CENTER, &shown, font, t.muted);
+            let resp = ui.interact(r, Id::new("sessions-count"), Sense::hover());
+            named(&resp, WidgetType::Label, full.clone());
+            if shown != full {
+                resp.on_hover_text(full);
+            }
+        }
     }
     ui.add_space(space::XXS);
 }
@@ -823,22 +834,15 @@ fn scope_header(ui: &mut Ui, app: &mut CsmApp, scope: &Scope, actions: &mut Vec<
         inline_field(ui, app, fr, "Rename group", "Group name", actions);
     } else {
         let name = model.scope_name(scope);
-        let nr = widgets::paint_text(
-            ui,
-            pos2(rect.min.x + space::XS + space::XXS, cy),
-            Align2::LEFT_CENTER,
-            &name,
-            semibold(text::BODY),
-            t.fg,
-            rect.width() - size::CONTROL_SM - space::XXL * 2.0,
-        );
-        ui.painter().text(
-            pos2(nr.max.x + space::XS + space::XXS, cy),
-            Align2::LEFT_CENTER,
-            format!("{live}/{}", ss.len()),
-            theme::mono(text::MONO_SM),
-            t.faint,
-        );
+        // The name and its count end before the group's ⋯ button.
+        let limit = rect.max.x - space::XS - if matches!(scope, Scope::Group(_)) { size::CONTROL_SM + space::XXS } else { 0.0 };
+        let count = format!("{live}/{}", ss.len());
+        let count_font = theme::mono(text::MONO_SM);
+        let gap = space::XS + space::XXS;
+        let name_x = rect.min.x + gap;
+        let name_w = (limit - widgets::text_width(ui, &count, count_font.clone()) - gap - name_x).max(0.0);
+        let nr = widgets::paint_text(ui, pos2(name_x, cy), Align2::LEFT_CENTER, &name, semibold(text::BODY), t.fg, name_w);
+        widgets::paint_text(ui, pos2(nr.max.x + gap, cy), Align2::LEFT_CENTER, &count, count_font, t.faint, (limit - nr.max.x - gap).max(0.0));
         if let Scope::Group(g) = scope {
             // Double-click the name to rename it in place.
             let hr = ui.interact(nr, Id::new(("scope-name", g.clone())), Sense::click());
@@ -906,41 +910,56 @@ fn headers_view(ui: &mut Ui, app: &mut CsmApp, rows: &mut Vec<SidebarRow>, actio
         let ch = Rect::from_min_size(pos2(rect.min.x + space::XXS, cy - icon::MD / 2.0), Vec2::splat(icon::MD));
         icons::paint(ui, ch, if collapsed { "chevR" } else { "chevD" }, icon::MD, t.fg2);
         let renaming = matches!(&scope, Scope::Group(g) if inline_is(app, &InlineTarget::Group(g.clone())));
+        let torn = model.group(&gid).is_some_and(|g| g.torn_off);
+        let torn_label = "Window 2";
+        let torn_w = widgets::text_width(ui, torn_label, theme::medium(text::TINY)) + icon::XS + space::SM + space::XS;
+        // What the right end shows (the window pill, or the layout icon of a group): the name and
+        // count end before it.
+        let right_w = if torn {
+            torn_w
+        } else if matches!(scope, Scope::Group(_)) {
+            icon::SM
+        } else {
+            0.0
+        };
+        let limit = rect.max.x - space::XS - right_w - space::XS;
+        let live = ss.iter().filter(|s| s.status.is_live()).count();
+        let count = format!("{live}/{}", ss.len());
+        let count_font = theme::mono(text::MONO_SM);
+        let count_w = widgets::text_width(ui, &count, count_font.clone()) + space::XS + space::XXS;
+        let name_x = ch.max.x + space::XS + space::XXS;
         let nr = if renaming {
             let fr = Rect::from_min_max(pos2(ch.max.x + space::XS, rect.min.y + space::XXS), pos2(rect.max.x - space::XL, rect.max.y - space::XXS));
             inline_field(ui, app, fr, "Rename group", "Group name", actions);
             fr
         } else {
-            widgets::paint_text(
-                ui,
-                pos2(ch.max.x + space::XS + space::XXS, cy),
-                Align2::LEFT_CENTER,
-                &name,
-                semibold(text::SMALL),
-                t.fg2,
-                rect.width() - space::XXL * 3.0,
-            )
+            let name_w = (limit - count_w - name_x).max(0.0);
+            widgets::paint_text(ui, pos2(name_x, cy), Align2::LEFT_CENTER, &name, semibold(text::SMALL), t.fg2, name_w)
         };
-        let live = ss.iter().filter(|s| s.status.is_live()).count();
-        let cr = ui.painter().text(
+        let cr = widgets::paint_text(
+            ui,
             pos2(nr.max.x + space::XS + space::XXS, cy),
             Align2::LEFT_CENTER,
-            format!("{live}/{}", ss.len()),
-            theme::mono(text::MONO_SM),
+            &count,
+            count_font,
             t.faint,
+            (limit - nr.max.x - space::XS - space::XXS).max(0.0),
         );
         if collapsed {
-            // A collapsed group still shows the glyph of any session in it that needs you.
+            // A collapsed group still shows the glyph of any session in it that needs you, as
+            // many as fit before the right end.
             let mut x = cr.max.x + space::XS + space::XXS;
             for s in ss.iter().filter(|s| s.status.needs_you() || s.status.unseen()) {
+                if x + icon::XS > limit {
+                    break;
+                }
                 icons::paint_status(ui, Rect::from_min_size(pos2(x, cy - icon::XS / 2.0), Vec2::splat(icon::XS)), s.status, icon::XS);
                 x += icon::XS + space::XXS;
             }
         }
-        let torn = model.group(&gid).is_some_and(|g| g.torn_off);
         if torn {
-            let label = "Window 2";
-            let w = widgets::text_width(ui, label, theme::medium(text::TINY)) + icon::XS + space::SM + space::XS;
+            let label = torn_label;
+            let w = torn_w;
             let wr = Rect::from_min_size(pos2(rect.max.x - space::XS - w, cy - size::COUNT / 2.0), vec2(w, size::COUNT));
             ui.painter().rect_filled(wr, CornerRadius::same(radius::pill()), Tokens::tint(t.blue, alpha::SOFT));
             icons::paint(
@@ -1204,6 +1223,14 @@ pub fn kind_badge(ui: &Ui, left_center: egui::Pos2, label: &str) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sessions_count_shortens_then_goes() {
+        let fits = |n: usize| move |s: &str| s.chars().count() <= n;
+        assert_eq!(count_text("2 live · 30 asleep", "2 · 30", fits(40)).as_deref(), Some("2 live · 30 asleep"));
+        assert_eq!(count_text("2 live · 30 asleep", "2 · 30", fits(10)).as_deref(), Some("2 · 30"));
+        assert_eq!(count_text("2 live · 30 asleep", "2 · 30", fits(3)), None);
+    }
 
     fn s(id: &str, parent: Option<&str>, worktree_of: Option<&str>, root: Option<&str>, status: Status) -> SessionView {
         SessionView {

@@ -16,7 +16,7 @@ use crate::git_model::{WorktreeRow, folder_key};
 use crate::icons;
 use crate::model::{SessionView, Status, UiModel, fuzzy};
 use crate::theme::{self, Tokens, icon, radius, size, space, text};
-use crate::widgets::{self, ButtonKind};
+use crate::widgets::{self, ButtonKind, middle_fit};
 
 /// The quick-open's folder-dialog button.
 const BROWSE: &str = "Browse…";
@@ -1141,33 +1141,6 @@ fn tab(ui: &mut Ui, icon_name: &str, label: &str, on: bool, max_w: f32, tip: &st
     }
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     if tip.is_empty() { resp } else { resp.on_hover_text(tip) }
-}
-
-/// `s` cut in the middle with `…` until `fits` accepts it: the start (a drive, a root) and the end
-/// (the folder itself) are what tell paths apart. Pure over `fits`, so it tests without a UI.
-fn middle_fit(s: &str, fits: impl Fn(&str) -> bool) -> String {
-    if fits(s) {
-        return s.to_string();
-    }
-    let chars: Vec<char> = s.chars().collect();
-    let n = chars.len();
-    let build = |keep: usize| -> String {
-        let head = keep / 3;
-        let tail = keep - head;
-        let h: String = chars.iter().take(head).collect();
-        let t: String = chars.iter().skip(n.saturating_sub(tail)).collect();
-        format!("{h}…{t}")
-    };
-    let (mut lo, mut hi) = (0usize, n);
-    while lo < hi {
-        let mid = (lo + hi).div_ceil(2);
-        if fits(&build(mid)) {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    build(lo)
 }
 
 /// A labelled single-line field of the connection form, `w` wide.

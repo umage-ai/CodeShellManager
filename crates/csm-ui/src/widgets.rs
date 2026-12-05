@@ -36,6 +36,60 @@ pub fn paint_text(ui: &Ui, pos: egui::Pos2, align: Align2, s: &str, font: FontId
     rect
 }
 
+/// Where [`fit_text`] cuts a text that does not fit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Elide {
+    /// `feature/long-bran…`: names, where the start tells them apart.
+    End,
+    /// `C:\GitHub\…\src\facets.ts`: paths, whose start (a drive, a root) and end (the file
+    /// itself) both matter.
+    Middle,
+}
+
+/// `s` cut in the middle with `…` until `fits` accepts it: the start (a drive, a root) and the end
+/// (the folder itself) are what tell paths apart. Pure over `fits`, so it tests without a UI.
+pub fn middle_fit(s: &str, fits: impl Fn(&str) -> bool) -> String {
+    if fits(s) {
+        return s.to_string();
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let n = chars.len();
+    let build = |keep: usize| -> String {
+        let head = keep / 3;
+        let tail = keep - head;
+        let h: String = chars.iter().take(head).collect();
+        let t: String = chars.iter().skip(n.saturating_sub(tail)).collect();
+        format!("{h}…{t}")
+    };
+    let (mut lo, mut hi) = (0usize, n);
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if fits(&build(mid)) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    build(lo)
+}
+
+/// One line of text, never wider than `max_w`: when it does not fit it is cut (at the end or in
+/// the middle, see [`Elide`]) with `…`, and the whole text is its tooltip. Screen readers get the
+/// whole text either way.
+pub fn fit_text(ui: &mut Ui, s: &str, font: FontId, color: Color32, max_w: f32, elide: Elide) -> Response {
+    let max_w = max_w.max(0.0);
+    let fits = text_width(ui, s, font.clone()) <= max_w;
+    let shown = if fits || elide == Elide::End { s.to_string() } else { middle_fit(s, |c| text_width(ui, c, font.clone()) <= max_w) };
+    let mut job = egui::text::LayoutJob::simple_singleline(shown, font, color);
+    // The middle cut already fits; this cuts the end (and anything still too wide).
+    job.wrap = egui::text::TextWrapping::truncate_at_width(max_w.max(1.0));
+    let galley = ui.ctx().fonts_mut(|f| f.layout_job(job));
+    let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x.min(max_w), galley.size().y), Sense::hover());
+    ui.painter().galley(rect.min, galley, color);
+    info(&resp, WidgetType::Label, s);
+    if fits { resp } else { resp.on_hover_text(s) }
+}
+
 /// Which way a 3D edge faces (`borders = "bevel"`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Edge {

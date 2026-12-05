@@ -9,7 +9,7 @@ use crate::app::{Action, CsmApp};
 use crate::icons;
 use crate::model::{InspectorTab, Kind, SessionView, Status};
 use crate::theme::{self, Tokens, icon, radius, semibold, size, space, text};
-use crate::widgets::{self, ButtonKind};
+use crate::widgets::{self, ButtonKind, Elide};
 
 /// How long a note waits after the last keystroke before it is saved (`note_set`).
 const NOTE_DEBOUNCE_S: f64 = 1.0;
@@ -100,6 +100,9 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
 
     let body = Rect::from_min_max(pos2(rect.min.x + space::MD, tabs.max.y + space::MD), pos2(rect.max.x - space::MD, rect.max.y - space::MD));
     ui.scope_builder(UiBuilder::new().max_rect(body), |ui| {
+        // Every tab fits its rows to the body's width (cut names, wrapped prose and button
+        // rows); the clip is the backstop, so nothing ever draws past the panel's edge.
+        ui.set_clip_rect(rect.intersect(ui.clip_rect()));
         ui.spacing_mut().item_spacing.y = space::SM;
         match tab {
             InspectorTab::Notes => notes(ui, app, &s, actions),
@@ -112,12 +115,26 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     });
 }
 
+/// The inspector's width and the most it may be dragged to, for a window body `body_w` wide whose
+/// part beside the sidebar is `work_w`. `stored` (a dragged or saved width) or the default, never
+/// under [`size::INSPECTOR_MIN`] and never over what leaves the panes [`size::INSPECTOR_PANES_MIN`]
+/// or [`size::INSPECTOR_MAX_FRACTION`] of the body. A window too small for both keeps the minimum.
+#[must_use]
+pub fn width(stored: Option<f32>, body_w: f32, work_w: f32) -> (f32, f32) {
+    let max_w = (body_w * size::INSPECTOR_MAX_FRACTION).min(work_w - size::INSPECTOR_PANES_MIN).max(size::INSPECTOR_MIN);
+    let w = match stored.filter(|w| w.is_finite()) {
+        Some(w) => w,
+        None => size::INSPECTOR.min(body_w * size::INSPECTOR_DEFAULT_FRACTION),
+    };
+    (w.clamp(size::INSPECTOR_MIN, max_w), max_w)
+}
+
 fn meta(ui: &mut Ui, icon_name: &str, s: &str) {
     let t = Tokens::get(ui.ctx());
-    ui.horizontal(|ui| {
+    ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = space::XS + space::XXS;
         icons::show(ui, icon_name, icon::SM, t.muted);
-        ui.label(egui::RichText::new(s).font(theme::regular(text::CAPTION)).color(t.muted));
+        ui.add(egui::Label::new(egui::RichText::new(s).font(theme::regular(text::CAPTION)).color(t.muted)).wrap());
     });
 }
 
@@ -202,16 +219,16 @@ fn session(ui: &mut Ui, app: &mut CsmApp, s: &SessionView, actions: &mut Vec<Act
         ui.label(egui::RichText::new(kind).font(theme::regular(text::SMALL)));
         ui.end_row();
         k(ui, "Command");
-        ui.label(egui::RichText::new(&s.command).font(theme::mono(text::MONO)));
+        widgets::fit_text(ui, &s.command, theme::mono(text::MONO), t.fg, ui.available_width(), Elide::End);
         ui.end_row();
         k(ui, "Folder");
-        ui.add(egui::Label::new(egui::RichText::new(&s.folder).font(theme::mono(text::MONO))).truncate()).on_hover_text(&s.folder);
+        widgets::fit_text(ui, &s.folder, theme::mono(text::MONO), t.fg, ui.available_width(), Elide::Middle);
         ui.end_row();
         k(ui, "Group");
-        ui.label(egui::RichText::new(group).font(theme::regular(text::SMALL)));
+        widgets::fit_text(ui, &group, theme::regular(text::SMALL), t.fg, ui.available_width(), Elide::End);
         ui.end_row();
         k(ui, "Accent");
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let (r, _) = ui.allocate_exact_size(Vec2::splat(space::MD), Sense::hover());
             ui.painter().rect_filled(r, CornerRadius::same(radius::sm().saturating_sub(1)), t.accent(s.accent));
             if s.accent_overridden {
@@ -231,27 +248,25 @@ fn session(ui: &mut Ui, app: &mut CsmApp, s: &SessionView, actions: &mut Vec<Act
     widgets::caps(ui, "Program status (OSC 7501)");
     widgets::card_frame(&t).inner_margin(egui::Margin::symmetric(space::MD as i8, space::ROW_X as i8)).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            icons::status(ui, s.status, icon::SM);
-            ui.label(egui::RichText::new(s.status_text()).font(semibold(text::SMALL)));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(
-                    egui::RichText::new(if s.is_claude() { "root · claude" } else { "root · heuristic" })
-                        .font(theme::regular(text::CAPTION))
-                        .color(t.muted),
-                );
-            });
-        });
-        if s.is_claude() && s.status.is_live() {
-            for (st, what, tag) in [(Status::Working, "Background: npm test", "task-2"), (Status::Done, "Explore agent", "task-1 · 2 min")] {
-                ui.horizontal(|ui| {
-                    ui.add_space(space::LG + space::XXS);
-                    icons::status(ui, st, icon::SM);
-                    ui.label(egui::RichText::new(what).font(theme::regular(text::SMALL)));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(egui::RichText::new(tag).font(theme::regular(text::CAPTION)).color(t.muted));
+        // Each row: the tag keeps its room at the right, the text before it is cut to what is left.
+        let status_row = |ui: &mut Ui, indent: f32, st: Status, what: &str, font: egui::FontId, tag: &str| {
+            ui.horizontal(|ui| {
+                ui.add_space(indent);
+                icons::status(ui, st, icon::SM);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let tag_font = theme::regular(text::CAPTION);
+                    let tag_w = (ui.available_width() / 2.0).max(0.0);
+                    widgets::fit_text(ui, tag, tag_font, t.muted, tag_w, Elide::End);
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        widgets::fit_text(ui, what, font, t.fg, ui.available_width(), Elide::End);
                     });
                 });
+            });
+        };
+        status_row(ui, 0.0, s.status, &s.status_text(), semibold(text::SMALL), if s.is_claude() { "root · claude" } else { "root · heuristic" });
+        if s.is_claude() && s.status.is_live() {
+            for (st, what, tag) in [(Status::Working, "Background: npm test", "task-2"), (Status::Done, "Explore agent", "task-1 · 2 min")] {
+                status_row(ui, space::LG + space::XXS, st, what, theme::regular(text::SMALL), tag);
             }
         }
     });
@@ -300,16 +315,43 @@ fn ports(ui: &mut Ui, app: &mut CsmApp, s: &SessionView, actions: &mut Vec<Actio
         );
     }
     for f in rows {
+        // Stop keeps its room at the right; the address and where it goes wrap before it.
         ui.horizontal(|ui| {
-            if ui.link(egui::RichText::new(&f.url).font(theme::mono(text::MONO))).on_hover_text("Open this address on this computer").clicked() {
-                actions.push(Action::Tool("open_url", json!({"url": f.url})));
-            }
-            ui.label(egui::RichText::new(format!("→ port {} on {}", f.remote_port, f.destination)).font(theme::regular(text::CAPTION)).color(t.muted));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if widgets::button(ui, ButtonKind::Ghost, None, "Stop", None).clicked() {
                     actions.push(Action::Tool("session_port_unforward", json!({"session_id": s.id, "local_port": f.local_port})));
                 }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| {
+                    let link = egui::Link::new(egui::RichText::new(&f.url).font(theme::mono(text::MONO)));
+                    if ui.add(link).on_hover_text("Open this address on this computer").clicked() {
+                        actions.push(Action::Tool("open_url", json!({"url": f.url})));
+                    }
+                    let to = format!("→ port {} on {}", f.remote_port, f.destination);
+                    widgets::fit_text(ui, &to, theme::regular(text::CAPTION), t.muted, ui.available_width(), Elide::End);
+                });
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_width_stays_between_a_readable_column_and_the_panes_room() {
+        // 1280 wide beside the sidebar: the default, a drag to nothing, a drag to everything.
+        let (body, work) = (1280.0, 1280.0 - size::SIDEBAR);
+        let max = (body * size::INSPECTOR_MAX_FRACTION).min(work - size::INSPECTOR_PANES_MIN);
+        assert_eq!(width(None, body, work), (size::INSPECTOR, max));
+        assert_eq!(width(Some(1.0), body, work).0, size::INSPECTOR_MIN);
+        assert_eq!(width(Some(5000.0), body, work).0, max);
+        assert!(work - width(Some(5000.0), body, work).0 >= size::INSPECTOR_PANES_MIN);
+        // A narrow body: the default shrinks, never under the minimum.
+        assert_eq!(width(None, 700.0, 650.0).0, size::INSPECTOR_MIN);
+        // A window too small for both keeps the inspector readable; junk widths break nothing.
+        assert_eq!(width(Some(900.0), 400.0, 400.0), (size::INSPECTOR_MIN, size::INSPECTOR_MIN));
+        assert_eq!(width(Some(f32::NAN), body, work).0, size::INSPECTOR);
+        assert_eq!(width(None, f32::NAN, f32::NAN).0, size::INSPECTOR_MIN);
     }
 }

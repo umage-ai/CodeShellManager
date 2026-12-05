@@ -2740,13 +2740,9 @@ impl CsmApp {
         } else {
             let mut inspector_rect = None;
             if self.model.inspector.is_some() {
-                // Never narrower than a readable column. The default is at most 40% of the body;
-                // dragging the left edge may widen it to 70% (`inspector_panel_set`).
-                let max_w = (body.width() * 0.7).max(size::INSPECTOR_MIN);
-                let w = match self.ui.drags.inspector_w.or(self.model.inspector_width) {
-                    Some(w) => w.clamp(size::INSPECTOR_MIN, max_w),
-                    None => size::INSPECTOR.min((body.width() * 0.4).max(size::INSPECTOR_MIN)),
-                };
+                // Between a column every tab lays out in and what leaves the panes their room
+                // (`inspector_panel_set` keeps a dragged width).
+                let (w, max_w) = screens::inspector::width(self.ui.drags.inspector_w.or(self.model.inspector_width), body.width(), work.width());
                 let insp = Rect::from_min_max(pos2(body.max.x - w, body.min.y), body.max);
                 work.max.x = insp.min.x;
                 ui.scope_builder(UiBuilder::new().max_rect(insp), |ui| screens::inspector::show(ui, self, &mut actions));
