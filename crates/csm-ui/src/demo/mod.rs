@@ -1472,7 +1472,7 @@ impl Backend for DemoBackend {
         let out = match reply {
             // The fixture's folders are Windows paths, which the engine refuses as relative on
             // other systems: the demo answers `worktree_list` from its fixture regardless.
-            Err(e @ (ToolError::InvalidParams(_) | ToolError::UnknownTool(_))) if call.id != "worktree_list" => vec![Notice::Toast(e.to_string())],
+            Err(e @ (ToolError::InvalidParams(_) | ToolError::UnknownTool(_))) if call.id != "worktree_list" => vec![Notice::Error(e.to_string())],
             // The demo's sessions aren't the engine's: its "not found" (and the like) is about
             // the engine's empty state, not the demo's.
             _ => self.apply(call),

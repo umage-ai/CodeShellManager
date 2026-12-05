@@ -508,7 +508,7 @@ impl Backend for RemoteBackend {
             return Vec::new();
         }
         match reply {
-            Err(e) => vec![Notice::Toast(e.to_string())],
+            Err(e) => vec![Notice::Error(e.to_string())],
             Ok(out) => {
                 let loud = Effects::LAUNCHES_PROCESS.union(Effects::MAY_DISCARD_DATA);
                 // The host's own declaration (its tool list), read here rather than through the port:

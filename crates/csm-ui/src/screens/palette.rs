@@ -176,6 +176,20 @@ pub fn rows(app: &CsmApp, query: &str) -> Vec<PalRow> {
             }
         }
     }
+    // Add-on screens: all of them after ">", the matching ones when typing. A typed match comes
+    // before the tools: "Open Review" is the screen itself, and tools whose titles also match
+    // (the add-on's own "Open the review") must not push it down, out of sight.
+    let mut screen_rows = Vec::new();
+    for d in app.backend.screen_declared() {
+        let title = format!("Open {}", d.title);
+        let hit = if q.is_empty() { commands_only.then(Vec::new) } else { fuzzy(q, &title).map(|(_, idx)| idx) };
+        if let Some(idx) = hit {
+            screen_rows.push(PalRow::Screen { id: d.id, title, addon_name: d.addon_name, icon: d.icon, idx });
+        }
+    }
+    if !q.is_empty() {
+        out.append(&mut screen_rows);
+    }
     let port = app.dispatch.as_ref();
     out.extend(tool_rows(port, q, commands_only, &app.prefs.keymap, &|id| tool_hidden(app, id)));
     if let Some(r) = app.remote.as_ref() {
@@ -210,14 +224,7 @@ pub fn rows(app: &CsmApp, query: &str) -> Vec<PalRow> {
             out.push(PalRow::Addon { title: c.title.clone(), tool: tool.clone(), params: c.params.clone(), idx });
         }
     }
-    // Add-on screens: all of them after ">", the matching ones when typing.
-    for d in app.backend.screen_declared() {
-        let title = format!("Open {}", d.title);
-        let hit = if q.is_empty() { commands_only.then(Vec::new) } else { fuzzy(q, &title).map(|(_, idx)| idx) };
-        if let Some(idx) = hit {
-            out.push(PalRow::Screen { id: d.id, title, addon_name: d.addon_name, icon: d.icon, idx });
-        }
-    }
+    out.append(&mut screen_rows);
     // Process add-ons' remotes: all of them after ">", the matching ones when typing.
     for r in &app.model.remotes {
         let title = remote_title(r);

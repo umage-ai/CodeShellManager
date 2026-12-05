@@ -182,6 +182,8 @@ file drop; Claude slash-command menu; `--clean`.
 
 ### Fixed
 
+- **"Open Review" from the palette opens the review.** Typing it listed the add-on's own *Open the review* command first, which failed without a project, in a toast that looked like a success. Now the screen's row comes first, *Open the review* opens on the active session's project, a failed command shows a red error toast that stays longer, and the add-on host logs add-on start, screen opens and screen errors at info level.
+
 - **Suggestions fit the OS on Linux and macOS.** A fresh install's launch-command list offers `bash` on Linux and `zsh`, `bash` on macOS instead of `pwsh` and `cmd` (a saved list is never rewritten), and *Open a shell here* starts your login shell (`$SHELL`) rather than `pwsh`. WSL, which exists only on Windows, is gone from the new-session dialog (the *Where* row and Alt+R) and from the Open with settings; a WSL session restored from a Windows backup says it cannot start there instead of trying.
 
 - **An older pre-release can no longer silently replace a newer one** (SEC-48): the MSI records a build order (see `docs/release.md`, "Version scheme") and refuses to install an older build over it, with `ALLOWOLDER=1` as the way round it. Dev builds neither check nor record.

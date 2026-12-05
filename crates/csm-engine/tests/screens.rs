@@ -147,7 +147,7 @@ fn opening_the_same_screen_twice_focuses_it_and_the_context_comes_from_the_sessi
     assert_eq!(focus, 2);
     // A project screen needs a project; a session gives it one, with its folder.
     let err = h.ui("screen_open", json!({"screen": "echo-test.proj"})).unwrap_err();
-    assert!(err.to_string().contains("project screen"), "{err}");
+    assert!(err.to_string().contains("pick a session first"), "the person is told what to do: {err}");
     let s = h.session("claude");
     let out = h.ok("screen_open", json!({"screen": "echo-test.proj", "context": {"session_id": s, "args": {"a": 1}}, "theme": "dark"}));
     let p = out.data["instance"].as_str().unwrap().to_owned();
