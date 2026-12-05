@@ -34,6 +34,19 @@ pub(crate) const FORWARD_TIMEOUT: Duration = Duration::from_secs(20);
 /// How often the watcher checks whether an ssh process ended on its own.
 const WATCH_EVERY: Duration = Duration::from_millis(250);
 
+/// Most bytes of a forward's stderr kept (ssh writes a line or two when it gives up).
+const STDERR_CAP: usize = 8 * 1024;
+/// How long the watcher waits for the rest of stderr once the process has ended.
+const STDERR_GRACE: Duration = Duration::from_millis(500);
+
+/// How a forward's process ended by itself: its exit code and what it wrote to stderr
+/// (untrusted, capped; only searched by [`ssh_ports::forward_failure_reason`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ForwardEnd {
+    pub code: Option<i32>,
+    pub stderr: String,
+}
+
 /// A running forward (or any process the engine holds on behalf of a session).
 pub trait ForwardProcess: Send {
     /// False once the process has ended, for any reason.
@@ -41,6 +54,11 @@ pub trait ForwardProcess: Send {
     fn pid(&self) -> u32;
     /// Ends the process. Idempotent.
     fn stop(&self);
+    /// Once the process ended on its own (not by [`ForwardProcess::stop`]): how. `None` while it
+    /// runs, when it was stopped, or when the runner cannot tell.
+    fn ended(&self) -> Option<ForwardEnd> {
+        None
+    }
 }
 
 /// Runs ssh. `args` are the connection arguments of [`Connection`] (no program name).
@@ -94,28 +112,74 @@ struct ChildForward {
     pid: u32,
     child: Arc<Mutex<Child>>,
     alive: Arc<AtomicBool>,
+    /// Set by the watcher, before `alive` goes false, when the process ended by itself.
+    end: Arc<Mutex<Option<ForwardEnd>>>,
 }
 
 impl ChildForward {
-    fn new(child: Child) -> Self {
+    fn new(mut child: Child) -> Self {
         let pid = child.id();
+        // stderr is drained on its own thread (a full pipe must not stall ssh), capped.
+        let stderr = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let stderr_done = Arc::new(AtomicBool::new(false));
+        if let Some(mut pipe) = child.stderr.take() {
+            let (kept, done) = (stderr.clone(), stderr_done.clone());
+            let spawned = std::thread::Builder::new().name("csm-port-forward-err".into()).spawn(move || {
+                use std::io::Read;
+                let mut buf = [0u8; 1024];
+                while let Ok(n) = pipe.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    if let Ok(mut k) = kept.lock()
+                        && k.len() < STDERR_CAP
+                    {
+                        k.extend_from_slice(buf.get(..n).unwrap_or_default());
+                        k.truncate(STDERR_CAP);
+                    }
+                }
+                done.store(true, Ordering::SeqCst);
+            });
+            if spawned.is_err() {
+                stderr_done.store(true, Ordering::SeqCst);
+            }
+        } else {
+            stderr_done.store(true, Ordering::SeqCst);
+        }
         let child = Arc::new(Mutex::new(child));
         let alive = Arc::new(AtomicBool::new(true));
-        let (watched, flag) = (child.clone(), alive.clone());
+        let end = Arc::new(Mutex::new(None));
+        let (watched, flag, ended_at) = (child.clone(), alive.clone(), end.clone());
         let _ = std::thread::Builder::new().name("csm-port-forward".into()).spawn(move || {
             while flag.load(Ordering::SeqCst) {
-                let ended = match watched.lock() {
-                    Ok(mut c) => !matches!(c.try_wait(), Ok(None)),
-                    Err(_) => true,
+                let status = match watched.lock() {
+                    Ok(mut c) => match c.try_wait() {
+                        Ok(None) => None,
+                        Ok(Some(st)) => Some(st.code()),
+                        Err(_) => Some(None),
+                    },
+                    Err(_) => Some(None),
                 };
-                if ended {
+                if let Some(code) = status {
+                    // The rest of what ssh said, briefly: then why it ended is known before
+                    // anyone sees it as not alive.
+                    let deadline = Instant::now() + STDERR_GRACE;
+                    while !stderr_done.load(Ordering::SeqCst) && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    let text = stderr.lock().map(|k| String::from_utf8_lossy(&k).into_owned()).unwrap_or_default();
+                    if flag.load(Ordering::SeqCst)
+                        && let Ok(mut e) = ended_at.lock()
+                    {
+                        *e = Some(ForwardEnd { code, stderr: text });
+                    }
                     flag.store(false, Ordering::SeqCst);
                     break;
                 }
                 std::thread::sleep(WATCH_EVERY);
             }
         });
-        ChildForward { pid, child, alive }
+        ChildForward { pid, child, alive, end }
     }
 }
 
@@ -134,6 +198,10 @@ impl ForwardProcess for ChildForward {
             let _ = c.kill();
             let _ = c.wait();
         }
+    }
+
+    fn ended(&self) -> Option<ForwardEnd> {
+        self.end.lock().ok().and_then(|e| e.clone())
     }
 }
 
@@ -181,11 +249,59 @@ pub(crate) fn live_views(forwards: &[Forward]) -> Vec<PortForwardView> {
     forwards.iter().filter(|f| f.process.alive()).map(view_of).collect()
 }
 
-/// Forgets the forwards whose process has ended (stopping what is left of them).
-pub(crate) fn prune(forwards: &mut Vec<Forward>) {
+/// A forward that did not start, or stopped by itself: the Session tab's Ports list shows it
+/// until that port is forwarded again or the session's process goes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PortForwardFailure {
+    pub session_id: String,
+    pub remote_port: u16,
+    /// Why, in a sentence ([`ssh_ports::forward_failure_reason`] for an ssh that ended).
+    pub message: String,
+    /// The login needs a prompt, which a forward (BatchMode) never shows.
+    pub needs_prompt_free_login: bool,
+    /// Epoch ms.
+    pub at_ms: i64,
+}
+
+/// Most failures kept (the newest win).
+const MAX_FAILURES: usize = 16;
+
+/// Records a failure for (session, remote port), replacing an older one, and logs it.
+pub(crate) fn note_failure(failures: &mut Vec<PortForwardFailure>, session_id: &str, remote_port: u16, message: String) {
+    log::warn!("port forward of session {session_id} to remote port {remote_port}: {message}");
+    failures.retain(|f| !(f.session_id == session_id && f.remote_port == remote_port));
+    let needs_prompt_free_login = message.contains(ssh_ports::NEEDS_PROMPT_FREE_LOGIN);
+    failures.push(PortForwardFailure {
+        session_id: session_id.to_owned(),
+        remote_port,
+        message,
+        needs_prompt_free_login,
+        at_ms: crate::session::now_ms(),
+    });
+    if failures.len() > MAX_FAILURES {
+        let extra = failures.len() - MAX_FAILURES;
+        failures.drain(..extra);
+    }
+}
+
+/// Why a forward's process ended, in a sentence.
+fn ended_reason(process: &dyn ForwardProcess) -> String {
+    match process.ended() {
+        Some(end) => ssh_ports::forward_failure_reason(end.code, &end.stderr),
+        None => "ssh stopped (the host, the key or the config may be wrong).".into(),
+    }
+}
+
+/// Forgets the forwards whose process has ended (stopping what is left of them). One that
+/// ended by itself is recorded in `failures`, with why.
+pub(crate) fn prune(forwards: &mut Vec<Forward>, failures: &mut Vec<PortForwardFailure>) {
     forwards.retain(|f| {
         let alive = f.process.alive();
         if !alive {
+            if let Some(end) = f.process.ended() {
+                let why = ssh_ports::forward_failure_reason(end.code, &end.stderr);
+                note_failure(failures, &f.session_id, f.remote_port, format!("The forward of port {} stopped: {why}", f.remote_port));
+            }
             f.process.stop();
         }
         alive
@@ -258,7 +374,7 @@ fn wait_ready(process: &dyn ForwardProcess, port: u16, timeout: Duration) -> Res
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     loop {
         if !process.alive() {
-            return Err("ssh stopped before the forward was ready (the host, the key or the config may be wrong)".into());
+            return Err(ended_reason(process));
         }
         if TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok() {
             return Ok(());
@@ -362,9 +478,18 @@ pub(crate) fn start_for_session(ctx: &mut Ctx<'_>, session: &ShellSession, remot
                 engine.post(Box::new(move |ctx: &mut Ctx<'_>| register(ctx, session_id, destination, remote, local, process, open, parked)));
             }
             Err(e) => {
-                if let Some(parked) = parked {
-                    parked.send(Err(e));
-                }
+                // On the engine thread: the Ports list and the log say why, then the call is answered.
+                engine.post(Box::new(move |ctx: &mut Ctx<'_>| {
+                    if let ToolError::Failed(msg) = &e
+                        && crate::lifecycle::session_index(ctx.state, &session_id).is_some()
+                    {
+                        note_failure(&mut ctx.state.rt.forward_failures, &session_id, remote, msg.clone());
+                        ctx.state.touch();
+                    }
+                    if let Some(parked) = parked {
+                        parked.send(Err(e));
+                    }
+                }));
             }
         }
     });
@@ -402,6 +527,7 @@ fn register(
         ))
     } else {
         let url = format!("http://127.0.0.1:{local}/");
+        ctx.state.rt.forward_failures.retain(|f| !(f.session_id == session_id && f.remote_port == remote));
         ctx.state.rt.forwards.push(Forward { session_id, destination: destination.clone(), remote_port: remote, local_port: local, process });
         ctx.state.touch();
         if open {
@@ -421,6 +547,12 @@ fn register(
 pub(crate) fn teardown_session(ctx: &mut Ctx<'_>, session_id: &str) {
     if ctx.state.rt.forwards.iter().any(|f| f.session_id == session_id) {
         stop_session(&mut ctx.state.rt.forwards, session_id);
+        ctx.state.touch();
+    }
+    // A new process (or none): old failures are about a connection that is gone.
+    let before = ctx.state.rt.forward_failures.len();
+    ctx.state.rt.forward_failures.retain(|f| f.session_id != session_id);
+    if ctx.state.rt.forward_failures.len() != before {
         ctx.state.touch();
     }
 }

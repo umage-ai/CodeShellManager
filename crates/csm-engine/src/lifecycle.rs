@@ -767,12 +767,47 @@ pub(crate) fn on_exited(ctx: &mut Ctx<'_>, id: &str, instance: u64, code: Option
     if rt.records.drop_transient() && rt.records.count() == 0 && rt.has_program_status {
         rt.rearm();
     }
+    let ran_ms = if rt.started_ms > 0 { now_ms() - rt.started_ms } else { -1 };
+    rt.exit_explanation = None;
+    let io = rt.io.clone();
+    let mut explain_for = None;
     if let Some(i) = session_index(ctx.state, id)
         && let Some(s) = ctx.state.app.sessions.get_mut(i)
     {
         s.status = SessionStatus::Exited;
+        let failed_fast = code.is_some_and(|c| c != 0) && (0..=csm_core::exit_explain::QUICK_EXIT_MS).contains(&ran_ms);
+        if failed_fast {
+            let place = match s.kind {
+                csm_core::models::SessionKind::Local => csm_core::exit_explain::Place::Local,
+                csm_core::models::SessionKind::Wsl => csm_core::exit_explain::Place::Wsl,
+                csm_core::models::SessionKind::Ssh => csm_core::exit_explain::Place::Ssh,
+            };
+            explain_for = Some((place, s.command.clone()));
+        }
     }
     ctx.state.touch();
+    // Failed within seconds: say why. The last lines are read on a worker (the terminal lock is
+    // the reader thread's too), and the answer lands only if this run is still the session's.
+    if let Some((place, command)) = explain_for {
+        let engine = ctx.engine.clone();
+        let id = id.to_owned();
+        let _ = std::thread::Builder::new().name("csm-exit-explain".into()).spawn(move || {
+            let text = crate::screen::tail(&mut io.lock_terminal(), 40);
+            let found = csm_core::exit_explain::explain(place, code, ran_ms, &text, &command);
+            engine.post(Box::new(move |ctx: &mut Ctx<'_>| {
+                if let Some(rt) = ctx.state.rt.sessions.get_mut(&id)
+                    && rt.io.instance == instance
+                    && matches!(rt.phase, Phase::Exited { .. })
+                {
+                    if let Some(e) = &found {
+                        log::info!("session {id} exited at once: {} {}", e.summary, e.hint.as_deref().unwrap_or_default());
+                    }
+                    rt.exit_explanation = found;
+                    ctx.state.touch();
+                }
+            }));
+        });
+    }
 }
 
 /// What the OSC tap saw, applied in stream order.

@@ -286,8 +286,13 @@ fn session(ui: &mut Ui, app: &mut CsmApp, s: &SessionView, actions: &mut Vec<Act
 fn ports(ui: &mut Ui, app: &mut CsmApp, s: &SessionView, actions: &mut Vec<Action>) {
     let t = Tokens::get(ui.ctx());
     let rows: Vec<_> = app.model.port_forwards.iter().filter(|f| f.session_id == s.id).cloned().collect();
+    let failures: Vec<_> = app.model.port_forward_failures.iter().filter(|f| f.session_id == s.id).cloned().collect();
     widgets::caps(ui, "Ports");
-    if rows.is_empty() {
+    // Why a forward did not start or stopped (a forward never prompts, so it needs a key login).
+    for f in &failures {
+        ui.add(egui::Label::new(egui::RichText::new(format!("Port {}: {}", f.remote_port, f.message)).font(theme::regular(text::CAPTION)).color(t.yellow)).wrap());
+    }
+    if rows.is_empty() && failures.is_empty() {
         ui.label(
             egui::RichText::new("No port forwards. A link to a port on this host opens through one; session_port_forward starts one.")
                 .font(theme::regular(text::CAPTION))

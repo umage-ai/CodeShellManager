@@ -32,6 +32,8 @@ pub struct LaunchSpec {
     pub ssh_remote_folder: String,
     /// `ssh -F <file>`; `ssh_host` may then be an alias from it. Blank: ssh's own config.
     pub ssh_config_file: String,
+    /// `ssh -i <file>`: a private key for this session. Blank: ssh's own choice.
+    pub ssh_key_file: String,
     /// The remote command as argv elements, built into one quoted remote command line. Empty:
     /// `command` and `args`.
     pub ssh_remote_argv: Vec<String>,
@@ -56,6 +58,7 @@ impl Default for LaunchSpec {
             ssh_port: 22,
             ssh_remote_folder: String::new(),
             ssh_config_file: String::new(),
+            ssh_key_file: String::new(),
             ssh_remote_argv: Vec::new(),
             wsl_distro: String::new(),
             wsl_user: String::new(),
@@ -75,7 +78,8 @@ pub enum LaunchError {
     /// An SSH host or user that ssh would read as an option (starts with `-`) or that holds a
     /// control character.
     OptionLikeSshName,
-    /// The ssh config file path or an element of the remote command holds a control character.
+    /// The ssh config file path, the key file path or an element of the remote command holds a
+    /// control character.
     ControlInSshField,
     /// A WSL distro or user that wsl.exe would read as an option (starts with `-`; quoting does
     /// not help) or that holds a control character. Issue #123.
@@ -85,7 +89,7 @@ pub enum LaunchError {
 impl fmt::Display for LaunchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::ControlInSshField => f.write_str("The SSH config file or remote command contains a control character."),
+            Self::ControlInSshField => f.write_str("The SSH config file, key file or remote command contains a control character."),
             Self::MissingSshHost => f.write_str("SshHost must be set for remote sessions."),
             Self::MissingWslDistro => f.write_str("WslDistro must be set for WSL sessions."),
             Self::OptionLikeSshName => {
@@ -117,7 +121,10 @@ fn check_ssh(spec: &LaunchSpec) -> Result<(), LaunchError> {
     if !argument_safe(&spec.ssh_host) || !argument_safe(&spec.ssh_user) {
         return Err(LaunchError::OptionLikeSshName);
     }
-    if spec.ssh_config_file.chars().any(char::is_control) || spec.ssh_remote_argv.iter().any(|a| a.chars().any(char::is_control)) {
+    if spec.ssh_config_file.chars().any(char::is_control)
+        || spec.ssh_key_file.chars().any(char::is_control)
+        || spec.ssh_remote_argv.iter().any(|a| a.chars().any(char::is_control))
+    {
         return Err(LaunchError::ControlInSshField);
     }
     Ok(())
@@ -140,12 +147,12 @@ fn check_wsl(spec: &LaunchSpec) -> Result<(), LaunchError> {
 pub fn launch_validation_error(spec: &LaunchSpec) -> Option<&'static str> {
     match spec.kind {
         SessionKind::Ssh if blank(&spec.ssh_host) => Some("This SSH session has no host. Edit the session and set one."),
+        SessionKind::Ssh if check_ssh(spec) == Err(LaunchError::ControlInSshField) => {
+            Some("This SSH session's config file, key file or remote command contains a control character. Edit the session and fix it.")
+        }
         SessionKind::Ssh if check_ssh(spec).is_err() => Some(
             "This SSH session's host or user starts with '-' or contains a control character, so ssh would read it as an option. Edit the session and fix it.",
         ),
-        SessionKind::Ssh if check_ssh(spec) == Err(LaunchError::ControlInSshField) => {
-            Some("This SSH session's config file or remote command contains a control character. Edit the session and fix it.")
-        }
         SessionKind::Wsl if blank(&spec.wsl_distro) => Some("This WSL session has no distro. Edit the session and pick one."),
         SessionKind::Wsl if check_wsl(spec).is_err() => Some(
             "This WSL session's distro or user name starts with '-' or contains a control character, so wsl.exe would read it as an option. Edit the session and fix it.",
@@ -168,6 +175,13 @@ fn ssh_args_with_remote(spec: &LaunchSpec, remote: &str) -> String {
     if !blank(&spec.ssh_config_file) {
         out.push_str("-F ");
         out.push_str(&quote_for_cmd(spec.ssh_config_file.trim(), false));
+        out.push(' ');
+    }
+    // `-i <file>` the same way: one quoted element, and `-i` takes the next word as its value
+    // even when it starts with `-`.
+    if !blank(&spec.ssh_key_file) {
+        out.push_str("-i ");
+        out.push_str(&quote_for_cmd(spec.ssh_key_file.trim(), false));
         out.push(' ');
     }
     if spec.ssh_port != 22 {
@@ -504,6 +518,31 @@ mod tests {
         assert_eq!(build_ssh_args(&s).unwrap(), "-F \"/c/my cfg\" -t alias1 \"bash\"");
         let plain = LaunchSpec { ssh_config_file: "/c/cfg".into(), ..ssh("", "alias1", 22, "", "bash") };
         assert_eq!(build_ssh_args(&plain).unwrap(), "-F /c/cfg -t alias1 \"bash\"");
+    }
+
+    #[test]
+    fn ssh_key_file_is_one_argument_after_dash_i() {
+        // Spaces and quotes: still one argv element, the path exactly as typed (trimmed).
+        let s = LaunchSpec { ssh_key_file: "  C:\\Users\\me\\my keys\\id \"work\"  ".into(), ..ssh("alice", "h", 22, "/srv", "bash") };
+        let parts = split(&build_ssh_args(&s).unwrap());
+        assert_eq!(parts, ["-i", "C:\\Users\\me\\my keys\\id \"work\"", "-t", "alice@h", "cd '/srv' && bash"], "{parts:?}");
+        // A path that starts with `-` is the value of `-i`, never an option of its own.
+        let dash = LaunchSpec { ssh_key_file: "-oProxyCommand=calc".into(), ..ssh("", "h", 22, "", "bash") };
+        let parts = split(&build_ssh_args(&dash).unwrap());
+        assert_eq!(parts, ["-i", "-oProxyCommand=calc", "-t", "h", "bash"], "{parts:?}");
+        // With a config file and a port: -F, then -i, then -p.
+        let all = LaunchSpec { ssh_config_file: "/c/cfg".into(), ssh_key_file: "/k/id".into(), ..ssh("", "h", 2222, "", "bash") };
+        assert_eq!(build_ssh_args(&all).unwrap(), "-F /c/cfg -i /k/id -p 2222 -t h \"bash\"");
+        // Run commands carry it too.
+        let run = split(&build_run_ssh_args(&s, "npm test").unwrap());
+        assert_eq!(&run[..2], ["-i", "C:\\Users\\me\\my keys\\id \"work\""]);
+        // Blank: no -i at all.
+        let none = LaunchSpec { ssh_key_file: "   ".into(), ..ssh("", "h", 22, "", "bash") };
+        assert_eq!(build_ssh_args(&none).unwrap(), "-t h \"bash\"");
+        // A control character is refused, as for the config file.
+        let ctl = LaunchSpec { ssh_key_file: "a\nb".into(), ..ssh("", "h", 22, "", "bash") };
+        assert_eq!(build_ssh_args(&ctl), Err(LaunchError::ControlInSshField));
+        assert!(launch_validation_error(&ctl).is_some_and(|m| m.contains("key file")));
     }
 
     #[test]

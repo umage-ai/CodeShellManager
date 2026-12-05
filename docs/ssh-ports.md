@@ -38,17 +38,33 @@ Tools (see [tools.md](tools.md)):
 | Tool | What it does |
 |---|---|
 | `session_port_forward` | Starts a forward: `session_id`, `remote_port`, optional `local_port`, `open` |
-| `session_port_forwards` | Lists the running forwards, optionally for one session |
+| `session_port_forwards` | Lists the running forwards (and the ones that failed, with why), optionally for one session |
 | `session_port_unforward` | Stops one forward (`local_port`) or all of a session's (`all: true`) |
 
 Starting a forward is a process launch and a network use, so a tool call from an MCP client asks you
 first.
 
+## Logging in without a prompt
+
+A forward runs with `BatchMode=yes`: it never asks for a password, a key passphrase or a new host
+key. So **port forwards need a login without a prompt: use a key (and ssh-agent for a
+passphrase).** Set the session's **Key file** (New session or Edit session, SSH; `ssh.key_file` in
+`session_new` / `session_edit`): it is passed as `ssh -i <file>` to the session, to its run
+commands and to its forwards. A key with a passphrase works once it is loaded into ssh-agent
+(`ssh-add`). A host key must be accepted once (connect from a terminal) before a forward can use it.
+
+When a forward cannot log in, or stops by itself later, CodeShellManager reads ssh's exit code and
+its error output and says why: in the error of the call (a toast in the app), in the log, and
+under **Ports** on the Session tab until the port is forwarded again or the session restarts.
+`session_port_forwards` returns the same in `failures` (`remote_port`, `message`,
+`needs_prompt_free_login`).
+
 ## Limits
 
 - Only SSH sessions have a remote host to forward from. The forward uses the session's ssh
-  configuration, so anything ssh cannot do without a prompt (a passphrase, a host key you have not
-  accepted) fails: the forward is refused and the reason is in the error.
+  configuration and key file, so anything ssh cannot do without a prompt (a password, a passphrase
+  not in ssh-agent, a host key you have not accepted) fails: the forward is refused and the reason
+  is in the error (see above).
 - Only `http` and `https` links are rewritten. The forward carries the whole port, so the link's
   path and query are kept, but the card's **Forward and open** opens the forwarded root address.
 - The check reads `LocalForward` lines from `ssh -G`. A forward that only exists inside a running

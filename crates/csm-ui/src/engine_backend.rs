@@ -515,6 +515,7 @@ fn session_from_engine(s: &csm_engine::SessionView) -> SessionView {
         started,
         exited,
         exit_code: s.exit_code,
+        exit_note: s.exit_explanation.as_ref().map(|e| crate::model::ExitNote { summary: e.summary.clone(), hint: e.hint.clone() }),
         look: s.look.clone(),
         last_used_ms: s.last_activity_ms,
         subagents: s.subagents.clone(),
@@ -687,6 +688,11 @@ pub fn map_snapshot(view: &Snapshot, opts: &EngineOptions, theme: ThemeKind) -> 
                 local_port: f.local_port,
                 url: f.url.clone(),
             })
+            .collect(),
+        port_forward_failures: view
+            .port_forward_failures
+            .iter()
+            .map(|f| crate::model::PortForwardFailureRow { session_id: f.session_id.clone(), remote_port: f.remote_port, message: f.message.clone() })
             .collect(),
         open_with: view.open_with.iter().map(open_with_view).collect(),
         pending_open_with: view.pending_open_with.iter().map(open_with_view).collect(),

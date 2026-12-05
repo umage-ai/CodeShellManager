@@ -963,6 +963,29 @@ fn an_ssh_config_alias_session_runs_ssh_with_the_file_and_the_remote_command_as_
 }
 
 #[test]
+fn an_ssh_key_file_is_one_argument_kept_by_edit_reopen_and_duplicate() {
+    let h = H::new();
+    let out = h.ok("session_new", json!({"kind": "ssh", "name": "box", "focus": false, "ssh": {"host": "h", "key_file": "  C:\\my keys\\id \"w\"  "}}));
+    let id = out.data["id"].as_str().unwrap().to_owned();
+    let argv = h.pty(0).argv.clone();
+    assert_eq!(argv[..3], ["ssh", "-i", "C:\\my keys\\id \"w\""], "{argv:?}");
+    let cfg = h.ok("session_get", json!({"session_id": id})).data["config"]["ssh"].clone();
+    assert_eq!(cfg["key_file"], "C:\\my keys\\id \"w\"");
+    // A changed key needs a new process.
+    let edit = h.ok("session_edit", json!({"session_id": id, "ssh": {"host": "h", "key_file": "/k2"}}));
+    assert_eq!(edit.data["requires_restart"], json!(true));
+    let dup = h.ok("session_duplicate", json!({"session_id": id, "focus": false}));
+    let dup_id = dup.data["session_id"].as_str().unwrap().to_owned();
+    assert_eq!(h.ok("session_get", json!({"session_id": dup_id})).data["config"]["ssh"]["key_file"], "/k2");
+    h.ok("session_close", json!({"session_id": id, "force": true}));
+    let reopened = h.ok("session_reopen_closed", json!({}));
+    let rid = reopened.data["id"].as_str().or_else(|| reopened.data["session_id"].as_str()).unwrap().to_owned();
+    assert_eq!(h.ok("session_get", json!({"session_id": rid})).data["config"]["ssh"]["key_file"], "/k2");
+    let e = h.ui("session_new", json!({"kind": "ssh", "ssh": {"host": "h", "key_file": "a\u{7}b"}})).unwrap_err();
+    assert!(matches!(e, ToolError::InvalidParams(_)), "{e}");
+}
+
+#[test]
 fn a_rerun_session_comes_back_without_a_claude_resume_flag() {
     let mut app = test_app();
     let mut s = ShellSession { id: "r".into(), command: "claude".into(), args: "--model x".into(), resume_rerun: true, claude_session_id: Some("11111111-2222-3333-4444-555555555555".into()), ..Default::default() };
@@ -1192,6 +1215,31 @@ fn a_session_whose_process_ended_is_exited_not_working_and_never_counts_as_busy(
     h.pty(n).exit(Some(0));
     let v = h.wait_status(&id2, Status::Exited);
     assert!(v.busy_sessions().is_empty());
+}
+
+#[test]
+fn an_ssh_session_that_fails_at_once_says_why() {
+    use csm_core::exit_explain::Cause;
+    let h = H::new();
+    let out = h.ok("session_new", json!({"kind": "ssh", "focus": false, "ssh": {"host": "h", "remote_folder": "/srv/nope"}}));
+    let id = out.data["id"].as_str().unwrap().to_owned();
+    h.pty(0).emit(b"bash: line 1: cd: /srv/nope: No such file or directory\r\n");
+    h.pty(0).exit(Some(1));
+    let v = h.wait_until("the explanation", |v| v.session(&id).is_some_and(|s| s.exit_explanation.is_some()));
+    let e = v.session(&id).unwrap().exit_explanation.clone().unwrap();
+    assert_eq!(e.cause, Cause::RemoteFolderMissing);
+    assert_eq!(e.code, 1);
+    assert!(e.hint.unwrap().contains("Remote folder"));
+    // session_get carries it for the CLI and MCP.
+    let got = h.ok("session_get", json!({"session_id": id}));
+    assert_eq!(got.data["session"]["exit_explanation"]["cause"], json!("remote_folder_missing"));
+
+    // A clean exit is not explained.
+    let ok = h.ok("session_new", json!({"kind": "ssh", "focus": false, "ssh": {"host": "h"}}));
+    let ok_id = ok.data["id"].as_str().unwrap().to_owned();
+    h.pty(1).exit(Some(0));
+    let v = h.wait_status(&ok_id, Status::Exited);
+    assert!(v.session(&ok_id).unwrap().exit_explanation.is_none());
 }
 
 #[test]

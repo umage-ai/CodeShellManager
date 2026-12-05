@@ -252,6 +252,10 @@ pub struct SessionView {
     /// the status vocabulary keeps its seven states; the pane stays until closed or restarted.
     pub exited: bool,
     pub exit_code: Option<i32>,
+    /// The process failed within seconds of starting: what happened and what to do (the pane's
+    /// exit card). `None` otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_note: Option<ExitNote>,
     /// The session's own terminal look (`session_look_set`); `None` follows the app.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look: Option<csm_core::look::Look>,
@@ -268,6 +272,15 @@ pub struct SessionView {
     /// Its claude.ai link while on, when known: clicking the mark opens it (`open_url`).
     #[serde(default)]
     pub remote_control_url: Option<String>,
+}
+
+/// Why a session's process failed at once (`csm_core::exit_explain`, from the engine).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ExitNote {
+    /// "ssh exited with code 255 right after it started."
+    pub summary: String,
+    /// What to do, when the cause is known.
+    pub hint: Option<String>,
 }
 
 impl SessionView {
@@ -944,6 +957,8 @@ pub struct UiModel {
     pub warnings: Vec<WarningRow>,
     /// The running SSH port forwards (`session_port_forwards`): the Session tab's Ports list.
     pub port_forwards: Vec<PortForwardRow>,
+    /// Forwards that did not start or stopped by themselves, and why: under the Ports list.
+    pub port_forward_failures: Vec<PortForwardFailureRow>,
     /// Closed sessions that can be reopened, newest first (`session_reopen_closed` by index).
     /// Saved window bounds by `main`, `group:<id>`, `pane:<session id>` (`crate::placement`).
     pub windows: BTreeMap<String, csm_core::models::WindowSlot>,
@@ -962,6 +977,14 @@ pub struct PortForwardRow {
     pub local_port: u16,
     /// The local address (`http://127.0.0.1:<local port>/`): a click opens it.
     pub url: String,
+}
+
+/// A forward that did not start or stopped by itself, as the Session tab shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PortForwardFailureRow {
+    pub session_id: String,
+    pub remote_port: u16,
+    pub message: String,
 }
 
 /// A recently closed session, as the Recent menu lists it.

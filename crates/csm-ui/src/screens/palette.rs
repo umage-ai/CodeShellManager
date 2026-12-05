@@ -681,14 +681,38 @@ pub fn quick_commands(app: &CsmApp) -> Vec<String> {
     v
 }
 
-/// `ssh` params from the fields: `user@host`, an optional port, the remote folder.
+/// The command row's "Other…" choice: one past the listed commands.
+pub fn typed_command_index(app: &CsmApp) -> usize {
+    quick_commands(app).len()
+}
+
+/// The command the dialog would start: the picked one, or the typed one for "Other…" (`None`
+/// when that is blank: the engine's default command, or, editing, the session's own).
+pub fn chosen_command(app: &CsmApp) -> Option<String> {
+    let q = &app.ui.quick;
+    let cmds = quick_commands(app);
+    if q.cmd >= cmds.len() {
+        let typed = q.typed_cmd.trim();
+        return (!typed.is_empty() && !typed.chars().any(char::is_control)).then(|| typed.to_string());
+    }
+    cmds.get(q.cmd).cloned()
+}
+
+/// `ssh` params from the fields: `user@host`, an optional port, the remote folder, the key
+/// file; and, editing, the config file and remote command the dialog doesn't show (kept as
+/// they were, or `session_edit` would clear them).
 fn ssh_params(q: &crate::app::QuickOpenState) -> serde_json::Value {
     let (user, host) = match q.host.trim().split_once('@') {
         Some((u, h)) => (Some(u.to_string()), h.to_string()),
         None => (None, q.host.trim().to_string()),
     };
     let port = q.ssh_port.trim().parse::<i32>().ok();
-    json!({"user": user, "host": host, "port": port, "remote_folder": q.remote_folder.trim()})
+    let mut p = json!({"user": user, "host": host, "port": port, "remote_folder": q.remote_folder.trim(), "key_file": q.ssh_key_file.trim()});
+    if q.edit.is_some() {
+        p["config_file"] = json!(q.ssh_config_file);
+        p["remote_argv"] = json!(q.ssh_remote_argv);
+    }
+    p
 }
 
 fn wsl_params(q: &crate::app::QuickOpenState) -> serde_json::Value {
@@ -739,16 +763,33 @@ fn track_probe(ctx: &egui::Context, app: &mut CsmApp) {
 
 fn start_quick(app: &CsmApp, keep_open: bool) -> Vec<Action> {
     let q = &app.ui.quick;
-    let cmds = quick_commands(app);
-    let cmd = cmds.get(q.cmd).cloned().unwrap_or_else(|| "claude".into());
+    let chosen = chosen_command(app);
+    let cmd = chosen.clone().unwrap_or_default();
     let mut out = Vec::new();
     if !keep_open || q.edit.is_some() {
         out.push(Action::CloseOverlays);
     }
+    // A typed command, offered as a launch command too when the box is ticked (Settings ›
+    // Launch commands; `settings_set`). Otherwise it is this session's only.
+    let typed = q.cmd >= quick_commands(app).len();
+    if typed
+        && q.save_cmd
+        && let Some(c) = &chosen
+        && !app.model.launch_commands.iter().any(|l| l.trim() == c)
+    {
+        let mut list = app.model.launch_commands.clone();
+        list.push(c.clone());
+        out.push(Action::Tool("settings_set", json!({"key": "LaunchCommands", "value": list})));
+    }
     if let Some(id) = &q.edit {
         // Edit: every field as the panel shows it; the engine decides whether it needs a restart.
-        let (program, args) = split_command(&cmd);
-        let mut p = json!({"session_id": id, "command": program, "args": args.unwrap_or_default()});
+        // A blank typed command keeps the session's own.
+        let mut p = json!({"session_id": id});
+        if chosen.is_some() {
+            let (program, args) = split_command(&cmd);
+            p["command"] = json!(program);
+            p["args"] = json!(args.unwrap_or_default());
+        }
         if !q.name.trim().is_empty() {
             p["name"] = json!(q.name.trim());
         }
@@ -787,7 +828,9 @@ fn start_quick(app: &CsmApp, keep_open: bool) -> Vec<Action> {
         let mut params = match q.rkind {
             RemoteKind::Ssh => {
                 let (program, args) = split_command(&cmd);
-                let program = if program == "claude" { "bash".to_string() } else { program };
+                // A listed `claude` (the usual default) means a shell over SSH; a typed command
+                // runs as typed.
+                let program = if program.is_empty() || (program == "claude" && !typed) { "bash".to_string() } else { program };
                 json!({"command": program, "args": args, "kind": "ssh", "group": q.group, "ssh": ssh_params(q)})
             }
             RemoteKind::Wsl => {
@@ -1746,6 +1789,7 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
     let mut place_pick = None;
     let mut ask_distros = false;
     let mut browse = false;
+    let mut key_browse = false;
     // The Profile picker: when profile import is on, or to clear the look an edited session has.
     let import_on = app.ui.settings.bool("ImportWindowsTerminalProfiles") == Some(true);
     let has_look = q.edit.as_deref().and_then(|id| model.session(id)).is_some_and(|s| s.look.is_some());
@@ -1995,6 +2039,16 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
                                     conn_field(ui, "Host", &mut q.host, "user@host", size::NEW_SESSION_FIELD_W);
                                     conn_field(ui, "Port", &mut q.ssh_port, "22", size::GRID_TILE_W);
                                     conn_field(ui, "Remote folder", &mut q.remote_folder, "/srv/app", size::NEW_SESSION_FIELD_W);
+                                    // The private key (`ssh -i`), typed or picked; blank: ssh's own.
+                                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Max), |ui| {
+                                        ui.spacing_mut().item_spacing.x = space::SM;
+                                        conn_field(ui, "Key file", &mut q.ssh_key_file, "blank: ssh-agent / ~/.ssh", size::NEW_SESSION_FIELD_W);
+                                        let b = widgets::button(ui, ButtonKind::Secondary, None, "Browse…", None)
+                                            .on_hover_text("Pick the private key this session logs in with (ssh -i). Port forwards and run commands use it too.");
+                                        if qstop(ui, &b, false, "key-browse") {
+                                            key_browse = true;
+                                        }
+                                    });
                                 }
                                 RemoteKind::Wsl => {
                                     if q.distros.is_none() {
@@ -2050,18 +2104,44 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
                                 dialog_keys::set(ui.ctx(), quick_id(), Some(Slot::Button(cmd_stop)));
                             }
                         }
+                        // A command for this session only, typed below.
+                        let other = commands.len();
+                        let on = q.cmd >= other;
+                        let r = chip(ui, "Other…", false, on, max, "Type a command for this session only");
+                        r.widget_info(move || egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, on, "Command: other"));
+                        if r.clicked() {
+                            q.cmd = other;
+                            dialog_keys::set(ui.ctx(), quick_id(), Some(Slot::Button(cmd_stop)));
+                        }
                     });
                     // The row is one Tab stop: with the focus on it Left and Right cycle the command
                     // (Enter starts the session).
                     if quick_on(ui.ctx(), cmd_stop) {
                         widgets::focus_ring(ui, row.response.rect.expand(space::XXS), radius::md());
                         let (left, right) = ui.input_mut(|i| (i.consume_key(Modifiers::NONE, Key::ArrowLeft), i.consume_key(Modifiers::NONE, Key::ArrowRight)));
-                        let len = commands.len().max(1);
+                        // The listed commands, then "Other…".
+                        let len = commands.len() + 1;
+                        let cur = q.cmd.min(len - 1);
                         if right {
-                            q.cmd = (q.cmd + 1) % len;
+                            q.cmd = (cur + 1) % len;
                         }
                         if left {
-                            q.cmd = (q.cmd + len - 1) % len;
+                            q.cmd = (cur + len - 1) % len;
+                        }
+                    }
+                    if q.cmd >= commands.len() {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(space::MD, space::SM);
+                            let hint = if q.edit.is_some() { "blank: keep the session's command" } else { "blank: the default command" };
+                            conn_field(ui, "Command for this session", &mut q.typed_cmd, hint, size::NEW_SESSION_FIELD_W * 1.5);
+                        });
+                        if q.edit.is_none() {
+                            let r = ui
+                                .checkbox(&mut q.save_cmd, egui::RichText::new("Also save it as a launch command").font(theme::regular(text::CAPTION)))
+                                .on_hover_text("Adds it to Settings › Launch commands, so it is a choice here next time");
+                            if qstop(ui, &r, false, "save-cmd") && !r.clicked() {
+                                q.save_cmd = !q.save_cmd;
+                            }
                         }
                     }
                 },
@@ -2089,7 +2169,11 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
             }
         });
         // Footer: the keys, and the buttons that do the same.
-        let cmd = commands.get(q.cmd).cloned().unwrap_or_default();
+        let cmd = match commands.get(q.cmd) {
+            Some(c) => c.clone(),
+            None if q.typed_cmd.trim().is_empty() => "the default command".to_string(),
+            None => q.typed_cmd.trim().to_string(),
+        };
         let hints = footer_hints(&q, form.is_some(), &cmd);
         let edit = q.edit.is_some();
         let nsib = q.siblings.len();
@@ -2192,6 +2276,11 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
             .or_else(|| rows.get(q.sel).and_then(|(i, _)| model.folders.get(*i)).map(|f| f.path.clone()))
             .unwrap_or_default();
         app.ui.dialog_request = Some(crate::app::DialogRequest::Folder { start });
+    }
+    if key_browse {
+        // Start beside the key already typed (a path split, no disk read), else the system's choice.
+        let start = std::path::Path::new(q.ssh_key_file.trim()).parent().map(|p| p.display().to_string()).unwrap_or_default();
+        app.ui.dialog_request = Some(crate::app::DialogRequest::SshKey { start });
     }
     actions.extend(form_actions);
     if let Some(i) = place_pick {

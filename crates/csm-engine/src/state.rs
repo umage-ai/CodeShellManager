@@ -318,6 +318,8 @@ pub(crate) struct Wait {
 pub(crate) struct Runtime {
     /// SSH port forwards (`port_forward.rs`): runtime only, never persisted or restored.
     pub(crate) forwards: Vec<crate::port_forward::Forward>,
+    /// Forwards that failed to start or stopped by themselves, and why (the Ports list shows them).
+    pub(crate) forward_failures: Vec<crate::port_forward::PortForwardFailure>,
     /// Add-ons found on disk and their state (`addons.rs`).
     pub(crate) addons: crate::addons::Catalogue,
     pub sessions: HashMap<String, SessionRt>,

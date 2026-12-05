@@ -304,6 +304,7 @@ pub fn demo_model(now: u64, theme: ThemeKind) -> UiModel {
     );
     UiModel {
         port_forwards: Vec::new(),
+        port_forward_failures: Vec::new(),
         remote: false,
         stale: false,
         // The built-in Claude usage add-on is on, so the screenshots show usage.

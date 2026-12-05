@@ -58,6 +58,9 @@ pub struct SessionView {
     pub live: bool,
     pub asleep: bool,
     pub exit_code: Option<i32>,
+    /// The process failed within seconds of starting: why, as far as its exit code and last
+    /// lines tell (`csm_core::exit_explain`). `None` otherwise.
+    pub exit_explanation: Option<csm_core::exit_explain::Explanation>,
     /// The branch: polled from the folder, or pushed with OSC 9001 (which wins).
     pub branch: Option<String>,
     pub git_dirty: bool,
@@ -189,6 +192,8 @@ pub struct Snapshot {
     pub pending_open_with: Vec<crate::tools::open::OpenWithView>,
     /// SSH port forwards that are running (`session_port_forwards`); the Session tab lists them.
     pub port_forwards: Vec<crate::port_forward::PortForwardView>,
+    /// Forwards that did not start or stopped by themselves, and why (the Ports list shows them).
+    pub port_forward_failures: Vec<crate::port_forward::PortForwardFailure>,
     /// A newer release than the running build, not dismissed: the title bar's badge
     /// (`update_check`, `update_dismiss`). `None`: nothing to show.
     pub update: Option<crate::tools::update::UpdateView>,
@@ -311,6 +316,7 @@ pub(crate) fn session_view(state: &State, s: &csm_core::models::ShellSession) ->
             Phase::Exited { code } => code,
             _ => None,
         }),
+        exit_explanation: rt.filter(|r| matches!(r.phase, Phase::Exited { .. })).and_then(|r| r.exit_explanation.clone()),
         branch: git.branch,
         git_dirty: git.dirty,
         git_upstream: git.upstream,
@@ -449,9 +455,10 @@ pub(crate) fn build(state: &mut State, version: u64) -> Snapshot {
         quit_budget_ms: state.rt.quit_budget_ms,
         quit_slots: state.rt.quit_slots,
         port_forwards: {
-            crate::port_forward::prune(&mut state.rt.forwards);
+            crate::port_forward::prune(&mut state.rt.forwards, &mut state.rt.forward_failures);
             crate::port_forward::live_views(&state.rt.forwards)
         },
+        port_forward_failures: state.rt.forward_failures.clone(),
         open_with: crate::tools::open::list_view(&state.app.settings.open_with),
         pending_open_with: crate::tools::open::list_view(&state.app.pending_open_with),
         update: crate::tools::update::view(state),

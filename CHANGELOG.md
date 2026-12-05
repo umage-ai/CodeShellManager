@@ -200,6 +200,20 @@ The step-by-step guide, including how to go back to 0.11, is [docs/upgrading.md]
   open at quit opens again (a window you closed yourself stays closed; an office no longer paired is
   skipped). Setting **Reopen remote windows at start**, Settings › Remote access, on by default.
 
+<!-- SSH session UX (feat/ssh-session-ux) -->
+- **SSH key file per session.** New session and Edit session have a *Key file* (with Browse…) for
+  SSH; it is passed as `ssh -i` to the session, its run commands and its port forwards
+  (`ssh.key_file` in `session_new` / `session_edit`).
+- **Why a session failed at once.** A session whose process exits with an error within 10 s keeps
+  its output on screen with a card: the exit code, the likely cause (missing remote folder,
+  command not found, SSH login refused, connection refused, unknown host, host key, unreachable)
+  and *Reconnect* / *Restart* and *Edit session…*. `session_get` has it as `exit_explanation`.
+- **Port forwards say why they failed.** A forward that cannot log in without a prompt, or stops by
+  itself, says so under Ports on the Session tab and in the log ("Port forwards need a login
+  without a prompt: use a key (and ssh-agent for a passphrase)").
+- **A one-off command in New session.** The command row's *Other…* takes any command for this
+  session (local, WSL or SSH), optionally saved as a launch command.
+
 ### Kept from 0.x
 
 Local, SSH and WSL sessions; sleep and wake; restart (single, group, all); restore with Claude
@@ -252,6 +266,10 @@ file drop; Claude slash-command menu; `--clean`.
 - **`csm setup` exits non-zero** when a client was blocked or a named one was not written (COR-30), and an update merges into the existing entry, keeping extra arguments and `env` (COR-31).
 - **Beta to final** (COR-36): the stable app's first run offers to import a beta's sessions and groups (*Import from the beta*, tool `state_import_beta`). The beta's first-run copy skips a live database's `-wal`/`-shm` files and retries a partly done copy (COR-37).
 - **Switching groups in a remote window** (clicking a group tab, or the next/previous tab keys) now switches the laptop's own window. It used to do nothing there and switch the office's window instead. Focusing a session from the laptop (a group tab, or a click) no longer moves the office's window either: the office only wakes the session and marks its results seen; its own focused session and group tab stay where you left them.
+
+<!-- SSH session UX (feat/ssh-session-ux) -->
+- **Saving an SSH session in Edit session no longer drops its config file and remote command**, and
+  *Reopen closed session* keeps them (and the key file and the re-run setting).
 
 ### Fixed (runtime)
 

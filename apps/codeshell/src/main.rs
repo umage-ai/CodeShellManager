@@ -291,6 +291,10 @@ impl App {
                     craft_dialogs::FileDialog::save().title("Export CodeShellManager setup").filter(BACKUP.0, BACKUP.1).file_name(file_name)
                 }
                 DialogRequest::OpenBackup => craft_dialogs::FileDialog::open().title("Import CodeShellManager setup").filter(BACKUP.0, BACKUP.1),
+                DialogRequest::SshKey { start } => {
+                    let d = craft_dialogs::FileDialog::open().title("SSH private key for this session");
+                    if start.is_empty() { d } else { d.directory(start) }
+                }
             };
             self.dialogs.ask(d, req);
         }

@@ -81,6 +81,10 @@ pub struct ShellSession {
     /// alias from that file and `ssh_user` / `ssh_port` can stay blank. Not in the WPF format.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ssh_config_file: String,
+    /// A private key file for this session (`ssh -i <file>`). Blank: ssh's own choice (the
+    /// agent, the config, the default keys). Not in the WPF format.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ssh_key_file: String,
     /// A command to run on the remote host, one argv element each (`tmux new-session -A -s
     /// main`). Empty: `command` and `args` are the remote command, as before. Not in the WPF format.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -167,6 +171,7 @@ impl Default for ShellSession {
             ssh_port: default_ssh_port(),
             ssh_remote_folder: String::new(),
             ssh_config_file: String::new(),
+            ssh_key_file: String::new(),
             ssh_remote_argv: Vec::new(),
             wsl_distro: String::new(),
             wsl_user: String::new(),
@@ -257,8 +262,12 @@ impl ShellSession {
             SessionKind::Ssh if !is_argument_safe_name(&self.ssh_host) || !is_argument_safe_name(&self.ssh_user) => Some(
                 "This SSH session's host or user starts with '-' or contains a control character, so ssh would read it as an option. Edit the session and fix it.",
             ),
-            SessionKind::Ssh if self.ssh_config_file.chars().any(char::is_control) || self.ssh_remote_argv.iter().any(|a| a.chars().any(char::is_control)) => {
-                Some("This SSH session's config file or remote command contains a control character. Edit the session and fix it.")
+            SessionKind::Ssh
+                if self.ssh_config_file.chars().any(char::is_control)
+                    || self.ssh_key_file.chars().any(char::is_control)
+                    || self.ssh_remote_argv.iter().any(|a| a.chars().any(char::is_control)) =>
+            {
+                Some("This SSH session's config file, key file or remote command contains a control character. Edit the session and fix it.")
             }
             SessionKind::Wsl if self.wsl_distro.trim().is_empty() => Some("This WSL session has no distro. Edit the session and pick one."),
             SessionKind::Wsl if !is_argument_safe_name(&self.wsl_distro) || !is_argument_safe_name(&self.wsl_user) => Some(

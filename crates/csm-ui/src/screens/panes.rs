@@ -994,6 +994,55 @@ fn group_bar(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
 
 /// Takes `w` from the header's spare `room` when it fits; once something doesn't, nothing after
 /// it (lower priority) does either.
+/// The card over the bottom of an exited session's terminal: the exit code, why when the engine
+/// could tell (`exit_note`, for a process that failed within seconds), and the next steps:
+/// Reconnect / Restart (`session_restart`) and Edit session… (the edit dialog, `session_edit`).
+fn exit_card(ui: &mut Ui, s: &SessionView, body: Rect, actions: &mut Vec<Action>) {
+    let t = Tokens::get(ui.ctx());
+    let area = body.shrink(space::MD);
+    if area.width() <= space::XXL || area.height() <= size::CONTROL {
+        return;
+    }
+    let summary = match (&s.exit_note, s.exit_code) {
+        (Some(n), _) => n.summary.clone(),
+        (None, Some(c)) => format!("The process exited with code {c}."),
+        (None, None) => "The process exited.".to_string(),
+    };
+    let hint = s.exit_note.as_ref().and_then(|n| n.hint.clone());
+    let failed = s.exit_note.is_some();
+    let mut child = ui.new_child(UiBuilder::new().max_rect(area).layout(egui::Layout::bottom_up(egui::Align::Min)));
+    child.set_clip_rect(body.intersect(ui.clip_rect()));
+    egui::Frame::NONE
+        .fill(t.mantle)
+        .stroke(Stroke::new(size::HAIRLINE, if failed { t.yellow } else { t.surface1 }))
+        .corner_radius(CornerRadius::same(radius::md()))
+        .inner_margin(egui::Margin::same(space::MD as i8))
+        .show(&mut child, |ui| {
+            ui.set_max_width(area.width() - space::MD * 2.0);
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.y = space::SM;
+                ui.add(egui::Label::new(egui::RichText::new(&summary).font(semibold(text::BODY)).color(t.fg)).wrap());
+                if let Some(h) = &hint {
+                    ui.add(egui::Label::new(egui::RichText::new(h).font(theme::regular(text::SMALL)).color(t.fg2)).wrap());
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = space::SM;
+                    let (label, tip) = if s.kind == Kind::Ssh { ("Reconnect", "Connect again with the session's settings") } else { ("Restart", "Start the session's command again") };
+                    let r = widgets::button(ui, ButtonKind::Secondary, Some("restart"), label, None).on_hover_text(tip);
+                    named(&r, WidgetType::Button, format!("{label} {}", s.name));
+                    if r.clicked() {
+                        actions.push(Action::Tool("session_restart", json!({"session_id": s.id})));
+                    }
+                    let e = widgets::button(ui, ButtonKind::Ghost, Some("pencil"), "Edit session…", None).on_hover_text("Change the folder, command or connection");
+                    named(&e, WidgetType::Button, format!("Edit session {}", s.name));
+                    if e.clicked() {
+                        actions.push(Action::EditSession(s.id.clone()));
+                    }
+                });
+            });
+        });
+}
+
 fn take_room(room: &mut f32, w: f32) -> bool {
     if *room >= w {
         *room -= w;
@@ -1106,8 +1155,13 @@ pub fn pane(
             // The link is down: the screen is the last one the laptop had, veiled until it is back.
             p.rect_filled(body, 0.0, theme::Tokens::tint(t.bg, theme::alpha::STALE));
         }
+        let exited = !queued && matches!(src.state(), SourceState::Exited(_));
         let placeholder = if queued { Some(format!("Starting {} in {}…", s.command, s.name)) } else { TerminalView::placeholder(src) };
-        if let Some(text_) = placeholder {
+        if exited && !o.mini {
+            // The output stays readable (it says why, often): a card at the bottom has the exit
+            // code, the likely cause, and the next steps.
+            exit_card(ui, s, body, actions);
+        } else if let Some(text_) = placeholder {
             p.rect_filled(body, 0.0, body_bg);
             let starting = queued || src.state() == SourceState::Starting;
             if starting {
