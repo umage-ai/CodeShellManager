@@ -99,6 +99,8 @@ pub trait ToolPort {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Notice {
     Toast(String),
+    /// A tool the person ran failed: why, drawn as an error toast that stays longer.
+    Error(String),
     /// Bring this session into view (switch rail tab, focus its pane).
     Focus(SessionId),
     /// Show this add-on screen in the view strip (`screen_open`).

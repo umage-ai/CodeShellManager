@@ -239,7 +239,7 @@ impl Backend for EngineBackend {
             return Vec::new();
         }
         match reply {
-            Err(e) => vec![Notice::Toast(e.to_string())],
+            Err(e) => vec![Notice::Error(e.to_string())],
             Ok(out) => {
                 if call.id == "settings_set"
                     && out.data["key"] == "Theme"

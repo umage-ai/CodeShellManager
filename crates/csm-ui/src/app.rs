@@ -540,6 +540,8 @@ pub struct PromptState {
 pub struct Toast {
     pub text: String,
     pub until: f64,
+    /// Something failed: drawn with the error mark, not the check.
+    pub error: bool,
 }
 
 /// In-progress drags. Their end is a tool call; while they run, the preview is local.
@@ -912,20 +914,31 @@ impl CsmApp {
     }
 
     pub fn toast(&mut self, ctx: &egui::Context, text: impl Into<String>) {
+        self.push_toast(ctx, text.into(), false);
+    }
+
+    /// A toast that says something failed, and why: drawn as an error, and it stays longer.
+    pub fn error_toast(&mut self, ctx: &egui::Context, text: impl Into<String>) {
+        self.push_toast(ctx, text.into(), true);
+    }
+
+    fn push_toast(&mut self, ctx: &egui::Context, text: String, error: bool) {
         let now = ctx.input(|i| i.time);
+        let secs = if error { theme::timing::ERROR_TOAST_SECS } else { theme::timing::TOAST_SECS };
         self.ui.toasts.retain(|t| t.until > now);
-        self.ui.toasts.push(Toast { text: text.into(), until: now + f64::from(theme::timing::TOAST_SECS) });
+        self.ui.toasts.push(Toast { text, until: now + f64::from(secs), error });
         if self.ui.toasts.len() > 3 {
             self.ui.toasts.remove(0);
         }
-        ctx.request_repaint_after(std::time::Duration::from_secs_f32(theme::timing::TOAST_SECS));
+        ctx.request_repaint_after(std::time::Duration::from_secs_f32(secs));
     }
 
     fn notices(&mut self, ctx: &egui::Context, notices: Vec<Notice>) {
         for n in notices {
             match n {
                 Notice::Toast(t) if !t.is_empty() => self.toast(ctx, t),
-                Notice::Toast(_) => {}
+                Notice::Error(t) if !t.is_empty() => self.error_toast(ctx, t),
+                Notice::Toast(_) | Notice::Error(_) => {}
                 Notice::Focus(id) => self.ui.focus_terminal = Some(id),
                 Notice::FocusScreen(instance) => {
                     lock(&self.ui.screens).active = Some(instance);
@@ -1444,6 +1457,7 @@ impl CsmApp {
                         self.ui.toasts.push(Toast {
                             text: format!("The theme's terminal font was rejected ({e}); using the built-in font."),
                             until: now + f64::from(theme::timing::TOAST_SECS),
+                            error: false,
                         });
                     }
                 }
@@ -2093,8 +2107,13 @@ impl CsmApp {
             }
         }
         if !missing.is_empty() {
-            self.toast(ctx, format!("“{}” needs {}: use it from its menu.", spec.title, missing.join(", ")));
+            self.error_toast(ctx, format!("“{}” needs {}: use it from its menu.", spec.title, missing.join(", ")));
             return;
+        }
+        // An add-on's tool that takes an optional session (Review's "Open the review") is about
+        // the session in front of the person, as it would be from that session's own menu.
+        if let Some(a) = active.filter(|_| addon_takes_session(id, &schema)) {
+            params.entry("session_id").or_insert_with(|| Value::from(a));
         }
         // Programmatic confirmations: the palette asks nothing more for bulk tools; they keep
         // their own guards (busy sessions are refused without `force`).
@@ -2860,6 +2879,13 @@ const RAIL_TAB_IDS: [&str; 9] = [
 /// is Ctrl+_ (the terminal's undo), which must not match the zoom out on Ctrl+-.
 pub fn consume_exact(i: &mut egui::InputState, m: Modifiers, key: Key) -> bool {
     consume_modifiers(i, m, key, true)
+}
+
+/// Whether the palette gives the active session to tool `id`: an add-on's tool (`addon.name`)
+/// whose input schema has a `session_id` property. Built-in tools with an optional session keep
+/// their own meaning of "none" (often "all").
+pub fn addon_takes_session(id: &str, schema: &Value) -> bool {
+    id.contains('.') && schema.get("properties").and_then(|p| p.get("session_id")).is_some()
 }
 
 /// [`consume_exact`], with the extra-Shift leniency for punctuation keys switched by `lenient`

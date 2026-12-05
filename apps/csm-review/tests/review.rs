@@ -167,6 +167,39 @@ fn file_paths(t: &ScreenTree) -> Vec<String> {
     }
 }
 
+/// The Test Guide's "Open Review" from the palette, as dev.22 shipped it: the add-on's own
+/// `review.open` row was the first match, called by the person with no `project`, and failed
+/// with "give `project`" (a toast that looked like a success). Now the palette gives the active
+/// session, the screen opens on that session's project, and without a session the person is told
+/// what to do.
+#[test]
+fn the_person_opens_the_review_from_the_palette_on_the_active_session() {
+    let w = world();
+    let h = &w.h;
+    let out = call(h, Caller::Ui, "review.open", json!({"session_id": w.session})).unwrap();
+    let inst = out.data["instance"].as_str().expect("an instance").to_owned();
+    let t = tree_where(h, &inst, "the changed files", |t| t.find("files").is_some());
+    assert_eq!(file_paths(&t), vec!["src/lib.rs", "notes.txt"]);
+    let info = h.engine.screens().instance(&inst).unwrap();
+    assert_eq!(
+        (info.context.project.as_deref(), info.context.session_id.as_deref()),
+        (Some(w.project.as_str()), Some(w.session.as_str())),
+        "CSM filled in the session's project"
+    );
+    // From the CLI too, and again: the same screen is focused, not opened twice.
+    let again = call(h, Caller::Cli, "review.open", json!({"session_id": w.session})).unwrap();
+    assert_eq!(again.data["instance"], json!(inst));
+    // No session and no project: a reason the person can act on, not "give `project`".
+    let err = call(h, Caller::Ui, "review.open", json!({})).unwrap_err().to_string();
+    assert!(err.contains("pick a session first"), "{err}");
+    // A session CSM does not have is refused by CSM, with its reason.
+    let err = call(h, Caller::Ui, "review.open", json!({"session_id": "no-such-session"})).unwrap_err().to_string();
+    assert!(err.contains("no-such-session"), "{err}");
+    // The screen row itself (`screen_open`) without a session says the same.
+    let err = h.ui("screen_open", json!({"screen": "review.changes"})).unwrap_err().to_string();
+    assert!(err.contains("pick a session first"), "{err}");
+}
+
 #[test]
 fn a_person_comments_an_agent_answers_and_only_the_person_resolves() {
     let w = world();

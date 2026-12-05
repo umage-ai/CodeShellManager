@@ -1026,6 +1026,8 @@ pub mod alpha {
 /// How long a toast stays, and the status glyph animation rate.
 pub mod timing {
     pub const TOAST_SECS: f32 = 3.2;
+    /// A failure stays longer: it says why something did not happen, and has to be read.
+    pub const ERROR_TOAST_SECS: f32 = 8.0;
     /// Working glyphs turn at this many frames per second, and only while visible: a spinner
     /// repainting every frame would pin a core with many panes.
     pub const SPINNER_FPS: f32 = 10.0;

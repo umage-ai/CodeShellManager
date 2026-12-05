@@ -362,7 +362,8 @@ fn toasts(ctx: &egui::Context, app: &mut CsmApp) {
                     .show(ui, |ui| {
                         ui.set_max_width(size::TOAST_MAX_W);
                         ui.horizontal(|ui| {
-                            icons::show(ui, "check", icon::LG, t.blue);
+                            let (mark, tint) = if toast.error { ("x", t.red) } else { ("check", t.blue) };
+                            icons::show(ui, mark, icon::LG, tint);
                             ui.add(egui::Label::new(egui::RichText::new(&toast.text).font(theme::regular(text::BODY)).color(t.fg)).wrap());
                         });
                     });

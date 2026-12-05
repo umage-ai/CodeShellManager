@@ -106,7 +106,18 @@ fn screen_list(ctx: &mut Ctx<'_>, _params: Value) -> Reply {
     Ok(ToolOutput::new(format!("{} screen(s) offered, {} open.", declared.len(), open.len()), json!({"screens": declared, "instances": open})))
 }
 
+/// Logged at info level either way, so a report of "nothing opened" comes with the reason.
 fn screen_open(ctx: &mut Ctx<'_>, params: Value) -> Reply {
+    let screen = params.get("screen").and_then(Value::as_str).map(|s| csm_core::addons::manifest::clean_text(s, 80)).unwrap_or_default();
+    let reply = open_screen(ctx, params);
+    match &reply {
+        Ok(out) => log::info!("screen_open `{screen}` by {}: {} ({})", ctx.caller.describe(), out.message, out.data["instance"]),
+        Err(e) => log::info!("screen_open `{screen}` by {} refused: {e}", ctx.caller.describe()),
+    }
+    reply
+}
+
+fn open_screen(ctx: &mut Ctx<'_>, params: Value) -> Reply {
     let p: OpenParams = parse_params(params)?;
     let store = ctx.engine.screens().clone();
     let addon = store
@@ -125,10 +136,13 @@ fn screen_open(ctx: &mut Ctx<'_>, params: Value) -> Reply {
     }
     match addon.scope {
         ScreenScope::Session if context.session_id.is_none() => {
-            return Err(ToolError::InvalidParams(format!("`{}` is a session screen: give `context.session_id`", p.screen)));
+            return Err(ToolError::InvalidParams(format!("{} opens on a session: pick a session first (`{}` needs `context.session_id`)", addon.title, p.screen)));
         }
         ScreenScope::Project if context.project.is_none() => {
-            return Err(ToolError::InvalidParams(format!("`{}` is a project screen: give `context.session_id` or `context.project`", p.screen)));
+            return Err(ToolError::InvalidParams(format!(
+                "{} opens on a session's project: pick a session first (`{}` needs `context.session_id` or `context.project`)",
+                addon.title, p.screen
+            )));
         }
         _ => {}
     }
