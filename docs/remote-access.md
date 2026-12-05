@@ -41,14 +41,23 @@ offline until it wakes.
 
 1. In the laptop's CodeShellManager, open the command palette (`Ctrl+K`) or the main menu (`F10`) and choose **Connect to another
    CodeShellManager…**.
-2. Paste the link from the office (or its text). Give the office a name if you like; it defaults to
-   the address.
+2. Paste the link from the office (or its text). Two names are optional, one for each side:
+   - **What to call the other computer**: the office's name on this laptop (the list, the menus,
+     the remote window's strip and title). Left empty, it is the name the office reports about
+     itself, its computer name (read by one short connection right after the office allows the
+     pairing; if that fails, the address).
+   - **This computer's name, as the other one shows it**: the laptop's name in the office's device
+     list, its Allow card and its title-bar pill. Left empty, it is this computer's name.
+
+   (Earlier builds had one field, "This laptop's name", which was stored as the office's name on the
+   laptop and never reached the office. Offices paired that way keep their old name: use **Rename**.)
 3. Both screens show the same four-digit **check code**. Compare them, choose what the device may do
    (**Full**, **Operator** or **Viewer**; see *Levels* below) and click **Allow** on the office.
    (**Deny** on the office refuses the pairing; a wrong code is refused too.)
 4. The laptop lists the office under **Paired offices**. **Connect** opens a remote window for it;
-   **Forget** removes it from this laptop, with the office's pinned key. This laptop's own device key stays,
-   because other offices may know it.
+   **Rename** changes what the laptop calls it, in place, without pairing again (`peer_host_rename`;
+   nothing is sent to the office); **Forget** removes it from this laptop, with the office's pinned
+   key. This laptop's own device key stays, because other offices may know it.
 
 Pairing is started only from the app's own windows, on either side. It is not possible from the
 command line, from an agent or from another paired device.
@@ -89,10 +98,34 @@ When you allow a pairing you choose the device's level, and the device is told i
 
 The level is the office's decision, kept in its device list. Pair the device again to change it.
 
+## Opening a remote window quickly
+
+Every way below goes through the same `remote_window_open` tool, which only the app's own window
+can call. A window onto an office that is already open is brought to the front instead of a second
+one opening (the new process finds the open window's lock, asks it to come forward over a local
+loopback connection with a token from the private `peer-client` folder, and ends).
+
+- **`Ctrl+Alt+R`** (rebindable as *Open a remote window onto a paired computer*): with one paired
+  office, its window opens; with several, a small picker lists them, the most recently used first
+  (type to filter, Enter opens); with none, the connect dialog opens.
+- **The command palette** has one **Open remote window: *name*** row per paired office (type part of
+  the name, or `>` to list every command).
+- **The main menu** (`⋯`, `F10`) has a **Remote** area: the paired offices, most recently used
+  first, and **Connect to another…**.
+
+"Most recently used" is the last time this laptop opened a remote window onto the office (kept in
+`hosts.json` as `last_connected`). A remote window itself offers none of these: it opens no windows
+of its own.
+
 ## Using a remote window
 
 - The window's title starts with the office's name, and a strip under the title bar says
-  **Connected to OFFICE · address**. It also shows **Connecting to…**, **OFFICE offline · reconnecting**
+  **Connected to OFFICE · address**. The office's own remote-access pill ("*laptop* connected") is
+  not mirrored into the window's title bar: it describes the office's machine, and the strip already
+  says what the window is connected to.
+- The window updates as the office changes, whether or not it has the focus: the link's worker
+  wakes it for every snapshot, change, reply, event, link state and terminal output, at most about
+  once a frame (16 ms), and draws nothing while nothing arrives. It also shows **Connecting to…**, **OFFICE offline · reconnecting**
   (the link retries after 1, 2, 5, 10 and then every 30 seconds; a silent close during the handshake, which is also what a Wi-Fi flap or a restarting office looks like, is retried five times before the strip says **refused**) or **OFFICE refused this laptop**
   with the reason.
 - Layout, focus, the rail, the inspector, the theme and grids belong to the laptop: they are kept
