@@ -1,91 +1,162 @@
 # How CodeShellManager compares
 
-*Competitor columns last reviewed: October 2026. The CodeShellManager column describes 2.0.* This
+*Competitor columns last reviewed: December 2026. The CodeShellManager column describes 2.0.* This
 space moves fast. If something here is out of date, please
 [open an issue](https://github.com/umage-ai/CodeShellManager/issues) and we'll correct it.
 
-This compares CodeShellManager (CSM) with tools for running several AI coding agents at once **on Windows**. Competitor details come from each tool's own documentation and from published reviews (linked under [Sources](#sources)), not from hands-on benchmarking. A **?** means we couldn't confirm it either way.
-
-Popular tools without a Windows build (Conductor, Superset, cmux) are left out.
+This compares CodeShellManager (CSM) with desktop tools for running several AI coding agents at once.
+Competitor details come from each tool's own documentation, repository and release notes (linked
+under [Sources](#sources)), not from hands-on benchmarking. A **?** means we couldn't confirm it
+either way.
 
 ## The tools
 
-| Tool | What it is | Windows | Licence |
+| Tool | What it is | Platforms | Licence |
 |---|---|---|---|
-| **CodeShellManager** | Native terminal host for many real CLI agent sessions, with a Needs you inbox, search, groups, sleep, a task Board, and CLI/MCP control | Native (macOS and Linux coming) | MIT |
-| **Claude Code Desktop** | Anthropic's official app: chat-style UI for Claude, with panes, diffs and previews | Native | Proprietary |
-| **Nimbalyst** | Desktop workspace with Claude Code and Codex sessions on a kanban board, plus editors | Native | MIT |
-| **Orca** | Sends one prompt to several agents, each in its own git worktree, and compares results | Native | MIT |
-| **Herdr** | Rust terminal multiplexer that tracks whether each agent is working, blocked or idle | Beta | Apache-2.0 |
-| **Claude Squad** | Go terminal UI on top of tmux and git worktrees | WSL only | AGPL-3.0 |
-| **GridVibe** | Python grid of agent, SSH and WSL panes, with offline voice input | Native (needs Python) | ? |
+| **CodeShellManager** | Native terminal host for many real CLI agent sessions, with a Needs you inbox, search over all output, groups, sleep, a task Board, and CLI/MCP control | Windows. macOS and Linux packages are built but not yet published | MIT |
+| **Claude Code Desktop** | Anthropic's official app: chat-style UI for Claude, with panes, diffs and previews | Windows, macOS, Linux (beta) | Proprietary |
+| **Herdr** | A desktop app (Rust, on Zed's GPUI) over herdr-core, a background server that keeps terminals alive; also a terminal multiplexer (the Herdr TUI) and phone apps. Tracks whether each agent is working, blocked or idle | Windows, macOS (Apple silicon), Linux | Apache-2.0 |
+| **Orca** | Workspaces of agents, each in its own git worktree, with a chat UI or the raw CLI per agent, a background daemon and remote servers | Windows, macOS, Linux | MIT |
+| **Nimbalyst** | Desktop workspace with agent sessions on a kanban board, plus editors and trackers | Windows, macOS, Linux | MIT |
+| **T3 Code** | Chat threads over several coding agents, with a separate server and phone and web clients | Windows, macOS, Linux | MIT |
+| **Emdash** | Runs provider CLIs side by side, each agent in its own worktree, with PRs and CI checks | Windows, macOS, Linux | Apache-2.0 |
+
+The Herdr column describes the desktop app with herdr-core.
 
 ## Feature matrix
 
 ✅ has it · ◐ partial · ❌ doesn't · ? unconfirmed
 
-| | **CSM** | Claude Code Desktop | Nimbalyst | Orca | Herdr | Claude Squad | GridVibe |
+| | **CSM** | Claude Code Desktop | Herdr | Orca | Nimbalyst | T3 Code | Emdash |
 |---|---|---|---|---|---|---|---|
+| Platforms (Win / Mac / Linux) | Win · Mac and Linux built, not published | Win · Mac · Linux beta | Win · Mac (Apple silicon) · Linux | Win · Mac · Linux | Win · Mac · Linux | Win · Mac · Linux | Win · Mac · Linux |
 | **Agents and terminals** | | | | | | | |
-| Real terminal per session (unmodified CLI) | ✅ | ❌ chat UI | ❌ chat UI | ◐ | ✅ | ✅ | ✅ |
-| Any CLI agent or shell | ✅ | ❌ Claude only | ◐ 2–4 agents | ◐ 4 agents | ✅ | ◐ | ◐ 6 agents |
-| Sessions visible at once | ✅ every live one (Overview); grids up to 6×6 | ◐ 2 (split) | ? | ? | ✅ tiling panes | ◐ | ◐ 8 |
+| Real terminal per session (unmodified CLI) | ✅ | ❌ chat UI (plus a terminal pane) | ✅ | ✅ or a chat UI, per agent | ❌ | ❌ chat threads | ✅ runs provider CLIs |
+| Any CLI agent or shell | ✅ | ❌ Claude only | ✅ (status needs OSC 7501 or a built-in integration) | ✅ about 35 listed, and any | ◐ | ◐ listed agents and any ACP agent | ◐ 9 listed agents |
+| Sessions visible at once | ✅ every live one (Overview); grids up to 8×8 | ◐ split view, panes pop out | ✅ tiled splits and tabs per space | ✅ | ? | ? | ? |
+| Add-on / plugin system | ✅ packs and process add-ons (own tools and screens) | ◐ Claude Code plugins | ✅ JavaScript mods and layouts | ✅ plugin catalogue | ✅ Extension SDK and marketplace | ? | ? |
 | **Search and memory** | | | | | | | |
-| Full-text search across all output, incl. closed sessions | ✅ | ❌ | ◐ task search | ❌ | ❌ | ❌ | ❌ |
-| Notes per project | ✅ searchable | ❌ | ✅ docs | ❌ | ❌ | ❌ | ❌ |
+| Full-text search across all output | ✅ incl. closed sessions for 30 days, within 1 GB by default | ❌ | ◐ find within one terminal | ◐ session history metadata and preview | ◐ search and resume sessions | ? | ? |
+| Notes per project | ✅ searchable | ❌ (edit CLAUDE.md and memory) | ❌ | ❌ | ✅ docs and trackers | ? | ? |
 | **Attention and scale** | | | | | | | |
-| Waiting / needs-approval detection | ✅ Needs you inbox + tray | ◐ on finish only | ✅ iOS push | ? | ✅ | ◐ | ✅ |
-| Working / idle state per agent | ✅ working · needs you · done · idle · asleep · error | ? | ? | ? | ✅ working · blocked · done · idle | ? | ? |
-| Sleep a session (free resources, keep its slot) | ✅ | ◐ archive | ❌ | ❌ | ❌ | ◐ pause | ❌ |
-| Restore and resume Claude on startup | ✅ auto `--resume` | ✅ | ✅ | ? | ✅ detach/attach | ◐ | ✅ |
-| Task board across agents | ✅ Board, with subagents | ? | ✅ kanban | ? | ❌ | ❌ | ❌ |
-| **Remote and environments** | | | | | | | |
-| SSH sessions | ✅ | ✅ | ? | ✅ | ✅ | ❌ | ✅ |
-| WSL sessions | ✅ with git status | ◐ fewer features | ◐ path translation | ? | ❌ | ◐ runs inside WSL | ✅ |
-| Agents keep running with the window closed | ◐ in the tray, while the app runs | ✅ cloud | ? | ? | ✅ | ✅ tmux | ❌ |
-| Mobile or remote control | ❌ | ✅ Dispatch | ✅ iOS | ✅ | ✅ SSH attach | ❌ | ❌ |
-| Agents and scripts drive the app (CLI / MCP) | ✅ `csm`, `csm mcp`, with consent cards | ? | ? | ? | ? | ? | ? |
+| Waiting / needs-approval detection | ✅ Needs you inbox, tray, notifications | ◐ notification on finish | ✅ priority view, desktop and phone notifications | ✅ "Needs you" | ✅ iOS push | ◐ approve from the phone | ◐ lifecycle hooks |
+| Working / idle state per agent | ✅ starting · working · needs you · done · idle · asleep · exited · error | ? | ✅ working · blocked · done · idle | ✅ working · idle · blocked | ◐ | ? | ◐ lifecycle hooks |
+| Sleep a session (free resources, keep its slot) | ✅ | ◐ archive (automatic after a PR merge) | ❌ | ✅ sleep, and experimental auto-hibernation | ❌ | ? | ? |
+| Task board across agents | ✅ Board, with each Claude session's subagents | ? (a tasks pane, not across agents) | ❌ (the agents list shows helpers and subagents) | ◐ GitHub, Linear and Jira tasks start workspaces | ✅ kanban and trackers | ? | ◐ issues from Linear, GitHub, Jira |
+| **Machines and environments** | | | | | | | |
+| SSH sessions | ✅ | ✅ | ✅ | ✅ | ? | ? | ✅ SSH/SFTP projects |
+| WSL sessions | ✅ | ◐ no plugins; terminal and connectors may be unavailable; file pane view-only | ✅ | ✅ | ◐ | ◐ | ? |
+| Remote machines in the same window | ◐ another CSM's sessions in a remote window (one per machine; direct, or through a relay whose server is not yet published), and `csm attach` in a terminal | ? | ? | ✅ Remote Orca Server, SSH hosts | ? | ✅ LAN, Tailscale, T3 Connect | ? |
+| Phone app | ❌ (a phone add-on is in development) | ✅ Remote Control (claude.ai and the mobile apps) | ✅ iOS, iPadOS, Android (over SSH to herdr-core) | ✅ iOS, Android | ✅ iOS | ✅ iOS, Android, web | ❌ |
+| Agents survive quitting the app | ❌ (the tray keeps them running while the app runs) | ✅ cloud sessions | ✅ herdr-core (not across a reboot) | ✅ background daemon | ? | ◐ separate server | ? |
+| Cloud sandboxes | ❌ | ✅ cloud sessions | ? | ✅ your own cloud VMs, per worktree | ? | ? | ? |
+| **Automation** | | | | | | | |
+| Agents and scripts drive the app (CLI / MCP) | ✅ `csm`, `csm mcp`, with consent cards | ◐ Claude's built-in tools; no external CLI | ◐ CLI (`herdr-app do`); no MCP | ◐ `orca` CLI; no MCP server for Orca found | ◐ | ✅ MCP endpoint and `t3` CLI | ? |
+| Agents start and message other agents | ✅ over MCP: start sessions, paste into them, read their output, wait for a status, assign tasks; each asks you first | ◐ Claude lists, reads, messages and archives Desktop sessions | ✅ spawn, message and wait through `hc` | ? | ? | ? | ? |
 | **Review and workflow** | | | | | | | |
-| Git worktree creation | ◐ one click, not automatic | ✅ per session | ✅ | ✅ core feature | ◐ via plugins | ✅ | ? |
-| Diff / review view | ◐ Review add-on (ships as a sample) | ✅ | ✅ | ✅ | ◐ via plugin | ✅ | ◐ git sidebar |
-| Browser / app preview | ❌ opens the URL in your browser | ✅ | ✅ | ? | ❌ | ❌ | ✅ |
-| Per-session run commands (F5, background output) | ✅ incl. `package.json` scripts | ◐ preview servers | ❌ | ❌ | ❌ | ❌ | ❌ |
+| Git worktree creation | ◐ one click, not per task | ✅ per session | ✅ built in | ✅ core feature | ✅ | ✅ | ✅ per agent |
+| Diff / review view | ◐ Review add-on (ships as a sample) | ✅ line comments, `/code-review`, PR monitoring | ✅ Changes panel | ✅ line notes, commit and PR drafting | ✅ | ✅ commit, push, PR | ✅ PRs, CI checks, merge |
+| Browser / app preview | ❌ opens the URL in your browser | ✅ (not over SSH) | ❌ | ✅ built-in browser, Design Mode | ✅ | ? | ? |
+| Per-session run commands (F5, background output) | ✅ incl. `package.json` scripts | ◐ preview servers (`.claude/launch.json`) | ◐ `hc run --bg` | ◐ `orca.yaml` setup scripts | ❌ | ? | ? |
 | **Install** | | | | | | | |
-| How you install it | winget · choco · MSI | installer | installer | installer | PowerShell script | WSL + tmux + gh | Python 3.10+ |
+| How you install it on Windows | winget · choco · signed MSI · portable zip | installer | PowerShell script | signed installer | installer | winget · scoop | MSI · portable |
+
+Elsewhere: Claude Code Desktop has apt/.deb packages for Linux; Herdr a Homebrew cask, a DMG and a
+curl script; Orca Homebrew, an AppImage and the AUR; Nimbalyst .deb and AppImage; T3 Code Homebrew
+and .deb; Emdash .deb, .rpm and AppImage.
 
 ## Where CodeShellManager stands out
 
-1. **It runs the real CLI, so you lose nothing.** Chat-style apps wrap the agent in their own UI, and features fall off at the edges. For example, Claude Code Desktop's docs note that plugins aren't available in WSL sessions and that its terminal pane is local-only. CSM runs `claude` exactly as Windows Terminal would, through your PowerShell 7 profile, so hooks, plugins, the status line and profile functions all work. It's agent-neutral too: Copilot CLI, Codex, Gemini, aider or a plain `pwsh` run the same way.
+1. **Full-text search over everything any session printed.** All terminal output is indexed to
+   SQLite FTS5. With many agents running, the question that matters is "which session printed that
+   error, URL or decision?". CSM answers it across every session, including closed ones (kept for 30
+   days; the index stays under 1 GB by default), and reopens a closed session from the result. Of
+   the other tools, those that search at all search one terminal or the session history.
 
-2. **One place that says who needs you.** Every session has one status, shown the same way everywhere, and the Needs you inbox lists the sessions waiting on you, oldest first. Programs that report their state (OSC 7501, as Claude Code does) drive it exactly; for the rest, CSM reads the screen.
+2. **One place that says who needs you, built for many sessions.** Every session has one status,
+   shown the same way everywhere, and the Needs you inbox lists the sessions waiting on you, oldest
+   first. Sleep parks a session without losing its place, so dozens of projects can stay in the
+   sidebar while only the ones in use run. Groups have their own layouts and windows, and the
+   Overview shows every live session at once.
 
-3. **Full-text search over everything any session printed.** All terminal output is indexed to SQLite FTS5. With many agents running, the question that matters is "which session printed that error, URL or decision?". CSM answers it even for closed sessions, and can reopen a closed session from the search result.
+3. **Notes per project.** Each project folder has a notepad, saved as you type and searchable with
+   the output.
 
-4. **Built for large fleets.** Groups with their own layouts and windows, an Overview of every live session, a Board of agents and tasks with each Claude session's subagents, bulk actions on a multi-selection, sleep and wake, and staggered Claude launches that avoid corrupting Claude's shared config file.
+4. **A Board of agents and tasks.** Tasks move through Backlog, Working, Needs you, Review, Idle and
+   Done columns, and each Claude session's card lists the subagents and workflow runs it started.
 
-5. **Scriptable, and open to agents.** Every action is a tool: `csm <tool>` on the command line, or `csm mcp` for any MCP client. Tools that send input, read output, start processes or write files ask you first on a consent card.
+5. **Run commands that don't touch the agent.** F5 runs tests, a build or a dev server in a
+   separate background process with its output in the inspector, ready to copy to the agent. Node
+   projects get one per `package.json` script.
 
-6. **A native app.** A GPU-rendered terminal over ConPTY, Windows' own pseudo-terminal API, with no Electron, WebView, Python, daemon, tmux or WSL prerequisite. Installs from winget or Chocolatey and needs no account.
+6. **MCP control with consent cards.** Every action is a tool: `csm <tool>` on the command line, or
+   `csm mcp` for any MCP client, so agents can start, watch and brief other sessions. Tools that send
+   input, read output, start processes or write files wait for your answer on a consent card first.
 
-7. **Run commands that don't touch the agent.** F5 runs tests, a build or a dev server in a separate background process with its output in the inspector, ready to copy to the agent.
+7. **A plain Windows install.** winget, Chocolatey, a signed MSI or a portable zip. No account, no
+   daemon or background service, and no Electron, WebView, Python, tmux or WSL prerequisite.
 
-8. **Smaller touches.** Programs in a session can push their colour, git branch and title via [OSC 9001](shell-integration.md), so SSH tools can report state. Each project has a searchable notepad, and its `CLAUDE.md` / `AGENTS.md` / `README.md` one tab away. Claude usage and cost per session. Ctrl+Shift+T reopens a closed session. Windows Terminal profiles import with their colours and font size.
+CSM also runs the real CLI in a real terminal (ConPTY on Windows), through your PowerShell profile
+(`pwsh`, or Windows PowerShell when pwsh is not installed), so hooks, plugins, the status line and
+profile functions work as they do in Windows Terminal. Herdr, Orca and Emdash run real CLIs too.
+Like Herdr, CSM reads the OSC 7501 status protocol, so a program that reports its state drives the
+status exactly; for the rest, CSM reads the screen.
 
 ## Where it lags
 
-- **Closing the app ends the sessions.** Close-to-tray keeps them running while the app runs, but nothing survives quitting.
-- **Review is an add-on**, not built into the main window, and there is no commit or push: git in CSM is read-mostly on purpose.
-- **Worktrees are one click, not automatic.** CSM creates, lists, jumps between, prunes and removes worktrees, but Orca, Claude Code Desktop and Nimbalyst make one worktree per task the default.
-- **No mobile or remote companion** yet.
-- **Windows only for now.** macOS and Linux builds are coming.
+- **Agents don't survive quitting the app.** Close-to-tray keeps them running while the app runs,
+  and sessions are restored (Claude with `--resume`) on the next start, but quitting ends the
+  processes. Orca, Herdr and Paseo keep agents in a background service.
+- **No phone app yet.** A phone add-on is in development, not released.
+- **Worktrees are one click, not per task.** CSM creates, lists, jumps between, prunes and removes
+  worktrees, but Claude Code Desktop (per session), Orca and Emdash (per agent) make one the default.
+- **Review is an add-on**, not built into the main window, and there is no commit or push: git in
+  CSM is read-mostly on purpose.
+- **No built-in browser preview.** A run's URL opens in your own browser.
+- **macOS and Linux packages are not published yet.** The release workflow builds them.
+
+## Also worth knowing
+
+- **Paseo**: a daemon with phone, web and desktop clients, remote daemons over an encrypted relay or
+  Tailscale, a CLI, SDK and MCP; Windows, macOS, Linux. https://github.com/getpaseo/paseo
+- **Claude Squad**: a Go terminal UI over tmux and git worktrees; on Windows through WSL only.
+  https://github.com/smtg-ai/claude-squad
+- **GridVibe**: a Python, browser-first grid of agent, SSH and WSL panes, now with an MCP server; MIT.
+  https://github.com/JSstudent/gridvibe
+
+Without a Windows build:
+
+- **Conductor**: macOS only. https://www.conductor.build/
+- **Paradev** (formerly Superset): macOS and an experimental Linux AppImage; Windows not yet
+  available. https://github.com/ParadevAI/Paradev
+- **cmux**: macOS only. https://github.com/manaflow-ai/cmux
 
 ## Sources
 
-- [Claude Code Desktop documentation](https://code.claude.com/docs/en/desktop)
-- [Nimbalyst](https://nimbalyst.com/) and its [session-manager comparison](https://nimbalyst.com/blog/best-session-managers-for-claude-code-and-codex/)
-- [Orca (stablyai/orca)](https://github.com/stablyai/orca)
-- [Herdr (herdrdev/herdr)](https://github.com/herdrdev/herdr), its [agent-state docs](https://herdr.dev/docs/agents/), and the plugins [herdr-reviewr](https://github.com/persiyanov/herdr-reviewr) and [herdr-projects](https://github.com/eliasstravik/herdr-projects)
-- [Herdr review (bitdoze)](https://www.bitdoze.com/herdr-agent-multiplexer/) and [guide (Better Stack)](https://betterstack.com/community/guides/ai/herdr-ai-agent/)
-- [Claude Squad](https://github.com/smtg-ai/claude-squad)
-- [GridVibe](https://gitblind.noratr.app/JSstudent/gridvibe)
+- Claude Code Desktop: [documentation](https://code.claude.com/docs/en/desktop) ·
+  [changelog](https://claude.com/docs/cowork/claude-desktop-changelog)
+- Herdr: [herdr.dev](https://herdr.dev/) · [mobile](https://herdr.dev/mobile/) ·
+  [TUI install](https://herdr.dev/tui/docs/install/) · [TUI concepts](https://herdr.dev/tui/docs/concepts/) ·
+  [herdr-app](https://github.com/herdrdev/herdr-app) and its
+  [commands](https://github.com/herdrdev/herdr-app/blob/main/docs/commands.md) ·
+  [herdr-core](https://github.com/herdrdev/herdr-core) ·
+  [TUI releases](https://github.com/herdrdev/herdr/releases)
+- Orca: [stablyai/orca](https://github.com/stablyai/orca) ·
+  [hibernation](https://orca.dev/docs/agents/hibernation) ·
+  [session restore](https://orca.dev/docs/model/session-restore) ·
+  [terminal](https://orca.dev/docs/terminal) · [ways to run](https://orca.dev/docs/ways-to-run) ·
+  [session history](https://orca.dev/docs/agents/session-history) ·
+  [activity](https://orca.dev/docs/activity) · [MCP servers](https://orca.dev/docs/agents/mcp-servers) ·
+  [orca.yaml](https://orca.dev/docs/model/orca-yaml)
+- Nimbalyst: [nimbalyst.com](https://nimbalyst.com/) ·
+  [repository](https://github.com/nimbalyst/nimbalyst) ·
+  [releases](https://github.com/nimbalyst/nimbalyst/releases)
+- T3 Code: [pingdotgg/t3code](https://github.com/pingdotgg/t3code) ·
+  [outside agents](https://github.com/pingdotgg/t3code/blob/main/docs/user/outside-agents.md) ·
+  [FAQ](https://github.com/pingdotgg/t3code/blob/main/docs/user/faq.md)
+- Emdash: [generalaction/emdash](https://github.com/generalaction/emdash)
+- Paseo: [getpaseo/paseo](https://github.com/getpaseo/paseo) · [docs](https://paseo.sh/docs)
+- [Claude Squad](https://github.com/smtg-ai/claude-squad) ·
+  [GridVibe](https://github.com/JSstudent/gridvibe) · [Conductor](https://www.conductor.build/) ·
+  [Paradev](https://github.com/ParadevAI/Paradev) · [cmux](https://github.com/manaflow-ai/cmux)
 - [awesome-agent-orchestrators](https://github.com/andyrewlee/awesome-agent-orchestrators)

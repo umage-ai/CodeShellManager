@@ -51,28 +51,28 @@ long-lived agent sessions as real terminals**, and helps you keep track of all o
 
 ## How it compares
 
-A condensed view. Competitor columns as of October 2026; tools without a Windows build (Conductor,
-Superset, cmux) are left out. See [docs/comparison.md](docs/comparison.md) for the full matrix,
-more tools and sources.
+A condensed view. Competitor columns as of December 2026. See
+[docs/comparison.md](docs/comparison.md) for the full matrix, more tools and sources.
 
 ✅ has it · ◐ partial · ❌ doesn't · ? unconfirmed
 
-| | **CodeShellManager** | Claude Code Desktop | Nimbalyst | Orca | Herdr | Claude Squad |
-|---|---|---|---|---|---|---|
-| Windows | ✅ native | ✅ native | ✅ native | ✅ native | ◐ beta | ◐ WSL only |
-| Real terminal per session | ✅ | ❌ chat UI | ❌ chat UI | ◐ | ✅ | ✅ |
-| Any CLI agent or shell | ✅ | ❌ Claude only | ◐ 2–4 agents | ◐ 4 agents | ✅ | ◐ |
-| Full-text search across all session output | ✅ | ❌ | ◐ task search | ❌ | ❌ | ❌ |
-| Sessions visible at once | ✅ every live one (Overview) | ◐ 2 | ? | ? | ✅ panes | ◐ |
-| Sleep a session, keep its slot | ✅ | ◐ archive | ❌ | ❌ | ❌ | ◐ pause |
-| Waiting / approval detection | ✅ inbox + tray | ◐ on finish | ✅ | ? | ✅ | ◐ |
-| Working / idle state per agent | ✅ | ? | ? | ? | ✅ | ? |
-| SSH + WSL sessions | ✅ | ✅ | ◐ | ◐ SSH | ◐ SSH | ❌ |
-| Per-session run commands | ✅ | ◐ preview servers | ❌ | ❌ | ❌ | ❌ |
-| Git worktrees | ◐ one click, not automatic | ✅ | ✅ | ✅ | ◐ plugins | ✅ |
-| Diff / review view | ◐ Review add-on | ✅ | ✅ | ✅ | ◐ plugin | ✅ |
-| Agents keep running with the window closed | ◐ in the tray, while the app runs | ✅ cloud | ? | ? | ✅ | ✅ |
-| Licence | MIT | Proprietary | MIT | MIT | Apache-2.0 | AGPL-3.0 |
+| | **CodeShellManager** | Claude Code Desktop | Herdr | Orca | Nimbalyst | T3 Code | Emdash |
+|---|---|---|---|---|---|---|---|
+| Platforms | Win (Mac, Linux built, not published) | Win · Mac · Linux beta | Win · Mac · Linux | Win · Mac · Linux | Win · Mac · Linux | Win · Mac · Linux | Win · Mac · Linux |
+| Real terminal per session | ✅ | ❌ chat UI | ✅ | ✅ | ❌ | ❌ chat threads | ✅ |
+| Any CLI agent or shell | ✅ | ❌ Claude only | ✅ | ✅ | ◐ | ◐ | ◐ |
+| Full-text search across all output | ✅ incl. closed sessions | ❌ | ◐ one terminal | ◐ session history | ◐ sessions | ? | ? |
+| Notes per project | ✅ | ❌ | ❌ | ❌ | ✅ | ? | ? |
+| Sleep a session, keep its slot | ✅ | ◐ archive | ❌ | ✅ | ❌ | ? | ? |
+| Waiting / approval detection | ✅ inbox + tray | ◐ on finish | ✅ | ✅ | ✅ | ◐ | ◐ |
+| Task board across agents | ✅ with subagents | ? | ❌ | ◐ | ✅ | ? | ◐ |
+| Per-session run commands | ✅ | ◐ preview servers | ◐ | ◐ | ❌ | ? | ? |
+| Agents and scripts drive the app (CLI / MCP) | ✅ both, with consent cards | ◐ built-in tools | ◐ CLI, no MCP | ◐ CLI, no MCP | ◐ | ✅ | ? |
+| Phone app | ❌ | ✅ | ✅ | ✅ | ✅ iOS | ✅ | ❌ |
+| Agents survive quitting the app | ❌ tray only | ✅ cloud | ✅ herdr-core | ✅ daemon | ? | ◐ | ? |
+| Git worktrees | ◐ one click | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Diff / review view | ◐ Review add-on | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Licence | MIT | Proprietary | Apache-2.0 | MIT | MIT | MIT | Apache-2.0 |
 
 Spotted something out of date? Competitors move fast.
 [Open an issue](https://github.com/umage-ai/CodeShellManager/issues) and we'll correct it.
