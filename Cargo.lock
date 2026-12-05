@@ -1272,6 +1272,7 @@ dependencies = [
  "csm-pty",
  "csm-term",
  "csm-ui",
+ "getrandom 0.3.4",
  "image",
  "log",
  "serde_json",

@@ -1,5 +1,10 @@
 //! Connecting this app to another CodeShellManager (`peer_client_*`, `peer_hosts_list`,
-//! `peer_host_forget`): the laptop's half of pairing, and the list of hosts it is paired with.
+//! `peer_host_rename`, `peer_host_forget`): the laptop's half of pairing, and the list of hosts it is
+//! paired with.
+//!
+//! Two names are involved, one per side, and they are easy to mix up: `name` is what *this* app
+//! calls the other computer (its label in the host list, the remote window's strip and title), and
+//! `device_name` is what the *other* computer lists this one as (sent once, in the pairing hello).
 //!
 //! Pairing starts only in the app's own window: `peer_client_pair` is refused in [`precheck`] for
 //! every other caller (the CLI, MCP clients, a paired peer), before any consent card, exactly like
@@ -15,7 +20,7 @@ use crate::peer_client::PeerClientHost;
 use crate::tool::{Caller, Effects, ToolError, ToolOutput, ToolSpec, Toolset, empty_schema, parse_params, schema_of};
 
 /// The tools only the person at the app's window may call.
-pub const UI_ONLY: [&str; 3] = ["peer_client_pair", "peer_connect_open", "remote_window_open"];
+pub const UI_ONLY: [&str; 4] = ["peer_client_pair", "peer_connect_open", "remote_window_open", "peer_host_rename"];
 
 /// Refused for a paired device (`Caller::Peer`) too: the pairing in progress (its check code, its
 /// cancel), the office list and its removal are this app's own business, not a device's. An agent
@@ -36,16 +41,16 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         ToolSpec {
             id: "remote_window_open",
             title: "Open a remote window",
-            summary: "Start a window of this app that runs on a paired CodeShellManager (the office) instead of a local engine. It is a separate process with its own layout, focus and theme. Only the app's own window starts one; refused for every other caller.",
+            summary: "Start a window of this app that runs on a paired CodeShellManager (the office) instead of a local engine. It is a separate process with its own layout, focus and theme. When a window onto that office is open already, that window comes to the front instead of a second one opening. The host's last use is noted (for the most-recent-first picker). Only the app's own window starts one; refused for every other caller.",
             toolset: Toolset::App,
-            effects: Effects::CHANGES_UI_STATE.union(Effects::LAUNCHES_PROCESS),
+            effects: Effects::CHANGES_UI_STATE.union(Effects::LAUNCHES_PROCESS).union(Effects::WRITES_FILESYSTEM),
             input_schema: schema_of::<RemoteWindowParams>,
             run: remote_window_open,
         },
         ToolSpec {
             id: "peer_client_pair",
             title: "Pair with a link",
-            summary: "Pair this app with another CodeShellManager from its `csm://pair#...` link. It starts in the background and returns at once; `peer_client_pair_status` shows the four-digit check code to compare with the other screen, and the result once the other person has allowed or denied it. Refused for every caller except the app's own window.",
+            summary: "Pair this app with another CodeShellManager from its `csm://pair#...` link. `name` is what this app will call the other computer (by default the name it reports, its computer name); `device_name` is what the other computer will list this one as (by default this computer's name). It starts in the background and returns at once; `peer_client_pair_status` shows the four-digit check code to compare with the other screen, and the result once the other person has allowed or denied it. Refused for every caller except the app's own window.",
             toolset: Toolset::App,
             effects: Effects::MUTATES_STATE.union(Effects::ACCESSES_NETWORK).union(Effects::WRITES_FILESYSTEM),
             input_schema: schema_of::<PairParams>,
@@ -77,6 +82,15 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             effects: Effects::READ_ONLY,
             input_schema: empty_schema,
             run: peer_hosts_list,
+        },
+        ToolSpec {
+            id: "peer_host_rename",
+            title: "Rename a paired host",
+            summary: "Change what this app calls one paired host (`host_id`, from `peer_hosts_list`): its name in the list, the menus and its remote window. Nothing else changes and nothing is sent to the host; no new pairing is needed. Only the app's own window renames; refused for every other caller.",
+            toolset: Toolset::App,
+            effects: Effects::MUTATES_STATE.union(Effects::WRITES_FILESYSTEM).union(Effects::IDEMPOTENT),
+            input_schema: schema_of::<RenameParams>,
+            run: peer_host_rename,
         },
         ToolSpec {
             id: "peer_host_forget",
@@ -111,9 +125,15 @@ fn client(ctx: &Ctx<'_>) -> std::sync::Arc<dyn PeerClientHost> {
 struct PairParams {
     /// The `csm://pair#...` link the other CodeShellManager shows.
     link: String,
-    /// What this host is called in this app (up to 64 characters). Defaults to its address.
+    /// What this app calls the other computer (up to 64 characters). Defaults to the name the other
+    /// computer reports about itself (its computer name), else its address. Renamed later with
+    /// `peer_host_rename`.
     #[serde(default)]
     name: Option<String>,
+    /// What the other computer lists this one as (up to 64 characters). Defaults to this
+    /// computer's name.
+    #[serde(default)]
+    device_name: Option<String>,
 }
 
 fn peer_client_pair(ctx: &mut Ctx<'_>, params: Value) -> Reply {
@@ -123,7 +143,8 @@ fn peer_client_pair(ctx: &mut Ctx<'_>, params: Value) -> Reply {
     }
     let p: PairParams = parse_params(params)?;
     let name = p.name.as_deref().map(str::trim).filter(|n| !n.is_empty());
-    let s = client(ctx).pair_start(&p.link, name)?;
+    let device_name = p.device_name.as_deref().map(str::trim).filter(|n| !n.is_empty());
+    let s = client(ctx).pair_start(&p.link, name, device_name)?;
     Ok(ToolOutput::new("Connecting. Compare the four digits with the other screen.", to_json(&s)?))
 }
 
@@ -160,6 +181,10 @@ fn remote_window_open(ctx: &mut Ctx<'_>, params: Value) -> Reply {
     }
     let launch = ctx.state.options.remote_window_launcher.clone();
     launch(id).map_err(ToolError::Failed)?;
+    // The window is on its way; a host list that cannot be written only loses the most-recent order.
+    if let Err(e) = client(ctx).note_opened(id) {
+        log::warn!("remote window: the host's last use was not noted: {e}");
+    }
     Ok(ToolOutput::new("Opening a remote window.", serde_json::json!({"host_id": id})))
 }
 
@@ -181,6 +206,35 @@ fn peer_client_pair_cancel(ctx: &mut Ctx<'_>, _p: Value) -> Reply {
 fn peer_hosts_list(ctx: &mut Ctx<'_>, _p: Value) -> Reply {
     let list = client(ctx).hosts()?;
     Ok(ToolOutput::new(format!("{} paired hosts", list.len()), to_json(&list)?))
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RenameParams {
+    /// The host's id (from `peer_hosts_list`).
+    host_id: String,
+    /// What this app calls it from now on (1 to 64 characters, no control characters).
+    name: String,
+}
+
+fn peer_host_rename(ctx: &mut Ctx<'_>, params: Value) -> Reply {
+    if *ctx.caller != Caller::Ui {
+        // Belt and braces: `precheck` already refused it.
+        return Err(ToolError::Refused("only the app's own window renames a paired host".into()));
+    }
+    let p: RenameParams = parse_params(params)?;
+    let id = p.host_id.trim();
+    if id.is_empty() {
+        return Err(ToolError::InvalidParams("give the `host_id` from `peer_hosts_list`".into()));
+    }
+    let name = p.name.trim();
+    if name.is_empty() {
+        return Err(ToolError::InvalidParams("give the new `name`".into()));
+    }
+    if !client(ctx).rename(id, name)? {
+        return Err(ToolError::NotFound(format!("no paired host `{id}`; `peer_hosts_list` shows the ids")));
+    }
+    Ok(ToolOutput::new(format!("Renamed to {name}."), serde_json::json!({"host_id": id, "name": name})))
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]

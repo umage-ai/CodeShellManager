@@ -11,8 +11,9 @@
 //! - [`check_link`]: a link the person Ctrl+clicks is opened in the laptop's browser, after the
 //!   same http/https check the engine makes; a localhost link is flagged, because it points at the
 //!   office's own machine.
-//! - [`ConnectDialog`]: the state of "Connect to another CodeShellManager…" (the link, the device
-//!   name, the check code, the paired offices), read from the engine's `peer_client_*` tools.
+//! - [`ConnectDialog`]: the state of "Connect to another CodeShellManager…" (the link, the two
+//!   names, the check code, the paired offices), read from the engine's `peer_client_*` tools.
+//! - [`by_recent`]: the paired offices, most recently used first (the quick picker, the menu).
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 
@@ -80,6 +81,7 @@ pub const LOCAL_ONLY: &[&str] = &[
     "peer_client_pair",
     "peer_client_pair_cancel",
     "peer_host_forget",
+    "peer_host_rename",
 ];
 
 /// Whether a remote window hides and refuses this tool.
@@ -254,6 +256,14 @@ pub fn private_network_warning(host_name: &str, url: &str) -> (String, String) {
     )
 }
 
+/// The paired offices, most recently used first (`last_connected`, the last remote window opened
+/// onto each), then by name. The quick picker and the menu list them in this order.
+pub fn by_recent(hosts: &[HostRow]) -> Vec<HostRow> {
+    let mut out = hosts.to_vec();
+    out.sort_by(|a, b| b.last_connected.cmp(&a.last_connected).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    out
+}
+
 // ---- the connect dialog ----------------------------------------------------------------------
 
 /// Where a pairing stands, as the dialog shows it.
@@ -282,12 +292,23 @@ pub struct HostRow {
 }
 
 /// The state of "Connect to another CodeShellManager…".
+///
+/// Two names, one per side, kept apart on purpose: `host_name` is what *this* app will call the
+/// other computer, `device_name` is what the *other* computer will list this one as.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ConnectDialog {
     /// The pairing link as pasted.
     pub link: String,
-    /// The name this laptop is shown under (empty: the office names it after the computer).
-    pub name: String,
+    /// What to call the other computer here (empty: the name it reports about itself, its computer
+    /// name). Sent as `peer_client_pair`'s `name`.
+    pub host_name: String,
+    /// This computer's name as the other one shows it (empty: this computer's name). Sent as
+    /// `peer_client_pair`'s `device_name`.
+    pub device_name: String,
+    /// A paired office being renamed in the list: its id and the name as typed so far.
+    pub renaming: Option<(String, String)>,
+    /// The rename field takes the focus when it is next drawn.
+    pub focus_rename: bool,
     pub phase: PairPhase,
     /// The paired offices, from `peer_hosts_list`.
     pub hosts: Vec<HostRow>,
@@ -298,6 +319,20 @@ pub struct ConnectDialog {
 }
 
 impl ConnectDialog {
+    /// `peer_client_pair`'s parameters: the link, and each name the person typed.
+    pub fn pair_params(&self) -> Value {
+        let mut params = serde_json::json!({"link": self.link.trim()});
+        let host = self.host_name.trim();
+        if !host.is_empty() {
+            params["name"] = Value::from(host);
+        }
+        let device = self.device_name.trim();
+        if !device.is_empty() {
+            params["device_name"] = Value::from(device);
+        }
+        params
+    }
+
     /// Whether "Pair" may be pressed: a link is pasted and no pairing is running.
     pub fn can_pair(&self) -> bool {
         !self.link.trim().is_empty() && !self.busy()
@@ -327,19 +362,34 @@ impl ConnectDialog {
     /// Takes a `peer_hosts_list` answer (an array of host rows). A damaged row is skipped; an
     /// answer that is not an array changes nothing.
     pub fn apply_hosts(&mut self, data: &Value) {
-        let Some(rows) = data.as_array() else { return };
-        self.hosts = rows
-            .iter()
+        let Some(rows) = host_rows(data) else { return };
+        self.hosts = rows;
+        self.hosts_loaded = true;
+    }
+}
+
+/// The rows of a `peer_hosts_list` answer. A damaged row is skipped; `None` for an answer that is
+/// not an array.
+pub fn host_rows(data: &Value) -> Option<Vec<HostRow>> {
+    let rows = data.as_array()?;
+    Some(
+        rows.iter()
             .filter_map(|r| {
                 Some(HostRow {
                     host_id: r.get("host_id")?.as_str()?.to_owned(),
                     name: r.get("name")?.as_str()?.to_owned(),
-                    address: r.get("address").and_then(Value::as_str).unwrap_or("").to_owned(),
+                    address: r.get("address").and_then(Value::as_str).unwrap_or("").trim_start_matches("tcp://").to_owned(),
                     last_connected: r.get("last_connected").and_then(Value::as_u64),
                 })
             })
-            .collect();
-        self.hosts_loaded = true;
+            .collect(),
+    )
+}
+
+impl ConnectDialog {
+    /// Whether a row of the list is being renamed.
+    pub fn renaming_id(&self) -> Option<&str> {
+        self.renaming.as_ref().map(|(id, _)| id.as_str())
     }
 }
 
@@ -473,6 +523,26 @@ mod tests {
         assert_eq!(d.phase, PairPhase::Cancelled, "an unknown state changes nothing");
         d.link = "  ".into();
         assert!(!d.can_pair(), "a blank link cannot be paired");
+    }
+
+    fn row(id: &str, name: &str, last: Option<u64>) -> HostRow {
+        HostRow { host_id: id.into(), name: name.into(), address: String::new(), last_connected: last }
+    }
+
+    #[test]
+    fn the_most_recently_used_office_comes_first() {
+        let hosts = vec![row("a", "beta", None), row("b", "Office", Some(5)), row("c", "alpha", None), row("d", "Home", Some(9))];
+        let ids: Vec<String> = by_recent(&hosts).into_iter().map(|h| h.host_id).collect();
+        assert_eq!(ids, vec!["d", "b", "c", "a"], "used ones newest first, then the rest by name");
+    }
+
+    #[test]
+    fn pairing_sends_each_name_to_its_own_field() {
+        let mut d = ConnectDialog { link: " csm://pair#abc ".into(), ..Default::default() };
+        assert_eq!(d.pair_params(), json!({"link": "csm://pair#abc"}), "no names typed: both default");
+        d.host_name = " Lovelace ".into();
+        d.device_name = "Allans Laptop".into();
+        assert_eq!(d.pair_params(), json!({"link": "csm://pair#abc", "name": "Lovelace", "device_name": "Allans Laptop"}));
     }
 
     #[test]

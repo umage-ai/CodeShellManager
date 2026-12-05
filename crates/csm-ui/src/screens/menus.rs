@@ -896,7 +896,34 @@ fn listing(app: &CsmApp, menu: &Menu) -> Option<Listing> {
 }
 
 /// The main menu's areas, in the order they are drawn.
-pub const MAIN_AREAS: [&str; 8] = ["Session", "View / Layout", "Groups", "Run", "Git", "Add-ons", "Settings", "Help"];
+pub const MAIN_AREAS: [&str; 9] = ["Session", "View / Layout", "Groups", "Run", "Git", "Add-ons", "Remote", "Settings", "Help"];
+
+/// The main menu's Remote area: a remote window onto each paired computer, most recently used
+/// first, then "Connect to another…" (the pairing dialog). Empty in a remote window, which opens
+/// no windows of its own.
+pub fn remote_entries(app: &CsmApp) -> Vec<Entry> {
+    if app.remote.is_some() {
+        return Vec::new();
+    }
+    let mut out: Vec<Entry> = crate::remote_window::by_recent(&app.ui.paired)
+        .into_iter()
+        .map(|h| {
+            let hint = if h.address.is_empty() { None } else { Some(h.address.clone()) };
+            Entry::Item {
+                icon: "blank",
+                label: h.name.clone(),
+                hint,
+                danger: false,
+                action: Action::ConnectRemoteOpen { host_id: h.host_id, name: h.name },
+            }
+        })
+        .collect();
+    if !out.is_empty() {
+        out.push(Entry::Sep);
+    }
+    out.push(item("blank", "Connect to another…", Action::OpenConnectRemote));
+    out
+}
 
 /// The main menu's area for a tool, by its toolset. Board tasks and the layout tools are the
 /// view's; notes, search and the sessions themselves are the session's.
@@ -941,6 +968,9 @@ pub fn main_entries(app: &CsmApp) -> Vec<Entry> {
         action,
     };
     put("Settings", own("Settings…", &chord_hint(keys, "ui.settings"), Action::OpenSettings));
+    for e in remote_entries(app) {
+        put("Remote", e);
+    }
     put("Help", own("Keyboard shortcuts…", &chord_hint(keys, "ui.help"), Action::ShowHelp));
     put("Help", own("Command palette…", &chord_hint(keys, "ui.palette"), Action::OpenPalette));
     let scope = model.pane_scope().key();
@@ -975,8 +1005,11 @@ pub fn main_entries(app: &CsmApp) -> Vec<Entry> {
         if items.is_empty() {
             continue;
         }
-        // Each area reads alphabetically, so a row is found by its name.
-        items.sort_by(|a, b| sort_label(a).cmp(sort_label(b)));
+        // Each area reads alphabetically, so a row is found by its name. Remote keeps its own order:
+        // the most recently used computer first, the way to pair another last.
+        if *name != "Remote" {
+            items.sort_by(|a, b| sort_label(a).cmp(sort_label(b)));
+        }
         out.push(Entry::Sub { icon: "blank", label: (*name).to_string(), items });
     }
     out

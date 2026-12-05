@@ -141,7 +141,7 @@ pub enum Action {
     ScreenFocus(Option<String>),
     /// "Connect to another CodeShellManager…": the dialog (`peer_connect_open`).
     OpenConnectRemote,
-    /// Pair with the link and name in the dialog (`peer_client_pair`).
+    /// Pair with the link and the two names in the dialog (`peer_client_pair`).
     ConnectRemotePair,
     /// Stop a pairing that waits for the office (`peer_client_pair_cancel`).
     ConnectRemoteCancel,
@@ -149,6 +149,16 @@ pub enum Action {
     ConnectRemoteOpen { host_id: String, name: String },
     /// "Forget" in the dialog's list: asks first, then `peer_host_forget`.
     ConnectRemoteForget { host_id: String, name: String },
+    /// "Rename" in the dialog's list: edit that office's name in place.
+    ConnectRemoteRename { host_id: String, name: String },
+    /// Save the name being edited (`peer_host_rename`).
+    ConnectRemoteRenameSave,
+    /// Leave the name as it was.
+    ConnectRemoteRenameCancel,
+    /// The remote-window shortcut (`ui.remote_window`, Ctrl+Alt+R): with one paired office, its
+    /// window; with several, a picker, most recently used first; with none, the connect dialog.
+    /// Every window is opened through `remote_window_open`.
+    OpenRemotePick,
     /// "Quit CodeShellManager on OFFICE…" in a remote window: asks first, then quits the office.
     RemoteQuitOffice,
     /// The confirmed office quit (`app_quit` on the host itself, not a disconnect).
@@ -397,6 +407,9 @@ impl Default for Prefs {
 pub struct PaletteState {
     pub query: String,
     pub sel: usize,
+    /// The remote-window picker (`ui.remote_window` with several paired offices): only the paired
+    /// offices, most recently used first.
+    pub remote_only: bool,
     /// Scroll the selection into view once (after a key press), never every frame.
     pub scroll_to_sel: bool,
     pub focus_input: bool,
@@ -553,6 +566,11 @@ pub struct Drags {
 pub struct UiState {
     /// The connect dialog's state while it is open ([`Overlay::ConnectRemote`]).
     pub connect: ConnectDialog,
+    /// The paired offices, from the last `peer_hosts_list` (the palette's and the menu's remote
+    /// windows, and the shortcut's picker). Empty in a remote window, which never reads them.
+    pub paired: Vec<remote_window::HostRow>,
+    /// The remote-window shortcut was pressed and waits for a fresh `peer_hosts_list`.
+    pub remote_pick: bool,
     /// When the dialog last asked the engine for the pairing status (seconds, the frame clock).
     pub connect_polled: f64,
     pub overlay: Overlay,
@@ -1475,11 +1493,7 @@ impl CsmApp {
                 if !self.ui.connect.can_pair() {
                     return;
                 }
-                let mut params = json!({"link": self.ui.connect.link.trim()});
-                let name = self.ui.connect.name.trim();
-                if !name.is_empty() {
-                    params["name"] = json!(name);
-                }
+                let params = self.ui.connect.pair_params();
                 self.ui.connect.error = None;
                 self.ui.connect.phase = remote_window::PairPhase::Connecting;
                 self.ui.connect_polled = 0.0;
@@ -1490,6 +1504,24 @@ impl CsmApp {
                 self.ui.overlay = Overlay::None;
                 // The engine's `remote_window_open` starts the window (and says so, or why not).
                 self.dispatch.submit("remote_window_open", json!({"host_id": host_id}));
+            }
+            Action::ConnectRemoteRename { host_id, name } => {
+                self.ui.connect.renaming = Some((host_id, name));
+                self.ui.connect.focus_rename = true;
+            }
+            Action::ConnectRemoteRenameCancel => self.ui.connect.renaming = None,
+            Action::ConnectRemoteRenameSave => {
+                if let Some((host_id, name)) = self.ui.connect.renaming.take() {
+                    let name = name.trim().to_owned();
+                    if !name.is_empty() {
+                        self.dispatch.submit("peer_host_rename", json!({"host_id": host_id, "name": name}));
+                    }
+                }
+            }
+            Action::OpenRemotePick => {
+                // Read the list fresh: the reply decides (`screens::connect_remote::on_reply`).
+                self.ui.remote_pick = true;
+                self.dispatch.submit("peer_hosts_list", json!({}));
             }
             Action::ConnectRemoteForget { host_id, name } => {
                 self.ui.confirm = Some(ConfirmState {
@@ -1552,6 +1584,7 @@ impl CsmApp {
                 self.ui.menu = None;
                 self.ui.overlay = Overlay::Palette;
                 self.ui.palette = PaletteState { focus_input: true, ..PaletteState::default() };
+                self.refresh_paired();
             }
             Action::OpenRecent => {
                 self.ui.submenu = None;
@@ -1590,6 +1623,9 @@ impl CsmApp {
                 }
             }
             Action::OpenMenu(m) => {
+                if matches!(m, Menu::Main { .. }) {
+                    self.refresh_paired();
+                }
                 self.ui.submenu = None;
                 self.ui.menu_sel.clear();
                 self.ui.menu = if self.ui.menu.as_ref() == Some(&m) { None } else { Some(m) };
@@ -2074,6 +2110,14 @@ impl CsmApp {
         self.tool_action(ctx, id, Value::Object(params));
     }
 
+    /// Reads the paired offices again (the palette's and the main menu's remote windows). A remote
+    /// window has none of its own and never asks.
+    fn refresh_paired(&mut self) {
+        if self.remote.is_none() {
+            self.dispatch.submit("peer_hosts_list", json!({}));
+        }
+    }
+
     /// A tool call from a menu, a button or the palette: it closes the menu, then goes to the port.
     /// A remote window refuses the tools whose effect is on this laptop (see
     /// [`remote_window::is_local_only`]) with a toast, before they run. `true`: refused.
@@ -2086,6 +2130,8 @@ impl CsmApp {
             Action::ToolNamed(id, _) | Action::PaletteTool(id) => id.as_str(),
             Action::OpenWithEditor => "open_with",
             Action::OpenConnectRemote => "peer_connect_open",
+            Action::ConnectRemoteOpen { .. } | Action::OpenRemotePick => "remote_window_open",
+            Action::ConnectRemoteRename { .. } | Action::ConnectRemoteRenameSave => "peer_host_rename",
             _ => return false,
         };
         if !remote_window::is_local_only(id) {
@@ -2298,6 +2344,9 @@ impl CsmApp {
                     ctx.data(|d| d.get_temp::<egui::Pos2>(egui::Id::new(("pane-more-at", a.clone())))).unwrap_or_else(|| ctx.content_rect().center());
                 self.run(ctx, Action::OpenMenu(Menu::Pane { session: a, at }));
             }
+        }
+        if self.remote.is_none() && self.bound(ctx, "ui.remote_window") {
+            self.run(ctx, Action::OpenRemotePick);
         }
         if self.bound(ctx, "ui.palette") {
             if self.ui.overlay == Overlay::Palette {

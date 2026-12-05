@@ -59,6 +59,15 @@ pub enum PalRow {
         icon: String,
         idx: Vec<usize>,
     },
+    /// A paired computer: "Open remote window: <name>" (`remote_window_open`). Only in the app's own
+    /// window; the remote-window picker lists these alone.
+    PairedHost {
+        host_id: String,
+        name: String,
+        address: String,
+        title: String,
+        idx: Vec<usize>,
+    },
     /// A Claude slash command for the active Claude session (`session_send_command`).
     Slash {
         command: String,
@@ -143,10 +152,39 @@ fn tool_rows(port: &dyn ToolPort, query: &str, commands_only: bool, keymap: &Key
 }
 
 /// The palette's rows for a query: sessions, then output search, then tools.
+/// The title of a paired computer's palette row.
+pub fn paired_title(name: &str) -> String {
+    format!("Open remote window: {name}")
+}
+
+/// The paired computers' rows, most recently used first: all of them with no query (or in the
+/// picker), the matching ones when typing. None in a remote window.
+fn paired_rows(app: &CsmApp, q: &str, all: bool) -> Vec<PalRow> {
+    if app.remote.is_some() {
+        return Vec::new();
+    }
+    crate::remote_window::by_recent(&app.ui.paired)
+        .into_iter()
+        .filter_map(|h| {
+            let title = if app.ui.palette.remote_only { h.name.clone() } else { paired_title(&h.name) };
+            let idx = if q.is_empty() {
+                all.then(Vec::new)?
+            } else {
+                fuzzy(q, &title).map(|(_, idx)| idx).or_else(|| fuzzy(q, &h.address).map(|_| Vec::new()))?
+            };
+            Some(PalRow::PairedHost { host_id: h.host_id, name: h.name, address: h.address, title, idx })
+        })
+        .collect()
+}
+
 pub fn rows(app: &CsmApp, query: &str) -> Vec<PalRow> {
     let model = &app.model;
     let commands_only = query.starts_with('>');
     let q = query.trim_start_matches('>').trim();
+    // The remote-window picker: the paired computers alone.
+    if app.ui.palette.remote_only {
+        return paired_rows(app, q, true);
+    }
     let mut out = Vec::new();
     if !commands_only {
         let mut ss: Vec<(f32, &SessionView, Vec<usize>)> = model
@@ -218,6 +256,8 @@ pub fn rows(app: &CsmApp, query: &str) -> Vec<PalRow> {
             out.push(PalRow::Screen { id: d.id, title, addon_name: d.addon_name, icon: d.icon, idx });
         }
     }
+    // Paired computers' remote windows: all of them after ">", the matching ones when typing.
+    out.extend(paired_rows(app, q, commands_only));
     // Process add-ons' remotes: all of them after ">", the matching ones when typing.
     for r in &app.model.remotes {
         let title = remote_title(r);
@@ -362,7 +402,8 @@ fn palette(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) {
     let mut changed = false;
     card(ctx, "palette", size::PALETTE_W, |ui| {
         let t = Tokens::get(ui.ctx());
-        let resp = input_row(ui, "search", &mut query, "Search sessions and commands", &mut focus, "palette-input");
+        let hint = if app.ui.palette.remote_only { "Open a remote window onto…" } else { "Search sessions and commands" };
+        let resp = input_row(ui, "search", &mut query, hint, &mut focus, "palette-input");
         changed = resp.changed();
         egui::ScrollArea::vertical().max_height(size::PALETTE_LIST_H).auto_shrink([false, true]).show(ui, |ui| {
             ui.add_space(space::XS);
@@ -380,6 +421,7 @@ fn palette(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) {
                     PalRow::Tool { .. } => "Commands",
                     PalRow::Addon { .. } => "Add-on commands",
                     PalRow::Remote { .. } => "Remote",
+                    PalRow::PairedHost { .. } => "Remote windows",
                     PalRow::Screen { .. } => "Add-on screens",
                     PalRow::Slash { .. } => "Claude commands",
                 };
@@ -469,6 +511,24 @@ fn palette(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) {
                             pos2(x + gw + space::ROW_X, cy),
                             Align2::LEFT_CENTER,
                             addon_name,
+                            theme::regular(text::CAPTION),
+                            t.faint,
+                            (rect.max.x - x - gw - space::LG).max(0.0),
+                        );
+                        title.clone()
+                    }
+                    PalRow::PairedHost { title, address, idx, .. } => {
+                        icons::paint(ui, Rect::from_min_size(pos2(x, cy - icon::LG / 2.0), Vec2::splat(icon::LG)), "server", icon::LG, t.muted);
+                        x += icon::LG + space::ROW_X;
+                        let job = highlighted(ui, title, idx, t.fg);
+                        let g = ui.ctx().fonts_mut(|f| f.layout_job(job));
+                        let gw = g.size().x;
+                        ui.painter().galley(pos2(x, cy - g.size().y / 2.0), g, t.fg);
+                        widgets::paint_text(
+                            ui,
+                            pos2(x + gw + space::ROW_X, cy),
+                            Align2::LEFT_CENTER,
+                            address,
                             theme::regular(text::CAPTION),
                             t.faint,
                             (rect.max.x - x - gw - space::LG).max(0.0),
@@ -621,6 +681,7 @@ fn activate(app: &CsmApp, row: &PalRow) -> Vec<Action> {
         PalRow::Search(q) => out.push(Action::OpenSearch(q.clone())),
         PalRow::Addon { tool, params, .. } => out.push(Action::ToolNamed(tool.clone(), params.clone())),
         PalRow::Remote { addon, remote_id, .. } => out.push(Action::Tool("remote_open", json!({"addon": addon, "remote_id": remote_id}))),
+        PalRow::PairedHost { host_id, name, .. } => out.push(Action::ConnectRemoteOpen { host_id: host_id.clone(), name: name.clone() }),
         PalRow::Screen { id, .. } => {
             let context = app.model.active.as_ref().map_or_else(|| json!({}), |a| json!({"session_id": a}));
             out.push(Action::Tool("screen_open", json!({"screen": id, "context": context})));
