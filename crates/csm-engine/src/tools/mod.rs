@@ -23,6 +23,7 @@ mod ports;
 mod runs;
 mod screens;
 mod search;
+mod reconnect;
 mod remotes;
 pub(crate) mod new_session;
 mod new_session_dialog;
@@ -73,6 +74,7 @@ pub(crate) fn specs() -> Vec<ToolSpec> {
     v.extend(tasks::specs());
     v.extend(addons::specs());
     v.extend(remotes::specs());
+    v.extend(reconnect::specs());
     v.extend(peer::specs());
     v.extend(peer_client::specs());
     v.extend(screens::specs());

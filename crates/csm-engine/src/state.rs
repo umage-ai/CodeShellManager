@@ -125,6 +125,27 @@ pub struct StateOptions {
     /// The update check (`update_check`). Default (tests, the demo): no network, no schedule.
     /// Production: GitHub, once a day ([`crate::UpdateOptions::production`]).
     pub update: crate::tools::update::UpdateOptions,
+    /// Automatic reconnect of SSH sessions (`ssh.reconnect`): one backoff unit (1 s; the waits are
+    /// 1, 2, 4, 8, 16, 30 and 60 units), how often the wall clock is read for a jump (5 s), and the
+    /// wall clock itself. Tests shrink the unit and move the clock.
+    pub reconnect: ReconnectOptions,
+}
+
+/// Reads the wall clock (ms since the epoch). Production: the system clock.
+pub type WallClock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+/// See [`StateOptions::reconnect`].
+#[derive(Clone)]
+pub struct ReconnectOptions {
+    pub unit: Duration,
+    pub wake_check: Duration,
+    pub wall_clock: WallClock,
+}
+
+impl Default for ReconnectOptions {
+    fn default() -> Self {
+        ReconnectOptions { unit: Duration::from_secs(1), wake_check: Duration::from_secs(5), wall_clock: Arc::new(crate::session::now_ms) }
+    }
 }
 
 /// Where the start-at-sign-in entry lives and the program it should start.
@@ -240,6 +261,7 @@ impl Default for StateOptions {
             url_opener: Arc::new(|url| log::info!("open_url: {url} (this engine opens no browser)")),
             ssh: Arc::new(crate::port_forward::NoSsh),
             update: crate::tools::update::UpdateOptions::default(),
+            reconnect: ReconnectOptions::default(),
         }
     }
 }
@@ -400,6 +422,15 @@ pub(crate) struct Runtime {
     pub(crate) new_sessions: BTreeMap<String, crate::tools::new_session::FormRun>,
     /// The update check: the last result, the schedule, a dismissed notice.
     pub(crate) update: crate::tools::update::UpdateRt,
+    /// SSH sessions that lost their connection and reconnect by themselves (`reconnect.rs`):
+    /// their retry state, by session id. Runtime only.
+    pub(crate) reconnect: HashMap<String, csm_core::reconnect::Retry>,
+    /// Sessions whose retries the person stopped (Stop retrying) while an attempt was running: its
+    /// next drop stays exited. Cleared by the next launch (restart, wake, Reconnect now).
+    pub(crate) reconnect_stopped: HashSet<String>,
+    /// Notices that the machine slept (a jump of the wall clock), and when it last looked.
+    pub(crate) wake: csm_core::reconnect::WakeDetector,
+    pub(crate) wake_checked: Option<Instant>,
 }
 
 /// The engine's state. Create with [`State::default`] (tests), [`State::new`] or [`State::load`].

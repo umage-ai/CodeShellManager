@@ -384,6 +384,8 @@ pub fn status_from_engine(s: EngineStatus) -> Status {
         EngineStatus::Error => Status::Error,
         EngineStatus::Idle | EngineStatus::Exited => Status::Idle,
         EngineStatus::Asleep => Status::Asleep,
+        // Drawn as starting (a spinner); the row and pane say "Reconnecting…" from `reconnect`.
+        EngineStatus::Reconnecting => Status::Starting,
     }
 }
 
@@ -521,6 +523,7 @@ fn session_from_engine(s: &csm_engine::SessionView) -> SessionView {
         subagents: s.subagents.clone(),
         remote_control: s.remote_control,
         remote_control_url: s.remote_control_url.clone(),
+        reconnect: s.reconnect.as_ref().map(|r| crate::model::ReconnectNote { attempt: r.attempt, next_at_ms: r.next_at_ms, held: r.held }),
     }
 }
 

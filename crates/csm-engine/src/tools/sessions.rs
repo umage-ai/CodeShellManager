@@ -298,7 +298,7 @@ fn session_get(ctx: &mut Ctx<'_>, params: Value) -> Reply {
         "config": {
             "command": s.command, "args": s.args, "folder": s.working_folder,
             "kind": view.as_ref().map(|v| v.kind),
-            "ssh": {"user": s.ssh_user, "host": s.ssh_host, "port": s.ssh_port, "remote_folder": s.ssh_remote_folder, "config_file": s.ssh_config_file, "key_file": s.ssh_key_file, "remote_argv": s.ssh_remote_argv},
+            "ssh": {"user": s.ssh_user, "host": s.ssh_host, "port": s.ssh_port, "remote_folder": s.ssh_remote_folder, "config_file": s.ssh_config_file, "key_file": s.ssh_key_file, "remote_argv": s.ssh_remote_argv, "reconnect": s.ssh_reconnect},
             "wsl": {"distro": s.wsl_distro, "user": s.wsl_user, "folder": s.wsl_working_folder},
             "color_override": s.color_override,
             "look": csm_core::look::Look::from_session(s),
@@ -350,6 +350,12 @@ struct SshParams {
     /// `["tmux","new-session","-A","-s","main"]`). Empty: `command` and `args` run there.
     #[serde(default)]
     remote_argv: Option<Vec<String>>,
+    /// Reconnect by itself when ssh loses the connection (exit 255): the session shows
+    /// "reconnecting" and tries again after 1, 2, 4, 8, 16, 30 and 60 seconds, then every 60 s,
+    /// and at once after the machine wakes. For a remote command that reattaches (`tmux
+    /// new-session -A`). Default false; leave out to keep it as it is (`session_edit`).
+    #[serde(default)]
+    reconnect: Option<bool>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema, Clone)]
@@ -466,6 +472,9 @@ fn apply_connection(
                     no_controls("ssh.remote_argv", a)?;
                 }
                 s.ssh_remote_argv = argv;
+                if let Some(r) = x.reconnect {
+                    s.ssh_reconnect = r;
+                }
                 s.working_folder.clear();
             }
             if s.ssh_host.trim().is_empty() {
@@ -882,6 +891,7 @@ pub(super) fn session_reopen_closed(ctx: &mut Ctx<'_>, params: Value) -> Reply {
         ssh_config_file: e.ssh_config_file.clone(),
         ssh_key_file: e.ssh_key_file.clone(),
         ssh_remote_argv: e.ssh_remote_argv.clone(),
+        ssh_reconnect: e.ssh_reconnect,
         resume_rerun: e.resume_rerun,
         wsl_distro: e.wsl_distro.clone(),
         wsl_user: e.wsl_user.clone(),

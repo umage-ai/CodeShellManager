@@ -1345,12 +1345,17 @@ impl CsmApp {
                 csm_engine::Event::NotificationTestRequested => self.test_notification(),
                 // Explorer's "Open in CodeShellManager" (`session_new_dialog`): the window comes forward
                 // and the dialog opens with the folder typed in. Nothing starts until the person confirms.
-                csm_engine::Event::NewSessionRequested { folder } => {
+                // A screen button may also fill the command row (`claude setup-token`): the listed
+                // command when it is one, otherwise "Other…" with the command typed in.
+                csm_engine::Event::NewSessionRequested { folder, command } => {
                     crate::notify::show_window(ctx);
                     self.shown();
                     self.run(ctx, Action::OpenQuickOpen { group: None });
                     if let Some(f) = folder {
                         self.ui.quick.query = f.clone();
+                    }
+                    if let Some(c) = command {
+                        self.fill_quick_command(c);
                     }
                 }
                 // A setting changed by the CLI or an MCP client: follow it as if set here.
@@ -1979,6 +1984,20 @@ impl CsmApp {
         self.ui.quick = q;
         self.dispatch.submit("session_get", json!({"session_id": id}));
     }
+
+    /// Puts `command` in the open New session dialog's command row: the listed launch command
+    /// when it is one, otherwise "Other…" with the command typed in (this session only, not saved).
+    pub fn fill_quick_command(&mut self, command: &str) {
+        let cmds = screens::palette::quick_commands(self);
+        match cmds.iter().position(|c| c == command) {
+            Some(i) => self.ui.quick.cmd = i,
+            None => {
+                self.ui.quick.cmd = screens::palette::typed_command_index(self);
+                command.clone_into(&mut self.ui.quick.typed_cmd);
+            }
+        }
+    }
+
     /// A button in an add-on screen runs `tool`. Direct tools go through the dispatch at once, as a
     /// palette click does; the ones that need a question (a paste into a session, a link, an
     /// editor) first show a confirm CSM draws, with the add-on's name, the tool and the exact

@@ -1043,6 +1043,55 @@ fn exit_card(ui: &mut Ui, s: &SessionView, body: Rect, actions: &mut Vec<Action>
         });
 }
 
+/// The card over a reconnecting SSH session's terminal (`ssh.reconnect`): "Reconnecting…
+/// (attempt 3, next in 8 s)", and Reconnect now (`session_reconnect`) and Stop retrying
+/// (`session_reconnect_stop`). The countdown moves once a second.
+fn reconnect_card(ui: &mut Ui, s: &SessionView, r: &crate::model::ReconnectNote, body: Rect, actions: &mut Vec<Action>) {
+    let t = Tokens::get(ui.ctx());
+    let area = body.shrink(space::MD);
+    if area.width() <= space::XXL || area.height() <= size::CONTROL {
+        return;
+    }
+    let line = r.text(crate::model::now_epoch_ms());
+    let hint = if r.held {
+        "The add-on that opened this session is holding it (its agent may be stopped). Reconnect now tries anyway."
+    } else {
+        "The connection was lost. It connects again by itself; the screen comes back when it does."
+    };
+    if r.next_at_ms.is_some() {
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+    }
+    let mut child = ui.new_child(UiBuilder::new().max_rect(area).layout(egui::Layout::bottom_up(egui::Align::Min)));
+    child.set_clip_rect(body.intersect(ui.clip_rect()));
+    egui::Frame::NONE
+        .fill(t.mantle)
+        .stroke(Stroke::new(size::HAIRLINE, t.surface1))
+        .corner_radius(CornerRadius::same(radius::md()))
+        .inner_margin(egui::Margin::same(space::MD as i8))
+        .show(&mut child, |ui| {
+            ui.set_max_width(area.width() - space::MD * 2.0);
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.y = space::SM;
+                let l = ui.add(egui::Label::new(egui::RichText::new(&line).font(semibold(text::BODY)).color(t.fg)).wrap());
+                named(&l, WidgetType::Label, line.clone());
+                ui.add(egui::Label::new(egui::RichText::new(hint).font(theme::regular(text::SMALL)).color(t.fg2)).wrap());
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = space::SM;
+                    let now = widgets::button(ui, ButtonKind::Secondary, Some("restart"), "Reconnect now", None).on_hover_text("Connect again at once, with the session's settings");
+                    named(&now, WidgetType::Button, format!("Reconnect now {}", s.name));
+                    if now.clicked() {
+                        actions.push(Action::Tool("session_reconnect", json!({"session_id": s.id})));
+                    }
+                    let stop = widgets::button(ui, ButtonKind::Ghost, None, "Stop retrying", None).on_hover_text("Leave it disconnected; Reconnect now or Restart starts it again");
+                    named(&stop, WidgetType::Button, format!("Stop retrying {}", s.name));
+                    if stop.clicked() {
+                        actions.push(Action::Tool("session_reconnect_stop", json!({"session_id": s.id})));
+                    }
+                });
+            });
+        });
+}
+
 fn take_room(room: &mut f32, w: f32) -> bool {
     if *room >= w {
         *room -= w;
@@ -1157,7 +1206,14 @@ pub fn pane(
         }
         let exited = !queued && matches!(src.state(), SourceState::Exited(_));
         let placeholder = if queued { Some(format!("Starting {} in {}…", s.command, s.name)) } else { TerminalView::placeholder(src) };
-        if exited && !o.mini {
+        if let Some(r) = &s.reconnect {
+            // Lost its connection and connecting again by itself: the old screen stays readable,
+            // dimmed, under a card with the attempt and the next steps.
+            p.rect_filled(body, 0.0, theme::Tokens::tint(t.bg, theme::alpha::STALE));
+            if !o.mini {
+                reconnect_card(ui, s, r, body, actions);
+            }
+        } else if exited && !o.mini {
             // The output stays readable (it says why, often): a card at the bottom has the exit
             // code, the likely cause, and the next steps.
             exit_card(ui, s, body, actions);

@@ -489,6 +489,9 @@ pub(crate) struct PluginMark {
     pub generation: u64,
     pub status: Option<crate::status::Status>,
     pub annotation: Option<String>,
+    /// The add-on holds the session's automatic reconnect (`reconnect: "hold"`): no attempt starts
+    /// until it lets go (`"go"`) or stops. The person's Reconnect now still runs.
+    pub reconnect_hold: bool,
 }
 
 /// One entry under "Remote…", as the snapshot (and so quick-open and the palette) shows it.

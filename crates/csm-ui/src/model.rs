@@ -272,6 +272,35 @@ pub struct SessionView {
     /// Its claude.ai link while on, when known: clicking the mark opens it (`open_url`).
     #[serde(default)]
     pub remote_control_url: Option<String>,
+    /// An SSH session that lost its connection and connects again by itself (`ssh.reconnect`):
+    /// the row and the pane say "Reconnecting… (attempt n, next in 8 s)" and offer Reconnect now
+    /// and Stop retrying. `None` otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reconnect: Option<ReconnectNote>,
+}
+
+/// A reconnecting session's attempt (`csm_engine::ReconnectView`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ReconnectNote {
+    /// The attempt that is coming, or running (1-based).
+    pub attempt: u32,
+    /// When it starts (ms since the epoch); `None` while it runs or while held.
+    pub next_at_ms: Option<i64>,
+    /// The add-on that opened the session holds the retries.
+    pub held: bool,
+}
+
+impl ReconnectNote {
+    /// "Reconnecting… (attempt 3, next in 8 s)" at `now_ms` (ms since the epoch).
+    pub fn text(&self, now_ms: i64) -> String {
+        let wait = self.next_at_ms.map(|t| u64::try_from(t.saturating_sub(now_ms)).unwrap_or(0));
+        csm_core::reconnect::status_line(self.attempt, wait, self.held)
+    }
+}
+
+/// The wall clock in ms since the epoch, for countdowns (a read of the clock, no I/O).
+pub fn now_epoch_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX)).unwrap_or(0)
 }
 
 /// Why a session's process failed at once (`csm_core::exit_explain`, from the engine).
@@ -290,6 +319,9 @@ impl SessionView {
 
     /// "Working · 40%" or the status label.
     pub fn status_text(&self) -> String {
+        if let Some(r) = &self.reconnect {
+            return r.text(now_epoch_ms());
+        }
         match (self.status, self.progress) {
             (Status::Working, Some(p)) => format!("Working · {p}%"),
             (Status::Idle, _) if self.exited => match self.exit_code {

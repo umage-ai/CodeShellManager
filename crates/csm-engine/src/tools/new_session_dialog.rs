@@ -22,7 +22,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
     vec![ToolSpec {
         id: "session_new_dialog",
         title: "New session dialog…",
-        summary: "Bring the window to the front and open the New session dialog, with `folder` filled in when given (an absolute path to a folder that exists; relative, shell, device and URL paths are refused). It only shows the dialog: nothing starts and nothing is created until the person confirms in it. This is what Explorer's \"Open in CodeShellManager\" entry calls.",
+        summary: "Bring the window to the front and open the New session dialog, with `folder` filled in when given (an absolute path to a folder that exists; relative, shell, device and URL paths are refused) and `command` put in its command row when given. It only shows the dialog: nothing starts and nothing is created until the person confirms in it. This is what Explorer's \"Open in CodeShellManager\" entry calls, and what an add-on screen's button may run (for example to offer `claude setup-token`).",
         toolset: Toolset::Core,
         effects: Effects::CHANGES_UI_STATE,
         input_schema: schema_of::<DialogParams>,
@@ -36,6 +36,30 @@ struct DialogParams {
     /// An absolute local folder (or a UNC share folder) that exists. Omit for an empty dialog.
     #[serde(default)]
     folder: Option<String>,
+    /// A command line for the dialog's command row (for example `claude setup-token`), for the
+    /// person to start or change. One line, at most 1024 characters, no control characters.
+    #[serde(default)]
+    command: Option<String>,
+}
+
+/// The longest `command` the dialog takes, in characters.
+const MAX_COMMAND: usize = 1024;
+
+/// The command for the dialog: trimmed; a blank one is none; a control character or an over-long
+/// line is refused (it is filled into a field the person reads before starting it).
+fn clean_command(raw: Option<String>) -> Result<Option<String>, String> {
+    let Some(c) = raw else { return Ok(None) };
+    let c = c.trim();
+    if c.is_empty() {
+        return Ok(None);
+    }
+    if c.chars().any(char::is_control) {
+        return Err("the command contains control characters".into());
+    }
+    if c.chars().count() > MAX_COMMAND {
+        return Err(format!("the command is longer than {MAX_COMMAND} characters"));
+    }
+    Ok(Some(c.to_owned()))
 }
 
 fn session_new_dialog(ctx: &mut Ctx<'_>, params: Value) -> Reply {
@@ -43,8 +67,12 @@ fn session_new_dialog(ctx: &mut Ctx<'_>, params: Value) -> Reply {
         return Err(ToolError::Refused("a paired device cannot open a dialog on this app's window".into()));
     }
     let p: DialogParams = parse_params(params)?;
+    let command = match clean_command(p.command) {
+        Ok(c) => c,
+        Err(why) => return Err(ToolError::InvalidParams(format!("Could not open the New session dialog: {why}."))),
+    };
     let Some(raw) = p.folder else {
-        ctx.events.emit(Event::NewSessionRequested { folder: None });
+        ctx.events.emit(Event::NewSessionRequested { folder: None, command });
         return Ok(ToolOutput::message("Opened the New session dialog."));
     };
     let folder = match csm_core::open_folder::clean(&raw) {
@@ -59,7 +87,7 @@ fn session_new_dialog(ctx: &mut Ctx<'_>, params: Value) -> Reply {
         engine.post(Box::new(move |ctx: &mut Ctx<'_>| {
             let answer = match is_dir {
                 Ok(true) => {
-                    ctx.events.emit(Event::NewSessionRequested { folder: Some(folder.clone()) });
+                    ctx.events.emit(Event::NewSessionRequested { folder: Some(folder.clone()), command });
                     Ok(ToolOutput::new(format!("Opened the New session dialog in {folder}."), json!({"folder": folder})))
                 }
                 Ok(false) => Err(not_shown(ctx, quiet, &format!("{folder} is a file, not a folder"))),

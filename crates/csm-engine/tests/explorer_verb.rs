@@ -31,7 +31,7 @@ fn requested(rx: &std::sync::mpsc::Receiver<Event>) -> Vec<Option<String>> {
     }
     rx.try_iter()
         .filter_map(|e| match e {
-            Event::NewSessionRequested { folder } => Some(folder),
+            Event::NewSessionRequested { folder, .. } => Some(folder),
             _ => None,
         })
         .collect()
@@ -142,7 +142,21 @@ fn the_tool_only_shows_a_dialog_so_an_mcp_agent_needs_no_card_and_a_paired_devic
     assert!(requested(&rx).is_empty());
     // Unknown fields and a wrong type are refused, not ignored.
     assert!(h.ui("session_new_dialog", json!({"folder": 5})).is_err());
-    assert!(h.ui("session_new_dialog", json!({"command": "evil"})).is_err());
+    assert!(h.ui("session_new_dialog", json!({"program": "evil"})).is_err());
+    // `command` (a screen's "Log in to Claude" button) is one line of text, or refused.
+    assert!(h.ui("session_new_dialog", json!({"command": "claude\nrm -rf ~"})).is_err());
+    assert!(h.ui("session_new_dialog", json!({"command": "x".repeat(1025)})).is_err());
+    assert!(requested(&rx).is_empty(), "a refused command opens nothing");
+    h.ui("session_new_dialog", json!({"command": "  claude setup-token "})).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    let got: Vec<_> = rx
+        .try_iter()
+        .filter_map(|e| match e {
+            Event::NewSessionRequested { command, .. } => Some(command),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(got, vec![Some("claude setup-token".to_owned())], "trimmed and passed to the dialog");
 }
 
 // ── The off switch ─────────────────────────────────────────────────────────────────────────────

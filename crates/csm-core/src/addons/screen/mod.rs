@@ -396,7 +396,10 @@ pub enum Kind {
     Progress { value: Option<f32>, label: String },
     Comment(Comment),
     Button(Button),
-    TextInput { value: String, placeholder: String, multiline: bool, max_len: usize, submit_label: Option<String>, on_change: bool, reset: bool },
+    /// `secret`: a masked field (a token, a passphrase, an invite code). CSM draws dots, allows no
+    /// copy, never takes a `value` from the plugin, and sends what was typed only once, in the
+    /// `submit` event to the add-on that owns the screen; `multiline` and `on_change` are off.
+    TextInput { value: String, placeholder: String, multiline: bool, max_len: usize, submit_label: Option<String>, on_change: bool, reset: bool, secret: bool },
     Checkbox { label: String, checked: bool },
     Select { options: Vec<Opt>, selected: String },
     Segmented { options: Vec<Opt>, selected: String },
@@ -576,12 +579,24 @@ pub fn action_policy(addon: &str, tool: &str, params: &Value) -> ActionPolicy {
             _ => ActionPolicy::Refused(format!("a screen button may only open screens of its own add-on (`{addon}.<name>`)")),
         },
         "screen_close" => ActionPolicy::Refused("a screen button cannot close screens; an add-on closes its own with `screen/close`".into()),
+        // Opening one of its own remotes (an agent the add-on runs) is what a click on that remote
+        // under "Remote…" does, so it runs as the person's click. Another add-on's remote is
+        // refused: its tool would run on this add-on's say-so.
+        "remote_open" => match params.get("addon").and_then(Value::as_str) {
+            Some(owner) if owner == addon => ActionPolicy::Direct,
+            _ => ActionPolicy::Refused(format!("a screen button may only open remotes of its own add-on (`\"addon\": \"{addon}\"`)")),
+        },
+        // Only shows the New session dialog (a folder and a command filled in); nothing starts
+        // until the person confirms there.
+        "session_new_dialog" => ActionPolicy::Direct,
         "session_focus" | "inspector_show" => ActionPolicy::Direct,
         "session_send_text" | "open_url" | "open_with" => ActionPolicy::Confirm,
         t if t.starts_with("addon_") || t.starts_with("plugin_") || t.starts_with("consent_") || t == "settings_set" => {
             ActionPolicy::Refused(format!("`{tool}` manages add-ons or settings; a screen button may not run it"))
         }
-        _ => ActionPolicy::Refused(format!("`{tool}` is not one of the core tools a screen button may run (session_focus, screen_open (own screens), inspector_show, open_url, session_send_text, open_with)")),
+        _ => ActionPolicy::Refused(format!(
+            "`{tool}` is not one of the core tools a screen button may run (session_focus, screen_open (own screens), remote_open (own remotes), session_new_dialog, inspector_show, open_url, session_send_text, open_with)"
+        )),
     }
 }
 
@@ -1057,14 +1072,18 @@ impl<'a> TreeParser<'a> {
             "text_input" => {
                 needs_key = true;
                 let max_len = o.get("max_len").and_then(Value::as_u64).map_or(MAX_INPUT_LEN, |n| (n as usize).clamp(1, MAX_INPUT_LEN));
+                // A secret field never holds a value the plugin sent (the tree is kept, listed and
+                // drawn; a secret must not be), is one line, and sends nothing while typing.
+                let secret = flag(o, "secret", false);
                 Kind::TextInput {
-                    value: plain(o, "value")?.chars().take(max_len).collect(),
+                    value: if secret { String::new() } else { plain(o, "value")?.chars().take(max_len).collect() },
                     placeholder: label(o, "placeholder"),
-                    multiline: flag(o, "multiline", false),
+                    multiline: !secret && flag(o, "multiline", false),
                     max_len,
                     submit_label: o.get("submit_label").and_then(Value::as_str).map(|s| clean_label(s, 40)).filter(|s| !s.is_empty()),
-                    on_change: flag(o, "on_change", false),
+                    on_change: !secret && flag(o, "on_change", false),
                     reset: flag(o, "reset", false),
+                    secret,
                 }
             }
             "checkbox" => {
@@ -1218,16 +1237,47 @@ impl EventKind {
 }
 
 /// An event raised by a widget. `key` is the node's key (or a list item's, for `select`).
-#[derive(Debug, Clone, PartialEq)]
+///
+/// A `secret` event (the `submit` of a masked `text_input`) carries what the person typed to the
+/// add-on that owns the screen and nowhere else: its `Debug` form, and [`ScreenEvent::redacted`]
+/// (what CSM keeps of a sent event), show [`REDACTED`] in place of the value, so it never reaches
+/// a log line, a test dump or a crash report.
+#[derive(Clone, PartialEq)]
 pub struct ScreenEvent {
     pub key: String,
     pub kind: EventKind,
     pub value: Value,
+    pub secret: bool,
+}
+
+/// What a secret event's value shows as anywhere but the message to its add-on.
+pub const REDACTED: &str = "<secret>";
+
+impl fmt::Debug for ScreenEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut d = f.debug_struct("ScreenEvent");
+        d.field("key", &self.key).field("kind", &self.kind);
+        if self.secret { d.field("value", &REDACTED) } else { d.field("value", &self.value) };
+        d.field("secret", &self.secret).finish()
+    }
 }
 
 impl ScreenEvent {
     pub fn new(key: impl Into<String>, kind: EventKind, value: Value) -> Self {
-        ScreenEvent { key: key.into(), kind, value }
+        ScreenEvent { key: key.into(), kind, value, secret: false }
+    }
+
+    /// The `submit` of a masked `text_input`: `{"value": text}`, marked secret.
+    pub fn secret_submit(key: impl Into<String>, text: String) -> Self {
+        ScreenEvent { key: key.into(), kind: EventKind::Submit, value: serde_json::json!({ "value": text }), secret: true }
+    }
+
+    /// A copy safe to keep: a secret's value is replaced by [`REDACTED`].
+    pub fn redacted(&self) -> Self {
+        if !self.secret {
+            return self.clone();
+        }
+        ScreenEvent { key: self.key.clone(), kind: self.kind, value: serde_json::json!({ "value": REDACTED }), secret: true }
     }
 
     /// The `params` of the `screen/event` notification. `rev` is the revision the person saw.

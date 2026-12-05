@@ -50,7 +50,7 @@ pub(crate) fn session_index(state: &State, id: &str) -> Option<usize> {
     state.app.sessions.iter().position(|s| s.id == id)
 }
 
-fn display_name(state: &State, id: &str) -> String {
+pub(crate) fn display_name(state: &State, id: &str) -> String {
     state
         .app
         .sessions
@@ -194,6 +194,7 @@ pub(crate) fn tick(ctx: &mut Ctx<'_>) {
     crate::usage_tail::tick(ctx.state);
     crate::tools::update::tick(ctx);
     crate::tools::storage::tick(ctx);
+    crate::reconnect::tick(ctx);
 
     // A session nobody is looking at starts at the fallback size.
     let due: Vec<(String, u64)> = ctx
@@ -523,6 +524,8 @@ pub(crate) fn launch(ctx: &mut Ctx<'_>, id: &str, restoring: bool) -> Result<(),
         return Err(msg.to_owned());
     }
     let name = if s.name.trim().is_empty() { s.default_display_name() } else { s.name.clone() };
+    // A launch is a new start: a "stop retrying" for an earlier run does not carry over.
+    ctx.state.rt.reconnect_stopped.remove(id);
     if let Some(mut old) = ctx.state.rt.sessions.remove(id) {
         old.end_usage(ctx.state.rt.index.as_ref());
         old.io.closed.store(true, Ordering::Release);
@@ -785,6 +788,11 @@ pub(crate) fn on_exited(ctx: &mut Ctx<'_>, id: &str, instance: u64, code: Option
             explain_for = Some((place, s.command.clone()));
         }
     }
+    // ssh lost the connection on a session that reconnects by itself: it waits for its next
+    // attempt (`reconnect.rs`) instead of staying exited. Its terminal stays.
+    if crate::reconnect::on_exit(ctx.state, id, code) {
+        explain_for = None;
+    }
     ctx.state.touch();
     // Failed within seconds: say why. The last lines are read on a worker (the terminal lock is
     // the reader thread's too), and the answer lands only if this run is still the session's.
@@ -931,6 +939,9 @@ pub(crate) fn teardown(ctx: &mut Ctx<'_>, id: &str) -> Option<Arc<dyn Pty>> {
     crate::runs::stop_all(ctx.state, id);
     // Its SSH port forwards go too (close, sleep, restart, quit).
     crate::port_forward::teardown_session(ctx, id);
+    // Closed, slept, restarted or quitting: no automatic reconnect any more.
+    crate::reconnect::forget(ctx.state, id);
+    ctx.state.rt.reconnect_stopped.remove(id);
     let mut rt = ctx.state.rt.sessions.remove(id)?;
     rt.end_usage(ctx.state.rt.index.as_ref());
     rt.io.closed.store(true, Ordering::Release);
@@ -1027,6 +1038,8 @@ pub(crate) fn forget_session(state: &mut State, id: &str) {
     }
     state.rt.restarting.remove(id);
     state.rt.inbox_since.remove(id);
+    state.rt.reconnect.remove(id);
+    state.rt.reconnect_stopped.remove(id);
     state.rt.last_toast.remove(id);
     state.rt.status_since.remove(id);
     // Its assigned tasks go back to the backlog (review and done keep who did them).

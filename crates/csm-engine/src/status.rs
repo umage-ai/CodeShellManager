@@ -30,6 +30,9 @@ pub enum Status {
     Asleep,
     /// The process ended by itself; the pane stays until closed or restarted.
     Exited,
+    /// An SSH session that lost its connection (ssh exited with 255) and connects again by itself
+    /// (`ssh.reconnect`): waiting for its next attempt, or making one. The terminal stays.
+    Reconnecting,
 }
 
 impl Status {
@@ -44,6 +47,7 @@ impl Status {
             Status::Idle => "idle",
             Status::Asleep => "asleep",
             Status::Exited => "exited",
+            Status::Reconnecting => "reconnecting",
         }
     }
 
@@ -58,6 +62,7 @@ impl Status {
             Status::Idle,
             Status::Asleep,
             Status::Exited,
+            Status::Reconnecting,
         ]
         .into_iter()
         .find(|v| v.id() == s)
@@ -74,6 +79,7 @@ impl Status {
             Status::Idle => "Idle",
             Status::Asleep => "Asleep",
             Status::Exited => "Exited",
+            Status::Reconnecting => "Reconnecting",
         }
     }
 
@@ -129,7 +135,7 @@ impl WaitUntil {
 /// (`csm_core::busy_rules`), or an add-on's `working` verdict. A stale screen-heuristic
 /// "needs you", an unseen result, and anything asleep, exited or still starting are not busy.
 pub(crate) fn is_busy(status: Status, live: bool, reports_status: bool, last_output_ms: Option<i64>, now_ms: i64) -> bool {
-    if !live || matches!(status, Status::Asleep | Status::Exited | Status::Starting) {
+    if !live || matches!(status, Status::Asleep | Status::Exited | Status::Starting | Status::Reconnecting) {
         return false;
     }
     if reports_status {

@@ -515,6 +515,19 @@ sleeping session stays `asleep`). The note appears after the session's subtitle 
 Both are runtime only and are cleared when the plugin's process stops, crashes or is disabled; set
 them again after the handshake.
 
+`session_annotate` also takes `reconnect: "hold"` or `"go"` for an owned SSH session that reconnects
+by itself (`ssh.reconnect`, see `docs/ssh-ports.md`, "Reconnect"). `hold` pauses the automatic
+retries (the add-on knows the agent is stopped, so retrying is pointless) and the session shows
+"Reconnect on hold"; `go` resumes them. The person's Reconnect now still works while held. Like the
+status, the hold is runtime only and goes when the plugin stops.
+
+```
+csm/call {"tool":"session_annotate","params":{"session_id":"...","reconnect":"hold"}}
+```
+
+A remote's `session` object may set `"ssh": {..., "reconnect": true}` to open sessions that
+reconnect by themselves.
+
 **Sleep and wake.** A plugin that subscribes to `session_asleep` and `session_awake` is sent
 `{"method":"event","params":{"event":"session_asleep","session_id":"..."}}` when a session it owns
 goes to sleep or is woken, and for no other session. A session that sleeps closes its local process
@@ -589,7 +602,7 @@ A `csm/call` from a plugin runs as `add-on <id>`. An MCP client may not claim a 
 | `plugin_restart` | launches a process, may discard data | `id`: stop and start an enabled process add-on |
 | `remote_list` | read | the remotes enabled process add-ons offer |
 | `remote_open` | state, launch, network (consent for MCP) | `addon`, `remote_id`, optional `focus` |
-| `session_annotate` | ui | add-on callers only: `session_id`, `status`, `annotation` on a session the add-on owns |
+| `session_annotate` | ui | add-on callers only: `session_id`, `status`, `annotation`, `reconnect` (`hold`/`go`) on a session the add-on owns |
 | `addon_secret_set` / `_get` / `_delete` | secrets | add-on callers only: `key` (and `value`) in the add-on's own keychain namespace |
 | `screen_list`, `screen_open`, `screen_close`, `screen_pop_out`, `screen_dock` | read / ui | the add-on screens (see Screens below) |
 
@@ -867,7 +880,7 @@ Widgets send events to the plugin as notifications; the plugin answers with a re
 | `click` | a `button` with `"event": true` | null |
 | `select` | `list`, `file_list`, `select`, `segmented`, `tabs` | `{"key"}` (list, tabs), `{"path"}` (file_list), `{"value"}` (select, segmented) |
 | `toggle` | `checkbox` | `{"checked": bool}` |
-| `submit` | `text_input` (Enter, or its `submit_label` button) | `{"value": text}` |
+| `submit` | `text_input` (Enter, or its `submit_label` button) | `{"value": text}` (for a `secret` input, see below) |
 | `change` | `text_input` with `on_change`, 300 ms after the last keystroke | `{"value": text}` |
 | `link` | a `csm:` link in Markdown text | `{"href": "csm:..."}` |
 | `range_action` | `code`, `diff` (a range action clicked) | `{"id", "side": "old" or "new", "start", "end"}` |
@@ -883,6 +896,16 @@ with the same tool. Which tools is decided when the tree is parsed, by the tool 
 
 - The add-on's own tools (`<its id>.*`) run directly.
 - `session_focus` and `inspector_show` run directly. `screen_open` runs directly for a screen of the button's own add-on only; another add-on's screen is refused, and `screen_close` is refused (an add-on closes its own screens with `screen/close`).
+- `remote_open` runs directly for **the button's own add-on's remotes** only (`params.addon` must be
+  its id; another add-on's is refused). It opens what the add-on already offers in its
+  `csm/remotes_changed` list, as the person picking it from the palette would:
+  `{"type":"button","label":"Open","action":{"tool":"remote_open","params":{"addon":"<its id>","remote_id":"agent-1"}}}`.
+- `session_new_dialog` runs directly: it only opens the New session dialog, and nothing starts until
+  the person confirms there. It takes an optional `folder` and an optional `command` (one line, at
+  most 1024 characters, no control characters). The command is put in the dialog's command row: the
+  listed launch command when it is one, otherwise "Other…" with the command typed in (for this
+  session only):
+  `{"type":"button","label":"Log in to Claude","action":{"tool":"session_new_dialog","params":{"command":"claude setup-token"}}}`.
 - `session_send_text`, `open_url` and `open_with` run only after **a confirm CSM draws**: it names
   the add-on, the tool, the exact text or address and the target session (invisible characters shown
   as markers). The button's label is the plugin's, so the confirm is where the truth is shown.
@@ -916,12 +939,32 @@ required child, a duplicate key or a cap breach refuses the tree. `tone` is
 | `progress` | `value?` (0 to 1; absent is a spinner), `label?` |
 | `comment` | `author: {name, kind: "person"\|"agent"}`, `time_ms`, `body` (Markdown), `badges?`, `actions?` (buttons). `kind: agent` gets CSM's agent mark |
 | `button` | `label`, `kind` (`primary`, `secondary`, `ghost`, `danger`), `icon?`, `disabled?`, and either `action` or `"event": true` |
-| `text_input` | `key`, `value`, `placeholder`, `multiline?`, `max_len` (up to 16 KiB), `submit_label?`, `on_change?`, `reset?` |
+| `text_input` | `key`, `value`, `placeholder`, `multiline?`, `max_len` (up to 16 KiB), `submit_label?`, `on_change?`, `reset?`, `secret?` (see below) |
 | `checkbox` | `key`, `label`, `checked` |
 | `select`, `segmented` | `key`, `options: [{value, label}]` (up to 200), `selected` |
 | `list` | `key`, `items: [{key, title, subtitle?, icon?, badges?}]` (up to 20,000, virtualised), `selected?` |
 | `file_list` | `key`, `files: [{path, status?: M A D R C U ?, old_path?, badges?}]` (up to 20,000), `view: "tree"` (default) or `"flat"`, `selected?`: CSM builds the folder tree from the paths; folders fold locally |
 | `qr` | `text` (1 to 1024 bytes, no control characters: the code is drawn from it and the text is not kept), `label?` (the caption under the code and its accessible name), `size?` (`sm`, `md` (default) or `lg`). A bad `text` draws a notice in the code's place; the rest of the screen is unaffected. The code is at least medium error correction, dark on light in both themes, with its quiet zone drawn |
+
+**Secret inputs.** A `text_input` with `"secret": true` is for a token, a passphrase or an invite
+code:
+
+```
+{"type":"text_input","key":"token","secret":true,"placeholder":"Paste the token",
+ "submit_label":"Set token","max_len":512,"reset":true}
+```
+
+- CSM draws dots, never the text; copy and cut are off, and the accessibility tree carries no value.
+- It is one line and sends **only `submit`** (`multiline` and `on_change` are ignored). A `value` the
+  plugin sends is ignored too: a tree is kept, listed and drawn, and a secret must not be.
+- The submit is the usual event, `{"instance","rev","key":"token","kind":"submit","value":{"value":"<typed>"}}`,
+  sent to **the add-on that owns the screen and nowhere else**. The field is emptied as it is sent
+  (its undo history too). An empty field sends nothing.
+- The value is never logged and never kept: not in the screen tree, `screen_list`, the snapshot, a
+  consent card, an MCP transcript or a crash report. Where CSM records an event (the UI's list of
+  sent events, a debug line) it shows `<secret>`.
+- What the add-on does with it is its business; storing it in the keychain with `addon_secret_set`
+  is the usual next step. Do not echo it back in a render.
 
 ### Code and diff
 
