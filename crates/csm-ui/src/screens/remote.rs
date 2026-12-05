@@ -296,7 +296,8 @@ pub fn opened(app: &mut CsmApp, ctx: &egui::Context) {
 /// closed: no calls at all.
 pub fn poll(app: &mut CsmApp, ctx: &egui::Context) {
     let r = &app.ui.remote;
-    if !r.status.available {
+    // A remote window shows no pill (see `indicator`): it has no reason to ask the office every second.
+    if !r.status.available || app.remote.is_some() {
         return;
     }
     let on_page = app.ui.settings.open && app.ui.settings.section == SettingsSection::Remote;
@@ -432,7 +433,15 @@ fn pill_color(t: &Tokens, k: PillKind) -> egui::Color32 {
 /// The indicator in the title bar, between `left` and `right` (x), centred on `cy`. Draws nothing
 /// while remote access is off. The text shrinks to its short form and then to the dot when there
 /// is no room; the accessible name is always the whole text. A click opens the Remote access page.
+///
+/// Never in a remote window: the pill says who is connected to the machine whose title bar it is
+/// in. A remote window's state is the office's, so the office's pill ("<this laptop> connected")
+/// would be mirrored onto the laptop as if it were the laptop's own. The window's strip ("Connected
+/// to <office> · <address>") is what it shows instead.
 pub fn indicator(ui: &Ui, app: &CsmApp, left: f32, right: f32, cy: f32, actions: &mut Vec<Action>) {
+    if app.remote.is_some() {
+        return;
+    }
     let Some(p) = pill(&app.ui.remote.status, &app.ui.remote.devices) else { return };
     let t = Tokens::get(ui.ctx());
     let color = pill_color(&t, p.kind);

@@ -30,6 +30,7 @@ for one); `docs/design/keyboard.md` has the current list of gaps.
 | `Ctrl+Shift+C` | Copy Claude's last reply (nothing selected) |
 | `F5` / `Shift+F5` / `Ctrl+Shift+F5` | Run (shows it if running) / stop / restart (asks first) the default run command |
 | `Ctrl+,` | Settings |
+| `Ctrl+Alt+R` | Open a remote window onto a paired computer: with one, its window; with several, a picker (most recently used first); with none, the connect dialog. A window already open comes to the front |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Larger / smaller / 100% interface |
 | `F10` | Main menu: every action, by area |
 | `Shift+F10` | Menu of the focused item (outside the terminal) |

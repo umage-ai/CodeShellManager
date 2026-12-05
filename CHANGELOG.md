@@ -11,6 +11,29 @@ with a native, GPU-rendered terminal (egui + wgpu over Windows ConPTY) in place 
 xterm.js, and a redesigned UI. Version numbers jump from 0.11 to 2.0 to mark the new app. It
 replaces 0.x: winget and Chocolatey upgrade it like any other release.
 
+### Remote windows: live updates, names and quick access
+
+- **Fixed: a remote window updated only while it had the focus or the mouse moved over it.** The
+  link's worker now wakes the window for every snapshot, change, reply, event, link state and
+  terminal output, coalesced to about one repaint a frame; with nothing arriving it draws nothing.
+- **Fixed: pairing mixed up the two computers' names.** The connect dialog's one name field was
+  sent as the *office's* label, so a laptop paired as "Allans Laptop" said "Connected to Allans
+  Laptop" while it was connected to the office, and the office listed the laptop under its computer
+  name. The dialog now asks for each name separately: *What to call the other computer* (by default
+  the name the office reports, its computer name, instead of its address) and *This computer's name,
+  as the other one shows it* (sent in the pairing hello, which always had a field for it). No
+  protocol change.
+- **Rename a paired computer** without pairing again: **Rename** in the connect dialog's list, or
+  the `peer_host_rename` tool (the app's own window only). Existing pairings keep working and keep
+  their names until renamed.
+- **Fixed: a remote window showed the office's own remote-access pill** ("*laptop* connected") in
+  its title bar. It no longer shows or polls it; its strip says where it is connected.
+- **Quicker access to paired computers:** `Ctrl+Alt+R` (rebindable) opens the only paired
+  computer's window or a picker, most recently used first; the palette has an **Open remote
+  window: *name*** row per paired computer; the main menu has a **Remote** area with each of them
+  and **Connect to another…**. Opening an office whose window is already open brings that window
+  to the front instead of starting a second one.
+
 ### Upgrading from 0.x
 
 The step-by-step guide, including how to go back to 0.11, is [docs/upgrading.md](docs/upgrading.md).

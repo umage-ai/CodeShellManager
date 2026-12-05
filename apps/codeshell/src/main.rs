@@ -192,15 +192,20 @@ struct RemoteWindow {
     checked_at: Option<Instant>,
     /// The link has been stopped for a disconnect (it is stopped once).
     stopped: bool,
+    /// Another open of this office asked this window to come forward (`csm_remote::raise`).
+    raise: Arc<AtomicBool>,
 }
 
 impl RemoteWindow {
-    /// Once a frame: keeps the event loop ticking (the link's state arrives on the worker thread,
-    /// not as an event), saves the view state when it changed, and closes the window on a disconnect.
-    /// A disconnect stops the link and sends the close; the close is never cancelled (see
-    /// `csm_ui::background`), so the window goes.
+    /// Once a frame: brings the window forward when another open of its office asked, saves the view
+    /// state when it changed (at most once a second), and closes the window on a disconnect. The
+    /// link's worker wakes the window itself when the office sends anything (`set_repaint`), so
+    /// nothing here ticks. A disconnect stops the link and sends the close; the close is never
+    /// cancelled (see `csm_ui::background`), so the window goes.
     fn step(&mut self, ctx: &egui::Context, disconnect: bool) {
-        ctx.request_repaint_after(REMOTE_TICK);
+        if self.raise.swap(false, Ordering::AcqRel) && !disconnect {
+            csm_ui::notify::show_window(ctx);
+        }
         if disconnect {
             if !self.stopped {
                 self.stopped = true;
@@ -211,7 +216,14 @@ impl RemoteWindow {
             return;
         }
         let now = Instant::now();
-        if self.checked_at.is_some_and(|t| now.duration_since(t) < Duration::from_secs(1)) {
+        if let Some(t) = self.checked_at
+            && now.duration_since(t) < VIEW_SAVE_EVERY
+        {
+            // A change made since the last save is saved at the next check: ask for that frame,
+            // only while there is something to save.
+            if self.view_file.is_some() && self.saved.as_ref() != Some(&self.handle.overlay()) {
+                ctx.request_repaint_after(VIEW_SAVE_EVERY.saturating_sub(now.duration_since(t)));
+            }
             return;
         }
         self.checked_at = Some(now);
@@ -237,9 +249,8 @@ impl RemoteWindow {
     }
 }
 
-/// How often a remote window looks at its link when nothing else wakes it (the link runs on its own
-/// thread and does not wake the UI).
-const REMOTE_TICK: Duration = Duration::from_millis(100);
+/// How often a remote window saves its view state, at most.
+const VIEW_SAVE_EVERY: Duration = Duration::from_secs(1);
 
 impl App {
     /// Sends what the UI decided to notify, follows the "needs you" count on the tray, and turns
@@ -596,11 +607,33 @@ fn run_remote_window(args: &Args, host_id: String, fonts: FontSet) {
     let _window_lock = match csm_remote::connect::claim_window(&client_dir, &host_id) {
         csm_remote::connect::WindowClaim::Held(f) => Some(f),
         csm_remote::connect::WindowClaim::AlreadyOpen => {
-            log::info!("remote window: a window onto {host_id} is already open; not opening a second");
+            // The person asked for this office again: bring its window forward instead.
+            let raised = csm_remote::raise::ask(&client_dir, &host_id);
+            log::info!("remote window: a window onto {host_id} is already open; not opening a second (asked it to come forward: {raised})");
             return;
         }
         csm_remote::connect::WindowClaim::Unavailable => None,
     };
+    // A later open of this office raises this window (`csm_remote::raise`). The request arrives on a
+    // thread of its own: it sets a flag and wakes the window, whose frame brings it forward.
+    let raise = Arc::new(AtomicBool::new(false));
+    let raise_ctx: Arc<OnceLock<egui::Context>> = Arc::new(OnceLock::new());
+    if _window_lock.is_some() {
+        let (flag, ctx) = (raise.clone(), raise_ctx.clone());
+        let served = csm_remote::raise::serve(
+            &client_dir,
+            &host_id,
+            Box::new(move || {
+                flag.store(true, Ordering::Release);
+                if let Some(c) = ctx.get() {
+                    c.request_repaint();
+                }
+            }),
+        );
+        if let Err(e) = served {
+            log::warn!("remote window: a second open will not bring this window forward: {e}");
+        }
+    }
     let (params, host) = match csm_remote::window_params(&client_dir, &host_id, theme_kind, Vec::new()) {
         Ok(p) => p,
         Err(e) => {
@@ -646,6 +679,11 @@ fn run_remote_window(args: &Args, host_id: String, fonts: FontSet) {
         Box::new(move |cc| {
             app_created.store(true, Ordering::Relaxed);
             csm_ui::app::setup(&cc.egui_ctx, theme_kind);
+            // The link's worker wakes this window when the office sends anything (snapshots,
+            // replies, terminal output, the link's state): eframe draws no frame on its own.
+            let repaint_ctx = cc.egui_ctx.clone();
+            backend.set_repaint(Arc::new(move || repaint_ctx.request_repaint()));
+            let _ = raise_ctx.set(cc.egui_ctx.clone());
             // The window's two faces share one backend, made on the UI thread.
             let (port, view, handle) = csm_remote::shared(backend);
             let mut app = csm_ui::CsmApp::new(Box::new(port), Box::new(view), TerminalRenderer::new(fonts));
@@ -653,7 +691,7 @@ fn run_remote_window(args: &Args, host_id: String, fonts: FontSet) {
             app.window_controls = cfg!(windows);
             let wake_ctx = cc.egui_ctx.clone();
             let dialogs = craft_dialogs::Dialogs::new(Arc::new(move || wake_ctx.request_repaint()));
-            let remote = RemoteWindow { handle, view_file, saved, checked_at: None, stopped: false };
+            let remote = RemoteWindow { handle, view_file, saved, checked_at: None, stopped: false, raise };
             Ok(Box::new(App { app, dialogs, tray: None, notifier: None, clicked: None, remote: Some(remote) }))
         }),
         &event_loop,

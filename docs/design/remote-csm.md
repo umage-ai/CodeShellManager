@@ -798,7 +798,10 @@ Base sha for this step: `9c20e082108f5e854b04421d93c70c89ec0a83f6`.
   `paired`, `failed` (with why) or `cancelled`. Files in `<state folder>/peer-client/`: `device.key` (this app's key
   pair, made on the first pairing, a damaged file is an error and is never replaced) and `hosts.json` (`hosts::HostStore`:
   host id, name, address, the pinned host key, paired-at, last-connected; every entry is checked on load, a damaged file
-  is an error, at most 64 hosts). The name is optional and defaults to the address.
+  is an error, at most 64 hosts). The name (what this app calls the host) is optional: it defaults to the name the host
+  reports in its `Welcome` (one short connection right after the host allows the pairing), else the address, and
+  `peer_host_rename` changes it later. The device name the host lists this app under is a separate, optional
+  `device_name`, sent in `PairMsg::Hello` (default: the computer's name).
 - **Nothing listens, and nothing dials without a pairing.** `ClientPeer::new` touches no disk and no network; reading
   the list creates no folder. The only dial is a pairing the person started in the app.
 - **Forget** removes the host entry and the host key pinned with it. This app's own device key is kept, because other

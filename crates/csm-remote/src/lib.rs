@@ -22,6 +22,7 @@ mod upload;
 pub mod connect;
 mod link;
 pub mod map;
+pub mod raise;
 mod shared;
 mod terminal;
 

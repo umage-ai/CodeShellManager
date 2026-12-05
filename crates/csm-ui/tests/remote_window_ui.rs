@@ -15,7 +15,7 @@ use csm_ui::screens::menus::{self, hidden_in_remote};
 use csm_ui::screens::palette::{self, PalRow};
 use csm_ui::theme::ThemeKind;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 type H = Harness<'static, csm_ui::CsmApp>;
@@ -83,6 +83,47 @@ fn the_strip_names_the_host_and_the_address_in_every_link_state() {
     }
     let h = local();
     assert!(h.query_by_label("Connected to OFFICE · 10.8.0.2:47300").is_none(), "a local window has no strip");
+}
+
+/// The office's own remote-access state, as a mirrored `peer_status` would give it: this laptop
+/// is the device connected to it.
+fn office_is_serving_this_laptop(h: &mut H) {
+    let r = &mut h.state_mut().ui.remote;
+    r.status = csm_ui::screens::remote::StatusView {
+        available: true,
+        enabled: true,
+        listening: Some("10.8.0.2:47300".into()),
+        devices: 1,
+        connected: 1,
+        ..Default::default()
+    };
+    r.devices = vec![csm_ui::screens::remote::DeviceView { id: "d1".into(), name: "ALLANSLAPTOP14".into(), connected: true, ..Default::default() }];
+    h.step();
+    h.step();
+}
+
+fn pill_label(h: &H) -> Option<String> {
+    h.query_all_by_role(egui::accesskit::Role::Button).filter_map(|n| n.accesskit_node().label()).find(|l| l.starts_with("Remote access: "))
+}
+
+#[test]
+fn a_remote_window_never_shows_the_offices_remote_access_pill() {
+    let mut h = remote(RemoteLink::Connected);
+    office_is_serving_this_laptop(&mut h);
+    // The office's own window would show this state as a pill (its title bar is tested in
+    // `remote_access_ui`)...
+    let r = &h.state().ui.remote;
+    let p = csm_ui::screens::remote::pill(&r.status, &r.devices).expect("a pill for the office's own window");
+    assert_eq!(p.label, "ALLANSLAPTOP14 connected");
+    // ...and the remote window, which mirrors that state, does not.
+    assert_eq!(pill_label(&h), None, "a remote window does not mirror the office's pill");
+    assert!(h.query_by_label("Connected to OFFICE · 10.8.0.2:47300").is_some(), "its strip says where it is connected");
+    // Nor does it keep asking the office for that state.
+    let before = submitted_ids(&h).iter().filter(|i| *i == "peer_status").count();
+    for _ in 0..3 {
+        h.step();
+    }
+    assert_eq!(submitted_ids(&h).iter().filter(|i| *i == "peer_status").count(), before, "no polling of the office's remote-access state");
 }
 
 #[test]

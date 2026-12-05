@@ -124,6 +124,21 @@ impl HostStore {
         Ok(true)
     }
 
+    /// Changes what this app calls a host. `false` if no such host; an unusable name is an error
+    /// and changes nothing.
+    pub fn rename(&mut self, id: &str, name: &str) -> std::io::Result<bool> {
+        let name = name.trim();
+        if !valid_name(name) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "the name must be 1 to 64 characters with no control characters"));
+        }
+        let mut next = self.hosts.clone();
+        let Some(h) = next.iter_mut().find(|h| h.host_id == id) else { return Ok(false) };
+        h.name = name.to_owned();
+        self.save_list(&next)?;
+        self.hosts = next;
+        Ok(true)
+    }
+
     /// Notes a connection. `false` if no such host.
     pub fn touch(&mut self, id: &str, now: u64) -> std::io::Result<bool> {
         let mut next = self.hosts.clone();

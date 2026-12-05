@@ -29,8 +29,11 @@ struct Rig {
     launched: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
+/// The office's own name, as its `Welcome` reports it (its computer name in the app).
+const OFFICE_NAME: &str = "LOVELACE";
+
 fn quick() -> ServerConfig {
-    ServerConfig { handshake_timeout: Duration::from_secs(5), ..ServerConfig::default() }
+    ServerConfig { handshake_timeout: Duration::from_secs(5), host_name: OFFICE_NAME.into(), ..ServerConfig::default() }
 }
 
 impl Rig {
@@ -190,16 +193,88 @@ fn allow_stores_the_host_and_the_codes_agree_and_the_host_connects_after() {
 }
 
 #[test]
-fn a_name_is_optional_and_the_address_stands_in() {
+fn a_name_is_optional_and_the_office_is_listed_under_its_own_name() {
     let rig = Rig::new();
-    let addr = rig.enable();
+    rig.enable();
     let link = rig.offer_link();
     rig.start_pair(&link, None).unwrap();
     rig.wait_client("check_code");
     let code = rig.wait_office_code();
     rig.ui("peer_pair_answer", json!({"allow": true, "check_code": code})).unwrap();
+    let status = rig.wait_client("paired");
+    assert_eq!(rig.hosts()[0]["name"], OFFICE_NAME, "the name the office reports, not this laptop's and not the address");
+    assert_eq!(status["host_name"], OFFICE_NAME, "the dialog says what it was stored under");
+}
+
+/// The tester typed the laptop's own name into the old dialog's one name field, and the laptop then
+/// said "Connected to <laptop>" while it was connected to the office. The two names are separate:
+/// `device_name` goes to the office (its device list), `name` stays here (the office's label).
+#[test]
+fn each_side_gets_its_own_name() {
+    let rig = Rig::new();
+    rig.enable();
+    let link = rig.offer_link();
+    rig.ui("peer_client_pair", json!({"link": link, "device_name": "Allans Laptop"})).unwrap();
+    rig.wait_client("check_code");
+    let waiting = rig.server_status();
+    assert_eq!(waiting["pending_pair"]["device_name"], "Allans Laptop", "the office's Allow card names the laptop as typed");
+    let code = rig.wait_office_code();
+    rig.ui("peer_pair_answer", json!({"allow": true, "check_code": code})).unwrap();
     rig.wait_client("paired");
-    assert_eq!(rig.hosts()[0]["name"], format!("tcp://{addr}"));
+    let devices = rig.ui("peer_device_list", json!({})).unwrap().data;
+    let names: Vec<&str> = devices.as_array().unwrap().iter().filter_map(|d| d["name"].as_str()).collect();
+    assert_eq!(names, vec!["Allans Laptop"], "the office lists the laptop under the name it was given");
+    assert_eq!(rig.hosts()[0]["name"], OFFICE_NAME, "the laptop lists the office under the office's name");
+}
+
+#[test]
+fn a_paired_host_is_renamed_without_pairing_again_and_only_from_the_window() {
+    let rig = Rig::new();
+    rig.enable();
+    let status = rig.pair_and_allow("Allans Laptop");
+    let id = status["host_id"].as_str().unwrap().to_owned();
+    let before = HostStore::load(&rig.client_file("hosts.json")).unwrap().find(&id).cloned().unwrap();
+
+    let err = rig.cli("peer_host_rename", json!({"host_id": id, "name": "Lovelace"})).unwrap_err();
+    assert!(matches!(err, ToolError::Refused(_)), "{err:?}");
+    assert!(rig.ui("peer_host_rename", json!({"host_id": id, "name": " "})).is_err(), "an empty name is refused");
+    assert!(rig.ui("peer_host_rename", json!({"host_id": id, "name": "bad\u{7}name"})).is_err(), "a control character is refused");
+    assert!(matches!(rig.ui("peer_host_rename", json!({"host_id": "NOSUCHHOST", "name": "x"})), Err(ToolError::NotFound(_))));
+
+    rig.ui("peer_host_rename", json!({"host_id": id, "name": "Lovelace"})).unwrap();
+    let after = HostStore::load(&rig.client_file("hosts.json")).unwrap().find(&id).cloned().unwrap();
+    assert_eq!(after.name, "Lovelace");
+    assert_eq!((after.public, after.address, after.paired_at), (before.public, before.address, before.paired_at), "only the label changed");
+    assert_eq!(rig.hosts()[0]["name"], "Lovelace");
+    assert_eq!(rig.server_status()["devices"], 1, "the office still has the laptop: no new pairing");
+}
+
+#[test]
+fn opening_a_remote_window_notes_the_hosts_last_use() {
+    let rig = Rig::new();
+    rig.enable();
+    let status = rig.pair_and_allow("Office");
+    let id = status["host_id"].as_str().unwrap().to_owned();
+    assert!(rig.hosts()[0]["last_connected"].is_null());
+    rig.ui("remote_window_open", json!({"host_id": id})).unwrap();
+    assert!(rig.hosts()[0]["last_connected"].as_u64().is_some_and(|t| t > 0), "the most recent use is noted");
+}
+
+#[test]
+fn a_host_list_from_before_the_two_names_still_loads_and_connects() {
+    // The file the earlier builds wrote: the label is the address, nothing else is new.
+    let rig = Rig::new();
+    let addr = rig.enable();
+    let status = rig.pair_and_allow("Office");
+    let id = status["host_id"].as_str().unwrap().to_owned();
+    let path = rig.client_file("hosts.json");
+    let mut file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    file["hosts"][0]["name"] = json!(format!("tcp://{addr}"));
+    file["hosts"][0].as_object_mut().unwrap().remove("last_connected");
+    std::fs::write(&path, serde_json::to_string(&file).unwrap()).unwrap();
+    assert_eq!(rig.hosts()[0]["name"], format!("tcp://{addr}"), "an old record loads as it was");
+    rig.ui("peer_host_rename", json!({"host_id": id, "name": "Lovelace"})).unwrap();
+    assert_eq!(rig.hosts()[0]["name"], "Lovelace", "and can be renamed");
 }
 
 #[test]

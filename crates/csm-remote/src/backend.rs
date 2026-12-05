@@ -36,13 +36,13 @@ use csm_ui::docs_model::DocsDetails;
 use csm_ui::git_model::GitDetails;
 use csm_ui::model::UiModel;
 use csm_ui::remote_window::{RemoteLink, RemoteStatus};
-use csm_ui::terminal::TerminalSource;
+use csm_ui::terminal::{Repaint, TerminalSource};
 use csm_ui::theme::ThemeKind;
 use csm_ui::usage_model::UsageDetails;
 use csm_ui::view_overlay::{self, Applied, Route, ThemeFact, ViewOverlay};
 use serde_json::Value;
 
-use crate::link::{self, Cmd, Latest, LinkState, Params, Up};
+use crate::link::{self, Cmd, Latest, LinkState, Params, Up, Wake};
 use crate::map;
 use crate::terminal::RemoteTerminal;
 use crate::upload::{Request, Source};
@@ -72,6 +72,8 @@ pub struct RemoteBackend {
     up: Receiver<Up>,
     /// The newest mirrored snapshot, taken when the worker wakes the window (`Up::Snapshot`).
     latest: Arc<Latest>,
+    /// How the worker (and the clipboard thread) wake the window's UI thread.
+    wake: Arc<Wake>,
     link: LinkState,
     theme: ThemeKind,
     themes: Vec<ThemeFact>,
@@ -125,14 +127,21 @@ impl RemoteBackend {
     pub fn connect(p: ConnectParams) -> Result<Self, String> {
         let (up_tx, up_rx) = mpsc::channel();
         let latest = Arc::new(Latest::default());
+        let wake = Arc::new(Wake::default());
         let window_tx = up_tx.clone();
-        let cmds = link::spawn(Params { addr: p.addr, relay: p.relay, host_public: p.host_public, identity: p.identity, cfg: p.cfg }, up_tx, latest.clone())
-            .map_err(|e| format!("could not start the connection thread: {e}"))?;
+        let cmds = link::spawn(
+            Params { addr: p.addr, relay: p.relay, host_public: p.host_public, identity: p.identity, cfg: p.cfg },
+            up_tx,
+            latest.clone(),
+            wake.clone(),
+        )
+        .map_err(|e| format!("could not start the connection thread: {e}"))?;
         let seeded = p.overlay.is_some();
         let mut b = RemoteBackend {
             cmds,
             up: up_rx,
             latest,
+            wake,
             link: LinkState::Connecting,
             theme: p.theme,
             themes: p.themes,
@@ -162,6 +171,14 @@ impl RemoteBackend {
         };
         b.rebuild();
         Ok(b)
+    }
+
+    /// How to wake the window's UI thread (`egui::Context::request_repaint`). Until it is set, the
+    /// window sees news only when it draws for another reason; once set, every snapshot, delta,
+    /// reply, event, link change and terminal output wakes it, about once a frame at most (see
+    /// [`Wake`]). Call it once the window's context exists.
+    pub fn set_repaint(&self, repaint: Repaint) {
+        self.wake.set(repaint);
     }
 
     /// The connection, as the window's indicator shows it.
@@ -472,6 +489,7 @@ impl Backend for RemoteBackend {
         let drop = self.take_drop_id();
         let cmds = self.cmds.clone();
         let up = self.up_tx.clone();
+        let wake = self.wake.clone();
         let session = session.to_owned();
         std::thread::Builder::new()
             .name("csm-remote-clipboard".into())
@@ -482,6 +500,8 @@ impl Backend for RemoteBackend {
                 }
                 Err(message) => {
                     let _ = up.send(Up::Upload(UploadEvent::Failed { drop, message }));
+                    // No loop on this thread pays a wake later: the card must show now.
+                    wake.now();
                 }
             })
             .map_err(|e| format!("could not read the clipboard: {e}"))?;

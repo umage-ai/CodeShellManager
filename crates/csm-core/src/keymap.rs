@@ -267,6 +267,7 @@ pub const BINDINGS: &[Binding] = &[
     Binding { id: "rail_tab_prev", name: "Previous rail tab", defaults: &["Ctrl+Alt+PgUp"] },
     Binding { id: "rail_tab_next", name: "Next rail tab", defaults: &["Ctrl+Alt+PgDn"] },
     Binding { id: "ui.settings", name: "Settings", defaults: &["Ctrl+,"] },
+    Binding { id: "ui.remote_window", name: "Open a remote window onto a paired computer", defaults: &["Ctrl+Alt+R"] },
     Binding { id: "ui.zoom_in", name: "Larger interface", defaults: &["Ctrl+="] },
     Binding { id: "ui.zoom_out", name: "Smaller interface", defaults: &["Ctrl+-"] },
     Binding { id: "ui.zoom_reset", name: "Interface at 100%", defaults: &["Ctrl+0"] },

@@ -30,7 +30,7 @@ impl PeerClientHost for Hosts {
     fn status(&self) -> csm_engine::ClientPairStatus {
         csm_engine::ClientPairStatus::default()
     }
-    fn pair_start(&self, _: &str, _: Option<&str>) -> Result<csm_engine::ClientPairStatus, csm_engine::ToolError> {
+    fn pair_start(&self, _: &str, _: Option<&str>, _: Option<&str>) -> Result<csm_engine::ClientPairStatus, csm_engine::ToolError> {
         Err(csm_engine::ToolError::Failed("no".into()))
     }
     fn pair_cancel(&self) -> csm_engine::ClientPairStatus {
