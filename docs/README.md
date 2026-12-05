@@ -7,6 +7,7 @@ it, the feature tour and the keyboard shortcuts.
 
 | Document | What's in it |
 |---|---|
+| [upgrading.md](upgrading.md) | Moving from 0.x (the WPF app) to 2.0: what is imported, where files live, shortcuts and PATH, the beta, going back to 0.11 |
 | [keyboard.md](keyboard.md) | Keyboard control: every key, menus, lists, dialogs, F6 regions, and rebinding in Settings › Keyboard |
 | [quit.md](quit.md) | What quitting does: the bounded pool of Claude exits, the `~/.claude.json` backup and restore, force close |
 | [remote-access.md](remote-access.md) | Show an office CodeShellManager on a laptop: turning remote access on, pairing, levels, trusted devices, remote windows, `csm attach` |
@@ -15,7 +16,7 @@ it, the feature tour and the keyboard shortcuts.
 | [shell-integration.md](shell-integration.md) | OSC 9001 (accent colour, branch, title) and OSC 7501 (program status) for programs running in a session |
 | [ssh-ports.md](ssh-ports.md) | Links to localhost on an SSH session's remote host, and port forwards: what opens and why |
 | [comparison.md](comparison.md) | How CodeShellManager compares with other multi-agent tools on Windows |
-| [../CHANGELOG.md](../CHANGELOG.md) | What changed in each release, and upgrading from 0.x |
+| [../CHANGELOG.md](../CHANGELOG.md) | What changed in each release |
 
 ## Writing add-ons
 
@@ -28,8 +29,8 @@ it, the feature tour and the keyboard shortcuts.
 
 | Document | What's in it |
 |---|---|
-| [release.md](release.md) | How a release is built, signed and published; identities, the upgrade from 0.x, decisions |
-| [distribution.md](distribution.md) | winget, Chocolatey, the MSI and the portable zip; the macOS and Linux packages |
+| [release.md](release.md) | How a release is built, signed and published; identities, the upgrade from 0.x (the audit behind [upgrading.md](upgrading.md)), decisions |
+| [distribution.md](distribution.md) | The macOS and Linux packages: what the workflow builds, where to publish them, and the gaps left before a release |
 | [../.github/CONTRIBUTING.md](../.github/CONTRIBUTING.md) | Building, the checks a change must pass, the rules |
 | [../.github/SECURITY.md](../.github/SECURITY.md) | Reporting a vulnerability; the security model |
 | [third-party-notices.md](third-party-notices.md) | Third-party components and their licences |
