@@ -34,7 +34,7 @@ The Herdr column describes the desktop app with herdr-core.
 | Real terminal per session (unmodified CLI) | ✅ | ❌ chat UI (plus a terminal pane) | ✅ | ✅ or a chat UI, per agent | ❌ | ❌ chat threads | ✅ runs provider CLIs |
 | Any CLI agent or shell | ✅ | ❌ Claude only | ✅ (status needs OSC 7501 or a built-in integration) | ✅ about 35 listed, and any | ◐ | ◐ listed agents and any ACP agent | ◐ 9 listed agents |
 | Sessions visible at once | ✅ every live one (Overview); grids up to 8×8 | ◐ split view, panes pop out | ✅ tiled splits and tabs per space | ✅ | ? | ? | ? |
-| Add-on / plugin system | ✅ packs and process add-ons (own tools and screens) | ◐ Claude Code plugins | ✅ JavaScript mods and layouts | ✅ plugin catalogue | ✅ Extension SDK and marketplace | ? | ? |
+| Add-on / plugin system | ✅ packs and process add-ons (own tools and screens) | ✅ Claude Code plugins | ✅ JavaScript mods and layouts | ✅ plugin catalogue | ✅ Extension SDK and marketplace | ? | ? |
 | **Search and memory** | | | | | | | |
 | Full-text search across all output | ✅ incl. closed sessions for 30 days, within 1 GB by default | ❌ | ◐ find within one terminal | ◐ session history metadata and preview | ◐ search and resume sessions | ? | ? |
 | Notes per project | ✅ searchable | ❌ (edit CLAUDE.md and memory) | ❌ | ❌ | ✅ docs and trackers | ? | ? |
@@ -46,13 +46,13 @@ The Herdr column describes the desktop app with herdr-core.
 | **Machines and environments** | | | | | | | |
 | SSH sessions | ✅ | ✅ | ✅ | ✅ | ? | ? | ✅ SSH/SFTP projects |
 | WSL sessions | ✅ | ◐ no plugins; terminal and connectors may be unavailable; file pane view-only | ✅ | ✅ | ◐ | ◐ | ? |
-| Remote machines in the same window | ◐ another CSM's sessions in a remote window (one per machine; direct, or through a relay whose server is not yet published), and `csm attach` in a terminal | ? | ? | ✅ Remote Orca Server, SSH hosts | ? | ✅ LAN, Tailscale, T3 Connect | ? |
+| Remote machines in the same window | ◐ another CSM's sessions in a remote window (one per machine; direct, or through a relay whose server is not yet published), and `csm attach` in a terminal | ✅ SSH hosts and cloud | ✅ SSH machines beside local ones | ✅ Remote Orca Server, SSH hosts | ? | ✅ LAN, Tailscale, T3 Connect | ✅ SSH/SFTP projects |
 | Phone app | ❌ (a phone add-on is in development) | ✅ Remote Control (claude.ai and the mobile apps) | ✅ iOS, iPadOS, Android (over SSH to herdr-core) | ✅ iOS, Android | ✅ iOS | ✅ iOS, Android, web | ❌ |
 | Agents survive quitting the app | ❌ (the tray keeps them running while the app runs) | ✅ cloud sessions | ✅ herdr-core (not across a reboot) | ✅ background daemon | ? | ◐ separate server | ? |
-| Cloud sandboxes | ❌ | ✅ cloud sessions | ? | ✅ your own cloud VMs, per worktree | ? | ? | ? |
+| Cloud sandboxes | ❌ | ✅ cloud sessions | ◐ Vercel Sandbox connector in herdr-core | ✅ your own cloud VMs, per worktree (experimental) | ❌ | ❌ | ❌ |
 | **Automation** | | | | | | | |
 | Agents and scripts drive the app (CLI / MCP) | ✅ `csm`, `csm mcp`, with consent cards | ◐ Claude's built-in tools; no external CLI | ◐ CLI (`herdr-app do`); no MCP | ◐ `orca` CLI; no MCP server for Orca found | ◐ | ✅ MCP endpoint and `t3` CLI | ? |
-| Agents start and message other agents | ✅ over MCP: start sessions, paste into them, read their output, wait for a status, assign tasks; each asks you first | ◐ Claude lists, reads, messages and archives Desktop sessions | ✅ spawn, message and wait through `hc` | ? | ? | ? | ? |
+| Agents start and message other agents | ✅ over MCP: start sessions, paste into them, read their output, wait for a status, assign tasks; each asks you first | ◐ Claude lists, reads, messages and archives Desktop sessions | ✅ spawn, message and wait through `hc` | ✅ orchestration | ◐ | ✅ Claude can hand off to Codex | ? |
 | **Review and workflow** | | | | | | | |
 | Git worktree creation | ◐ one click, not per task | ✅ per session | ✅ built in | ✅ core feature | ✅ | ✅ | ✅ per agent |
 | Diff / review view | ◐ Review add-on (ships as a sample) | ✅ line comments, `/code-review`, PR monitoring | ✅ Changes panel | ✅ line notes, commit and PR drafting | ✅ | ✅ commit, push, PR | ✅ PRs, CI checks, merge |
