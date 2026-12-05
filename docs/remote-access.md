@@ -5,8 +5,9 @@ One CodeShellManager (the **office**, always on at work) can show its sessions o
 their consent cards. The office does the work: its sessions, files, git and add-ons stay on the
 office, and the laptop only shows the screen and sends what you type.
 
-This works over a private network such as WireGuard or Tailscale. The laptop must be able to reach
-the office at the office's address on that network.
+This works over a private network such as WireGuard or Tailscale, where the laptop must be able to
+reach the office at the office's address on that network, or, with no VPN, through a relay that
+both machines connect out to (see [Through a relay](#through-a-relay-no-vpn)).
 
 > **Off by default.** Nothing on the office listens, and nothing on the laptop dials out, until you
 > turn it on in the app. No agent, MCP client, `csm` command or paired device can turn it on or pair
