@@ -6,7 +6,8 @@ Chocolatey (`codeshellmanager`) must get version 2 through the upgrade they alre
 their sessions, and never lose the WPF app's data.
 
 This file is the audit behind that (every identity the two apps carry and what version 2 does
-with it), the release checklist, and the decisions still open. Linux and macOS packaging lives
+with it), the release checklist, and the decisions still open. The user-facing version is
+[upgrading.md](upgrading.md); keep the two in step. Linux and macOS packaging lives
 in its own workflow and is not covered here.
 
 Sources compared: the WPF app at `main` (`installer/CodeShellManager.wxs`,
@@ -90,7 +91,7 @@ for the stable channel.
 | Autostart | none | Optional sign-in entry (HKCU Run), written by the app (Settings → General → Start-up). The MSI repairs it after an upgrade (`--autostart-refresh`, after `InstallFiles`) and removes it on uninstall (`--autostart-remove`) when it starts this exe | An old entry is repointed to the new exe; see "What holds the old exe path". |
 | Explorer right-click entry | none | Per machine, written by the MSI (component `ExplorerVerb`, removed by the uninstall): `HKLM\Software\Classes\Directory\shell\<verb>`, `...\Directory\Background\shell\<verb>` and `...\Drive\shell\<verb>`, each with the verb text as its default value, `Icon` = `"<install>\codeshell.exe"` and a `command` subkey = `"<install>\codeshell.exe" --open-folder "%V"`. `<verb>` is `CodeShellManager` (stable, text *Open in CodeShellManager*) or `CodeShellManagerBeta` (beta, text *Open in CodeShellManager (Beta)*), so both channels coexist. The per-user off switch (Settings, `app_explorer_menu_set`) writes a string value `LegacyDisable` under `HKCU\Software\Classes\<same key paths>` and removes it (and the keys it leaves empty) when turned back on; the app never writes HKLM. `codeshell.exe --open-folder` only opens the New session dialog on the folder, in the running app when there is one (`session_new_dialog`). | New. Classic menu only: Windows 11 shows it under *Show more options*. |
 | Single instance | none | One app per state file: a second launch asks the running app to show its window and exits. Not for `--clean`, `--demo` or `--remote`. The IPC endpoint is per channel (`codeshell` / `codeshell-beta`) | Two copies with different state files, or a stable and a beta, can run side by side; see Risks. |
-| Data folder | `%APPDATA%\CodeShellManager\` : `state.json`(+`.bak`), `output.db` (search index and notes), `crash.log`, `update-cache.json`, `webview2\` | `%APPDATA%\CodeShellManager2\` : `state.json`(+`.bak`), `addons\`, `addon-data\`; index in `%LOCALAPPDATA%\CodeShellManager2\` (beta: `CodeShellManager2-Beta`, see Channels) | Deliberately separate: the formats differ and the WPF app's folder stays as it was, so a rollback to 0.x finds its data. |
+| Data folder | `%APPDATA%\CodeShellManager\` : `state.json`(+`.bak`), `output.db` (search index and notes), `crash.log`, `update-cache.json`, `webview2\` | `%APPDATA%\CodeShellManager2\` : `state.json`(+`.bak`), `addons\`, `addon-data\`, `logs\` (`codeshell.log`, `crash-*.log`, `run-state`); index in `%LOCALAPPDATA%\CodeShellManager2\` (beta: `CodeShellManager2-Beta`, see Channels) | Deliberately separate: the formats differ and the WPF app's folder stays as it was, so a rollback to 0.x finds its data. |
 | First-run migration | n/a | On a true first run (no v2 `state.json` or `.bak`, default location, not `--clean`), `codeshell` imports the WPF app's sessions and groups (`state_import_wpf`, sessions arrive asleep), the settings that map onto version 2's (table "0.x settings" below), its Open with list **as a pending offer** (a one-time card, see below) and project notes (`notes_import_wpf`), on a background thread | Reads the WPF files only; never writes or deletes them. Not imported: search history (output.db's indexed output) and the settings marked "not carried". The empty screen and the palette still offer the import by hand, which does the same. |
 | Uninstall | removes program files and shortcuts; leaves `%APPDATA%\CodeShellManager` | same; leaves both data folders; removes the PATH entry | OK. |
 | Update check | GitHub `releases/latest` of `umage-ai/CodeShellManager`, compared as `Version` | the same endpoint (a pre-release build reads the release list), a title-bar badge, `update_check`, setting `CheckForUpdates` (see "Update check") | A v2 final published as "latest" makes every running WPF app say "Update available 2.0.0" (pre-releases do not). 0.x's releases (below 2.0.0) are never offered to version 2. |
@@ -111,7 +112,7 @@ Nothing here runs without the maintainer's say-so. Tags are created by hand.
 2. Release candidate: tag `v2.0.0-rc.1`. `release-v2.yml` builds the **stable** channel, signs,
    and publishes a GitHub **pre-release**. Test on a machine (or VM) with the WPF app installed:
    - by MSI: install `CodeShellManager-2.0.0-rc.1-Setup.msi`. Expect one "CodeShellManager" in
-     Add/Remove Programs (version 1.30.1), the WPF app gone from `C:\Program Files\umage\CodeShellManager`
+     Add/Remove Programs (version 2.0.0.101), the WPF app gone from `C:\Program Files\umage\CodeShellManager`
      (and `C:\Program Files\umage` gone if nothing else was in it), version 2 in
      `C:\Program Files\umage.ai\CodeShellManager`, `%APPDATA%\CodeShellManager` untouched, and on first start the WPF sessions listed asleep
      and the notes present.

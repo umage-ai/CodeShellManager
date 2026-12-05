@@ -18,8 +18,8 @@ Native and GPU-rendered (Rust, egui + wgpu, Windows ConPTY). Drive it from its o
 ![CodeShellManager with three sessions side by side, the Needs you inbox and the session sidebar](docs/screens/01-main.png)
 
 > **Upgrading from 0.x?** CodeShellManager 2.0 is a rewrite of the WPF app (0.11 and earlier).
-> See [What's new in 2.0](#whats-new-in-20-upgrading-from-0x) for what changes and how your
-> sessions come across.
+> See [What's new in 2.0](#whats-new-in-20-upgrading-from-0x) for what changes, and
+> [docs/upgrading.md](docs/upgrading.md) for how your sessions come across.
 
 ---
 
@@ -37,9 +37,10 @@ long-lived agent sessions as real terminals**, and helps you keep track of all o
   Idle, Asleep, Error), shown the same way in the sidebar, the pane header, the palette and the
   tray. The **Needs you** inbox lists the sessions waiting for an answer, oldest first; `Ctrl+J`
   jumps to the next one.
-- **Search everything every session ever printed.** All output is indexed to SQLite FTS5. Find the
+- **Search everything every session printed.** All output is indexed to SQLite FTS5. Find the
   session that printed that error, URL or decision, even after it was closed, and reopen it from
-  the result.
+  the result. (A closed session's output is kept for 30 days, and the index stays under 1 GB by
+  default; Settings › General › Storage.)
 - **Built for fleets.** Groups with their own layout, sleep and wake to park projects without
   closing them, bulk restart, an Overview of every live session, and a Board that shows what each
   agent and its subagents are doing.
@@ -50,28 +51,28 @@ long-lived agent sessions as real terminals**, and helps you keep track of all o
 
 ## How it compares
 
-A condensed view. Competitor columns as of October 2026; tools without a Windows build (Conductor,
-Superset, cmux) are left out. See [docs/comparison.md](docs/comparison.md) for the full matrix,
-more tools and sources.
+A condensed view. Competitor columns as of December 2026. See
+[docs/comparison.md](docs/comparison.md) for the full matrix, more tools and sources.
 
 ✅ has it · ◐ partial · ❌ doesn't · ? unconfirmed
 
-| | **CodeShellManager** | Claude Code Desktop | Nimbalyst | Orca | Herdr | Claude Squad |
-|---|---|---|---|---|---|---|
-| Windows | ✅ native | ✅ native | ✅ native | ✅ native | ◐ beta | ◐ WSL only |
-| Real terminal per session | ✅ | ❌ chat UI | ❌ chat UI | ◐ | ✅ | ✅ |
-| Any CLI agent or shell | ✅ | ❌ Claude only | ◐ 2–4 agents | ◐ 4 agents | ✅ | ◐ |
-| Full-text search across all session output | ✅ | ❌ | ◐ task search | ❌ | ❌ | ❌ |
-| Sessions visible at once | ✅ every live one (Overview) | ◐ 2 | ? | ? | ✅ panes | ◐ |
-| Sleep a session, keep its slot | ✅ | ◐ archive | ❌ | ❌ | ❌ | ◐ pause |
-| Waiting / approval detection | ✅ inbox + tray | ◐ on finish | ✅ | ? | ✅ | ◐ |
-| Working / idle state per agent | ✅ | ? | ? | ? | ✅ | ? |
-| SSH + WSL sessions | ✅ | ✅ | ◐ | ◐ SSH | ◐ SSH | ❌ |
-| Per-session run commands | ✅ | ◐ preview servers | ❌ | ❌ | ❌ | ❌ |
-| Git worktrees | ◐ one click, not automatic | ✅ | ✅ | ✅ | ◐ plugins | ✅ |
-| Diff / review view | ◐ Review add-on | ✅ | ✅ | ✅ | ◐ plugin | ✅ |
-| Agents keep running with the window closed | ◐ in the tray, while the app runs | ✅ cloud | ? | ? | ✅ | ✅ |
-| Licence | MIT | Proprietary | MIT | MIT | Apache-2.0 | AGPL-3.0 |
+| | **CodeShellManager** | Claude Code Desktop | Herdr | Orca | Nimbalyst | T3 Code | Emdash |
+|---|---|---|---|---|---|---|---|
+| Platforms | Win (Mac, Linux built, not published) | Win · Mac · Linux beta | Win · Mac · Linux | Win · Mac · Linux | Win · Mac · Linux | Win · Mac · Linux | Win · Mac · Linux |
+| Real terminal per session | ✅ | ❌ chat UI | ✅ | ✅ | ❌ | ❌ chat threads | ✅ |
+| Any CLI agent or shell | ✅ | ❌ Claude only | ✅ | ✅ | ◐ | ◐ | ◐ |
+| Full-text search across all output | ✅ incl. closed sessions | ❌ | ◐ one terminal | ◐ session history | ◐ sessions | ? | ? |
+| Notes per project | ✅ | ❌ | ❌ | ❌ | ✅ | ? | ? |
+| Sleep a session, keep its slot | ✅ | ◐ archive | ❌ | ✅ | ❌ | ? | ? |
+| Waiting / approval detection | ✅ inbox + tray | ◐ on finish | ✅ | ✅ | ✅ | ◐ | ◐ |
+| Task board across agents | ✅ with subagents | ? | ❌ | ◐ | ✅ | ? | ◐ |
+| Per-session run commands | ✅ | ◐ preview servers | ◐ | ◐ | ❌ | ? | ? |
+| Agents and scripts drive the app (CLI / MCP) | ✅ both, with consent cards | ◐ built-in tools | ◐ CLI, no MCP | ◐ CLI, no MCP | ◐ | ✅ | ? |
+| Phone app | ❌ | ✅ | ✅ | ✅ | ✅ iOS | ✅ | ❌ |
+| Agents survive quitting the app | ❌ tray only | ✅ cloud | ✅ herdr-core | ✅ daemon | ? | ◐ | ? |
+| Git worktrees | ◐ one click | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Diff / review view | ◐ Review add-on | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Licence | MIT | Proprietary | Apache-2.0 | MIT | MIT | MIT | Apache-2.0 |
 
 Spotted something out of date? Competitors move fast.
 [Open an issue](https://github.com/umage-ai/CodeShellManager/issues) and we'll correct it.
@@ -224,8 +225,9 @@ there is no VPN. The remote window types into the sessions and answers their con
 `csm attach` does the same from a terminal. Off until you switch it on, and only the person at the
 app can. Each paired device has a level (Full, Operator or Viewer) and may be trusted or not; an
 untrusted device needs your OK on the office for anything that types into a session or starts a
-program. See [docs/remote-access.md](docs/remote-access.md). The relay server and a phone add-on
-live in the separate, private `umage-ai/csm-relay` repository.
+program. See [docs/remote-access.md](docs/remote-access.md). The app connects to a relay, but the
+relay server itself (`csm-relay`, which you host) and a phone remote add-on do not ship with the
+app: they live in the separate, private `umage-ai/csm-relay` repository until they are released.
 
 ### And more
 
@@ -261,12 +263,17 @@ live in the separate, private `umage-ai/csm-relay` repository.
   as shown).
 - **Themes and zoom.** Catppuccin Latte and Mocha, more from theme add-ons, and interface zoom.
   The default terminal font draws `0` with a slash, so it never reads as `8`.
+- **SSH and localhost links.** A Ctrl+click on a `localhost` link in an SSH session opens it
+  through the session's port forward, or offers to make one: [docs/ssh-ports.md](docs/ssh-ports.md).
+- **Crash reports.** If the app crashes it leaves a report in `%AppData%\CodeShellManager2\logs\`,
+  says so on the next start, and `csm doctor` lists it, ready to attach to a bug report.
 
 ## Requirements
 
 - Windows 10 version 1903 or later, or Windows 11 (x64)
-- macOS and Linux: coming. The code builds and its tests run on both in CI, but there are no
-  packages yet.
+- macOS and Linux: not released yet. The release workflow builds test packages (`.deb`,
+  AppImage and tarball for Linux, a `.dmg` for macOS), but they are not published; see
+  [docs/distribution.md](docs/distribution.md).
 
 No WebView2 or .NET runtime is needed any more.
 
@@ -301,7 +308,8 @@ from 0.x, which lived under `C:\Program Files\umage\`: the upgrade removes the o
 **taskbar pins to the old app need re-pinning**. Release and development builds are code-signed.
 If something looks wrong afterwards, `csm doctor` reports the install (its channel and which apps
 are published), and agent registrations that `csm setup` wrote and that still name the old folder
-are repaired when the app starts.
+are repaired when the app starts. The whole upgrade from 0.x, and the way back, is in
+[docs/upgrading.md](docs/upgrading.md).
 
 Both include `csm.exe`, the command line and MCP server. How releases are built and published:
 [docs/release.md](docs/release.md) and [docs/distribution.md](docs/distribution.md).
@@ -376,15 +384,16 @@ ground-up rewrite in Rust with a native, GPU-rendered terminal instead of WebVie
 and a redesigned UI. winget and Chocolatey upgrade it like any other release.
 [CHANGELOG.md](CHANGELOG.md) has the full list.
 
-**Your sessions.** 2.0 keeps its data in its own folder and never writes to the old app's
-(`%AppData%\CodeShellManager`), so your existing data stays as it was. On first start, while it
-has no sessions, 2.0 offers **Import from CodeShellManager 0.x**: your sessions and groups come
-across from the old app's `state.json`, **asleep**, so nothing starts until you wake it. Your
-notes come across with the palette command *Import notes from CodeShellManager 0.x…*.
+**Upgrading** is covered step by step in [docs/upgrading.md](docs/upgrading.md), including how
+to go back to 0.11. In short:
 
-**Your settings.** To bring the old settings as well (launch commands, the Open with list and the
-rest), export a `.csm` backup in 0.x and import it in 2.0 with the palette command *Import setup*.
-It shows what it will change before it does anything.
+- On its first start 2.0 imports your 0.x sessions and groups (**asleep**: nothing starts until
+  you wake one), your notes, and the settings that mean the same in 2.0. A card asks before it
+  adds 0.x's Open with editors.
+- 2.0 keeps its data in `%AppData%\CodeShellManager2` and never writes to the old app's
+  (`%AppData%\CodeShellManager`), so the old data stays as it was.
+- The app moves to `C:\Program Files\umage.ai\CodeShellManager`. Start menu and desktop shortcuts
+  are replaced; **taskbar pins need re-pinning**.
 
 **What changed:**
 - One status per session and a **Needs you** inbox, instead of dots, badges and a counter.
@@ -393,8 +402,11 @@ It shows what it will change before it does anything.
 - One **inspector** panel (Notes, Docs, Runs, Git, Session, Usage) replaces the three drawers.
 - A slim pane header with one Actions menu, and a command palette (`Ctrl+K`) for everything else.
 - New: the Board, subagents, Claude usage and cost, the Docs tab, add-ons, the `csm` CLI and the
-  MCP server with consent cards, floating and torn-off panes, and a light theme.
+  MCP server with consent cards, floating and torn-off panes, remote access from another
+  CodeShellManager, full keyboard control with rebindable keys, *Open in CodeShellManager* in
+  Explorer, and a light theme.
 - The old search history (`output.db`) is not imported: 2.0 starts a new index.
+- A crash leaves a report in `%AppData%\CodeShellManager2\logs\`, and the next start says so.
 
 ## FAQ
 
@@ -403,8 +415,8 @@ Claude sessions is off by default, and `csm setup` shows the exact change first 
 keeps comments, makes a backup, and `csm uninstall` removes only what it added.
 
 **Which agents does it work with?** Any CLI. Claude Code gets the most (resume, status reporting,
-usage, subagents). Codex CLI and Gemini CLI have sample add-ons with launch profiles and status
-rules. Anything else runs as a plain terminal.
+usage, subagents). Codex CLI, Gemini CLI, GitHub Copilot CLI and OpenCode have sample add-ons
+with launch profiles and status rules. Anything else runs as a plain terminal.
 
 **Does anything leave my machine?** No account, no telemetry. Three things can use the network:
 
