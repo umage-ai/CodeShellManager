@@ -84,6 +84,9 @@ pub(crate) struct SessionRt {
     pub started_ms: i64,
     /// Claude Code Remote Control is on (`csm_core::remote_control`), from its transcript.
     pub remote_control: Option<csm_core::remote_control::RemoteControl>,
+    /// The process failed within seconds of starting: why (`csm_core::exit_explain`), read from
+    /// its last lines on a worker after it exited.
+    pub exit_explanation: Option<csm_core::exit_explain::Explanation>,
 }
 
 impl SessionRt {
@@ -110,6 +113,7 @@ impl SessionRt {
             usage: None,
             started_ms: 0,
             remote_control: None,
+            exit_explanation: None,
         }
     }
 

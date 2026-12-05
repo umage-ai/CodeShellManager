@@ -394,22 +394,23 @@ fn launch_settings_differ(theirs: &AppSettings, ours: &AppSettings, from_rust: b
         || (from_rust && SlashCommand::clean_list(&theirs.claude_commands) != ours.claude_commands)
 }
 
-/// A session's `ssh_config_file` must be an absolute local path: relative resolves against
-/// whatever folder the app runs in, and a UNC path makes Windows send credentials to a host the
-/// file names. Returns the reason an import is refused.
+/// A session's `ssh_config_file` and `ssh_key_file` must be absolute local paths: relative
+/// resolves against whatever folder the app runs in, and a UNC path makes Windows send
+/// credentials to a host the file names. Returns the reason an import is refused.
 fn refuse_unsafe_sessions(sessions: &[ShellSession]) -> Option<String> {
     for s in sessions {
-        let f = s.ssh_config_file.trim();
-        if f.is_empty() {
-            continue;
-        }
-        let unc = f.starts_with(r"\\") || f.starts_with("//");
-        if unc || !Path::new(f).is_absolute() {
-            return Some(format!(
-                "session `{}` names an SSH config file that is not an absolute local path (`{}`): a network or relative path is not accepted from a backup",
-                s.name.escape_debug(),
-                f.chars().take(120).collect::<String>().escape_debug()
-            ));
+        for (what, f) in [("an SSH config file", s.ssh_config_file.trim()), ("an SSH key file", s.ssh_key_file.trim())] {
+            if f.is_empty() {
+                continue;
+            }
+            let unc = f.starts_with(r"\\") || f.starts_with("//");
+            if unc || !Path::new(f).is_absolute() {
+                return Some(format!(
+                    "session `{}` names {what} that is not an absolute local path (`{}`): a network or relative path is not accepted from a backup",
+                    s.name.escape_debug(),
+                    f.chars().take(120).collect::<String>().escape_debug()
+                ));
+            }
         }
     }
     None
@@ -424,6 +425,9 @@ fn session_details(sessions: &[ShellSession]) -> Vec<String> {
     for s in sessions {
         if !s.ssh_config_file.trim().is_empty() {
             out.push(format!("{}: ssh config file {}", esc(&s.name), esc(s.ssh_config_file.trim())));
+        }
+        if !s.ssh_key_file.trim().is_empty() {
+            out.push(format!("{}: ssh key file {}", esc(&s.name), esc(s.ssh_key_file.trim())));
         }
         if !s.ssh_remote_argv.is_empty() {
             out.push(format!("{}: ssh remote command {}", esc(&s.name), esc(&s.ssh_remote_argv.join(" "))));
@@ -586,6 +590,10 @@ mod policy_tests {
         assert!(refuse_unsafe_sessions(&[mk("config")]).is_some());
         let abs = if cfg!(windows) { r"C:\Users\a\.ssh\config" } else { "/home/a/.ssh/config" };
         assert!(refuse_unsafe_sessions(&[mk(abs)]).is_none());
+        let key = |f: &str| ShellSession { name: "k".into(), ssh_key_file: f.into(), ..ShellSession::default() };
+        assert!(refuse_unsafe_sessions(&[key(r"\\evil\share\id_ed25519")]).is_some());
+        assert!(refuse_unsafe_sessions(&[key("id_ed25519")]).is_some());
+        assert!(refuse_unsafe_sessions(&[key(abs)]).is_none());
     }
 
     #[test]
@@ -597,8 +605,8 @@ mod policy_tests {
             run_commands: vec![csm_core::models::RunCommandItem { label: "go".into(), command_line: "npm start".into(), ..Default::default() }],
             ..ShellSession::default()
         };
-        let d = session_details(&[s]);
-        assert_eq!(d.len(), 3);
-        assert!(d[0].contains("ssh config file") && d[1].contains("rm -rf") && d[2].contains("npm start"));
+        let d = session_details(&[ShellSession { ssh_key_file: r"C:\keys\id".into(), ..s }]);
+        assert_eq!(d.len(), 4);
+        assert!(d[0].contains("ssh config file") && d[1].contains("ssh key file") && d[2].contains("rm -rf") && d[3].contains("npm start"));
     }
 }

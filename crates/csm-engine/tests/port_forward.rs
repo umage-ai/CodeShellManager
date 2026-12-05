@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use common::{H, test_app};
 use csm_core::models::{SessionKind, ShellSession};
-use csm_engine::{ForwardProcess, SshHandle, SshRunner, ToolError};
+use csm_engine::{ForwardEnd, ForwardProcess, SshHandle, SshRunner, ToolError};
 use serde_json::json;
 
 /// One fake ssh process: alive until stopped, holding its forwarded port while it lives.
@@ -21,6 +21,8 @@ struct ProcState {
     alive: AtomicBool,
     listener: Mutex<Option<TcpListener>>,
     pid: u32,
+    /// How it ended by itself (exit code and stderr), as a real ssh's watcher reports it.
+    end: Mutex<Option<ForwardEnd>>,
 }
 
 struct FakeProc(Arc<ProcState>);
@@ -38,6 +40,10 @@ impl ForwardProcess for FakeProc {
         self.0.alive.store(false, Ordering::SeqCst);
         self.0.listener.lock().unwrap().take();
     }
+
+    fn ended(&self) -> Option<ForwardEnd> {
+        self.0.end.lock().unwrap().clone()
+    }
 }
 
 #[derive(Default)]
@@ -51,6 +57,8 @@ struct FakeSsh {
     refuse: AtomicBool,
     /// The process ends at once (ssh gave up: no route, refused forward).
     die: AtomicBool,
+    /// With `die`: the exit code and stderr it ends with.
+    die_with: Mutex<Option<ForwardEnd>>,
 }
 
 impl FakeSsh {
@@ -87,6 +95,7 @@ impl SshRunner for FakeSsh {
             alive: AtomicBool::new(!die),
             listener: Mutex::new(if die { None } else { Some(listener) }),
             pid: 4000 + u32::try_from(self.procs.lock().unwrap().len()).unwrap_or(0),
+            end: Mutex::new(if die { self.die_with.lock().unwrap().clone() } else { None }),
         });
         self.procs.lock().unwrap().push(state.clone());
         Ok(Box::new(FakeProc(state)))
@@ -225,6 +234,73 @@ fn a_forward_that_never_comes_up_fails_and_leaves_nothing_running() {
     ssh.refuse.store(true, Ordering::SeqCst);
     let r = refused(h.ui("session_port_forward", json!({"session_id": "r", "remote_port": 3050})));
     assert!(r.contains("could not start ssh"), "{r}");
+    h.engine.shutdown();
+}
+
+#[test]
+fn a_forward_that_cannot_log_in_says_it_needs_a_prompt_free_login() {
+    let ssh = FakeSsh::with_config(None);
+    ssh.die.store(true, Ordering::SeqCst);
+    *ssh.die_with.lock().unwrap() = Some(ForwardEnd { code: Some(255), stderr: "alice@agent-1: Permission denied (publickey,password).\r\n".into() });
+    let h = rig(&ssh, &no_open());
+    let r = refused(h.ui("session_port_forward", json!({"session_id": "r", "remote_port": 3060})));
+    assert!(r.contains("Port forwards need a login without a prompt"), "{r}");
+    // The Ports list (and its tool) keep saying it after the call.
+    let list = h.ok("session_port_forwards", json!({"session_id": "r"}));
+    let failures = list.data["failures"].as_array().unwrap().clone();
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert_eq!(failures[0]["remote_port"], json!(3060));
+    assert_eq!(failures[0]["needs_prompt_free_login"], json!(true));
+    assert!(list.message.contains("login without a prompt"), "{}", list.message);
+    let mut seen = false;
+    for _ in 0..50 {
+        if h.engine.view().port_forward_failures.iter().any(|f| f.remote_port == 3060 && f.needs_prompt_free_login) {
+            seen = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(seen, "the snapshot carries the failure for the Session tab");
+    // A forward of that port that works clears it.
+    ssh.die.store(false, Ordering::SeqCst);
+    h.ok("session_port_forward", json!({"session_id": "r", "remote_port": 3060}));
+    let list = h.ok("session_port_forwards", json!({"session_id": "r"}));
+    assert!(list.data["failures"].as_array().unwrap().is_empty());
+    h.engine.shutdown();
+}
+
+#[test]
+fn a_forward_that_stops_by_itself_is_reported() {
+    let ssh = FakeSsh::with_config(None);
+    let h = rig(&ssh, &no_open());
+    h.ok("session_port_forward", json!({"session_id": "r", "remote_port": 3070}));
+    {
+        let procs = ssh.procs.lock().unwrap();
+        let p = procs.last().unwrap();
+        *p.end.lock().unwrap() = Some(ForwardEnd { code: Some(255), stderr: "Connection to agent-1 closed by remote host.".into() });
+        p.alive.store(false, Ordering::SeqCst);
+        p.listener.lock().unwrap().take();
+    }
+    let list = h.ok("session_port_forwards", json!({"session_id": "r"}));
+    assert!(list.data["forwards"].as_array().unwrap().is_empty());
+    let msg = list.data["failures"][0]["message"].as_str().unwrap().to_owned();
+    assert!(msg.contains("stopped") && msg.contains("3070"), "{msg}");
+    // Closing the session forgets it.
+    h.ok("session_close", json!({"session_id": "r", "force": true}));
+    assert!(h.ok("session_port_forwards", json!({})).data["failures"].as_array().unwrap().is_empty());
+    h.engine.shutdown();
+}
+
+#[test]
+fn the_session_key_file_goes_to_the_forward() {
+    let ssh = FakeSsh::with_config(None);
+    let mut app = test_app();
+    app.sessions.push(ShellSession { ssh_key_file: r"C:\my keys\id_ed25519".into(), ..ssh_session("k") });
+    let handle: SshHandle = ssh.clone();
+    let h = H::start(app, move |o| o.ssh = handle);
+    h.ok("session_port_forward", json!({"session_id": "k", "remote_port": 3080}));
+    let argv = ssh.starts.lock().unwrap()[0].clone();
+    assert!(argv.windows(2).any(|w| w == ["-i", r"C:\my keys\id_ed25519"]), "{argv:?}");
     h.engine.shutdown();
 }
 

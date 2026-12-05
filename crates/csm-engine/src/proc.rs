@@ -141,11 +141,11 @@ pub fn spawn_detached_notify(program: &std::path::Path, args: &[String], raw: Op
 }
 
 /// Starts `program` with `args` (argv, no shell) for a long-lived helper the caller stops itself
-/// (an ssh port forward, `port_forward.rs`): stdin and stdout are null, stderr is discarded, no
-/// console window (Windows).
+/// (an ssh port forward, `port_forward.rs`): stdin and stdout are null, stderr is piped (the
+/// caller drains it, so it can say why the helper ended), no console window (Windows).
 pub fn spawn_child(program: &str, args: &[String]) -> std::io::Result<std::process::Child> {
     let mut cmd = Command::new(program);
-    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
     no_window(&mut cmd);
     cmd.spawn()
 }

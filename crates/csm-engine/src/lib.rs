@@ -67,6 +67,6 @@ pub use state::{Autostart, ExplorerMenu, LoadReport, Progress, PtyFactory, Remot
 pub use status::{Status, WaitUntil};
 pub use tool::{Caller, Effects, ToolError, ToolFn, ToolOutput, ToolSpec, Toolset, empty_schema, parse_params, schema_of};
 pub use tools::open::{OpenWithTarget, OpenWithView};
-pub use port_forward::{ForwardProcess, NoSsh, PortForwardView, SshHandle, SshRunner, SystemSsh, system_ssh};
+pub use port_forward::{ForwardEnd, ForwardProcess, NoSsh, PortForwardFailure, PortForwardView, SshHandle, SshRunner, SystemSsh, system_ssh};
 pub use tools::update::{UpdateFetch, UpdateOptions, UpdateView};
 pub use usage_tail::ClaudeRoots;

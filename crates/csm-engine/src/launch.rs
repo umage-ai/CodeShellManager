@@ -67,6 +67,7 @@ fn spec_of(s: &ShellSession, wsl_shell: Option<&str>) -> LaunchSpec {
         ssh_port: s.ssh_port,
         ssh_remote_folder: s.ssh_remote_folder.clone(),
         ssh_config_file: s.ssh_config_file.clone(),
+        ssh_key_file: s.ssh_key_file.clone(),
         ssh_remote_argv: s.ssh_remote_argv.clone(),
         wsl_distro: s.wsl_distro.clone(),
         wsl_user: s.wsl_user.clone(),
@@ -596,6 +597,26 @@ mod tests {
         assert_eq!(p.argv[4], "agent-1");
         assert_eq!(p.argv[5], "tmux new-session -A -s 'ma in; rm -rf x'");
         assert_eq!(p.argv.len(), 6);
+    }
+
+    #[test]
+    fn ssh_key_file_reaches_the_session_and_its_port_forwards() {
+        let s = ShellSession {
+            id: "s".into(),
+            kind: SessionKind::Ssh,
+            ssh_host: "box".into(),
+            ssh_key_file: "C:\\my keys\\id \"x\"".into(),
+            command: "bash".into(),
+            ..Default::default()
+        };
+        let p = plan(&s, None, "pwsh.exe", "/bin/sh").unwrap();
+        assert_eq!(&p.argv[..5], ["ssh", "-i", "C:\\my keys\\id \"x\"", "-t", "box"], "{:?}", p.argv);
+        // The forward's connection keeps `-i` and its value.
+        let conn = csm_services::ssh_ports::connection_of(&p.argv).unwrap();
+        assert_eq!(conn.args, ["-i", "C:\\my keys\\id \"x\"", "box"]);
+        let dash = ShellSession { ssh_key_file: "-oProxyCommand=calc".into(), ..s };
+        let p = plan(&dash, None, "pwsh.exe", "/bin/sh").unwrap();
+        assert_eq!(&p.argv[..4], ["ssh", "-i", "-oProxyCommand=calc", "-t"], "{:?}", p.argv);
     }
 
     #[test]

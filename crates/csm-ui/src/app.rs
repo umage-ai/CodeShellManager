@@ -462,7 +462,18 @@ pub struct QuickOpenState {
     pub name: String,
     /// A command that isn't in the launch-command list (edit mode keeps the session's own).
     pub custom_cmd: Option<String>,
+    /// A command typed for this session only (the Command row's "Other…" choice): not one of the
+    /// launch commands, and not saved as one unless `save_cmd`.
+    pub typed_cmd: String,
+    /// Also add the typed command to Settings › Launch commands (`settings_set`).
+    pub save_cmd: bool,
     pub ssh_port: String,
+    /// SSH: the private key (`ssh -i`); blank for ssh's own choice.
+    pub ssh_key_file: String,
+    /// SSH, edit mode: the session's config file and remote command, which this dialog doesn't
+    /// show; sent back unchanged so a save keeps them.
+    pub ssh_config_file: String,
+    pub ssh_remote_argv: Vec<String>,
     pub wsl_user: String,
     /// Edit mode: `session_get` filled the fields in.
     pub loaded: bool,
@@ -675,6 +686,9 @@ pub enum DialogRequest {
     SaveBackup { file_name: String },
     /// Settings → Import…: the `.csm` backup to read (`state_import`).
     OpenBackup,
+    /// The quick-open's SSH Key file Browse…: a private key, starting in this folder (empty: the
+    /// system's choice).
+    SshKey { start: String },
 }
 
 /// Terminal views and the renderer, shared with torn-off windows (deferred viewports draw from
@@ -865,6 +879,19 @@ impl CsmApp {
         match request {
             DialogRequest::Folder { .. } => self.folder_picked(path),
             DialogRequest::SaveBackup { .. } | DialogRequest::OpenBackup => screens::backup::dialog_answered(self, &request, path),
+            DialogRequest::SshKey { .. } => self.ssh_key_picked(path),
+        }
+    }
+
+    /// The key file dialog's answer (`None`: cancelled): the path fills the quick-open's Key file
+    /// field. Dropped when the quick-open closed or left SSH while the dialog was up.
+    pub fn ssh_key_picked(&mut self, path: Option<String>) {
+        let q = &mut self.ui.quick;
+        if self.ui.overlay != Overlay::QuickOpen || !q.remote || q.rkind != RemoteKind::Ssh {
+            return;
+        }
+        if let Some(p) = path.filter(|p| !p.trim().is_empty() && !p.chars().any(char::is_control)) {
+            q.ssh_key_file = p;
         }
     }
 
@@ -2913,6 +2940,10 @@ fn fill_edit_from_config(q: &mut QuickOpenState, cfg: &Value, launch: &[String])
             q.host = if user.is_empty() { host } else { format!("{user}@{host}") };
             q.ssh_port = cfg["ssh"]["port"].as_i64().filter(|p| *p != 22).map(|p| p.to_string()).unwrap_or_default();
             q.remote_folder = s(&cfg["ssh"]["remote_folder"]);
+            q.ssh_key_file = s(&cfg["ssh"]["key_file"]);
+            q.ssh_config_file = s(&cfg["ssh"]["config_file"]);
+            q.ssh_remote_argv =
+                cfg["ssh"]["remote_argv"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
         }
         Some("wsl") => {
             q.remote = true;

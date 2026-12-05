@@ -298,7 +298,7 @@ fn session_get(ctx: &mut Ctx<'_>, params: Value) -> Reply {
         "config": {
             "command": s.command, "args": s.args, "folder": s.working_folder,
             "kind": view.as_ref().map(|v| v.kind),
-            "ssh": {"user": s.ssh_user, "host": s.ssh_host, "port": s.ssh_port, "remote_folder": s.ssh_remote_folder, "config_file": s.ssh_config_file, "remote_argv": s.ssh_remote_argv},
+            "ssh": {"user": s.ssh_user, "host": s.ssh_host, "port": s.ssh_port, "remote_folder": s.ssh_remote_folder, "config_file": s.ssh_config_file, "key_file": s.ssh_key_file, "remote_argv": s.ssh_remote_argv},
             "wsl": {"distro": s.wsl_distro, "user": s.wsl_user, "folder": s.wsl_working_folder},
             "color_override": s.color_override,
             "look": csm_core::look::Look::from_session(s),
@@ -342,6 +342,10 @@ struct SshParams {
     /// An ssh config file (`ssh -F <file>`). `host` may then be an alias defined in it.
     #[serde(default)]
     config_file: Option<String>,
+    /// A private key file (`ssh -i <file>`). Blank: ssh's own choice (agent, config, default
+    /// keys). Port forwards and run commands use it too.
+    #[serde(default)]
+    key_file: Option<String>,
     /// The command to run on the remote host, one argv element each (for example
     /// `["tmux","new-session","-A","-s","main"]`). Empty: `command` and `args` run there.
     #[serde(default)]
@@ -451,6 +455,9 @@ fn apply_connection(
                 let cf = x.config_file.unwrap_or_default();
                 no_controls("ssh.config_file", &cf)?;
                 s.ssh_config_file = cf.trim().to_owned();
+                let kf = x.key_file.unwrap_or_default();
+                no_controls("ssh.key_file", &kf)?;
+                s.ssh_key_file = kf.trim().to_owned();
                 let argv = x.remote_argv.unwrap_or_default();
                 if argv.len() > MAX_REMOTE_ARGV || argv.iter().any(|a| a.len() > MAX_REMOTE_ARG) {
                     return Err(ToolError::InvalidParams(format!("`ssh.remote_argv` has more than {MAX_REMOTE_ARGV} elements or one over {MAX_REMOTE_ARG} bytes")));
@@ -750,7 +757,10 @@ fn session_edit(ctx: &mut Ctx<'_>, params: Value) -> Reply {
             s.name = n;
         }
     }
-    let relaunch = launch_fields(&old) != launch_fields(&s) || old.ssh_config_file != s.ssh_config_file || old.ssh_remote_argv != s.ssh_remote_argv;
+    let relaunch = launch_fields(&old) != launch_fields(&s)
+        || old.ssh_config_file != s.ssh_config_file
+        || old.ssh_key_file != s.ssh_key_file
+        || old.ssh_remote_argv != s.ssh_remote_argv;
     // Another folder, kind or program: the stored Claude conversation is not this session's any
     // more (`claude --resume` looks conversations up by folder).
     if (s.kind, s.command.to_lowercase(), s.working_folder.trim_end_matches(['/', '\\']).to_lowercase())
@@ -869,6 +879,10 @@ pub(super) fn session_reopen_closed(ctx: &mut Ctx<'_>, params: Value) -> Reply {
         ssh_host: e.ssh_host.clone(),
         ssh_port: e.ssh_port,
         ssh_remote_folder: e.ssh_remote_folder.clone(),
+        ssh_config_file: e.ssh_config_file.clone(),
+        ssh_key_file: e.ssh_key_file.clone(),
+        ssh_remote_argv: e.ssh_remote_argv.clone(),
+        resume_rerun: e.resume_rerun,
         wsl_distro: e.wsl_distro.clone(),
         wsl_user: e.wsl_user.clone(),
         wsl_working_folder: e.wsl_working_folder.clone(),

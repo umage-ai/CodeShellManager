@@ -265,6 +265,40 @@ fn enter_in_an_open_form_submits_it_and_never_starts_a_plain_session() {
 }
 
 #[test]
+fn an_ssh_session_takes_a_key_file_and_a_typed_command() {
+    let mut b = backend(ThemeKind::Mocha);
+    b.model_mut().launch_commands = vec!["claude".into()];
+    b.publish();
+    let mut h = harness(app_with(b));
+    settle(&mut h);
+    open_dialog(&mut h);
+    h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::R);
+    settle(&mut h);
+    // The field's caption and the text box both carry the name.
+    assert!(h.get_all_by_label("Key file").count() >= 1, "the SSH form has a key file field");
+    assert!(has(&h, "Browse…"));
+    // Browse… asks the host for a file dialog; its answer fills the field.
+    h.get_by_label("Browse…").click();
+    settle(&mut h);
+    let req = h.state_mut().take_dialog_request();
+    assert!(matches!(req, Some(csm_ui::app::DialogRequest::SshKey { .. })), "{req:?}");
+    h.state_mut().dialog_answered(csm_ui::app::DialogRequest::SshKey { start: String::new() }, Some(r"C:\Users\me\.ssh\id work".into()));
+    assert_eq!(h.state().ui.quick.ssh_key_file, r"C:\Users\me\.ssh\id work");
+    h.state_mut().ui.quick.host = "alice@box".into();
+    h.get_by_label("Command: other").click();
+    settle(&mut h);
+    h.state_mut().ui.quick.typed_cmd = "sh -l".into();
+    settle(&mut h);
+    h.key_press(egui::Key::Enter);
+    settle(&mut h);
+    let p = call_of(&h, "session_new").expect("session_new");
+    assert_eq!(p["command"], "sh", "a typed command runs as typed: {p}");
+    assert_eq!(p["args"], "-l");
+    assert_eq!(p["ssh"]["key_file"], r"C:\Users\me\.ssh\id work");
+    assert_eq!(p["ssh"]["host"], "box");
+}
+
+#[test]
 fn a_narrow_window_still_shows_the_start_buttons_and_every_command() {
     let mut b = backend(ThemeKind::Mocha);
     b.model_mut().launch_commands = (0..14).map(|i| format!("tool-{i} --with --many --arguments --so-it-is-long")).collect();

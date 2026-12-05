@@ -405,11 +405,14 @@ fn editing_a_live_session_asks_restart_now_and_restarts_it() {
     r.until("the edit panel, filled in", |r| r.h.state().ui.quick.loaded);
     assert_eq!(r.h.state().ui.quick.cmd, 1, "pwsh -NoLogo is the second launch command");
     assert_eq!(r.h.state().ui.quick.query, r.folder);
-    // Edit: Tab goes from the folder field to Browse, the folder list, then the command row; Right → claude.
+    // Edit: Tab goes from the folder field to Browse, the folder list, then the command row;
+    // Right → "Other…", Right again wraps round → claude.
     for _ in 0..3 {
         r.h.key_press(egui::Key::Tab);
         r.h.step();
     }
+    r.h.key_press(egui::Key::ArrowRight);
+    r.h.step();
     r.h.key_press(egui::Key::ArrowRight); // a new command needs a new process
     r.h.step();
     r.h.key_press(egui::Key::Enter);
@@ -420,6 +423,64 @@ fn editing_a_live_session_asks_restart_now_and_restarts_it() {
     r.until("the restart", |r| r.pty(1).is_some());
     assert!(r.pty(1).unwrap().argv.iter().any(|a| a.contains("claude")), "{:?}", r.pty(1).unwrap().argv);
     assert!(r.h.state().submitted().iter().any(|c| c.id == "session_restart"));
+}
+
+#[test]
+fn a_session_that_fails_at_once_keeps_its_output_and_shows_why_with_next_steps() {
+    let mut r = rig(true);
+    r.until("the empty screen", |r| r.has("No sessions yet"));
+    let id = r.new_session(1); // pwsh -NoLogo
+    r.until("the PTY", |r| r.pty(0).is_some());
+    let pty = r.pty(0).unwrap();
+    pty.emit(b"pwsh : The term 'pwsh' is not recognized as a name of a cmdlet, function, script file, or executable program.\r\n");
+    pty.exit(Some(1));
+    let name = r.engine.view().session(&id).unwrap().name.clone();
+    r.until("the exit card, with why", |r| r.has(&format!("Restart {name}")) && r.h.state().model.session(&id).is_some_and(|s| s.exit_note.is_some()));
+    let note = r.h.state().model.session(&id).and_then(|s| s.exit_note.clone()).unwrap();
+    assert_eq!(note.summary, "The process exited with code 1 right after it started.");
+    assert!(note.hint.unwrap().contains("`pwsh` was not found"));
+    // The two next steps: Edit session… opens the edit dialog; Restart runs the tool.
+    r.h.get_by_label(&format!("Edit session {name}")).click();
+    r.until("the edit dialog", |r| r.h.state().ui.quick.edit.as_deref() == Some(id.as_str()));
+    let ctx = r.h.ctx.clone();
+    r.h.state_mut().run(&ctx, csm_ui::Action::CloseOverlays);
+    r.until("the card again", |r| r.has(&format!("Restart {name}")));
+    r.h.get_by_label(&format!("Restart {name}")).click();
+    r.until("the restart", |r| r.pty(1).is_some());
+    assert!(r.h.state().submitted().iter().any(|c| c.id == "session_restart"));
+}
+
+#[test]
+fn a_typed_command_starts_this_session_only_unless_saved() {
+    let mut r = rig(true);
+    r.until("the empty screen", |r| r.has("No sessions yet"));
+    r.empty_screen_new_session().click();
+    r.until("the quick-open", |r| r.has_contains("Folder: "));
+    r.h.get_by_label("Command: other").click();
+    r.until("the command field", |r| r.h.query_all_by_label("Command for this session").next().is_some());
+    r.h.state_mut().ui.quick.typed_cmd = "node --inspect server.js".into();
+    r.h.step();
+    r.h.key_press(egui::Key::Enter);
+    r.until("the session in the engine", |r| r.engine.view().sessions.len() == 1);
+    let call = r.h.state().submitted().iter().rev().find(|c| c.id == "session_new").cloned().unwrap();
+    assert_eq!(call.params["command"], "node");
+    assert_eq!(call.params["args"], "--inspect server.js");
+    assert!(!r.h.state().submitted().iter().any(|c| c.id == "settings_set"), "not saved unless asked");
+
+    // Ticked: also a launch command (the session_new goes through the same tool).
+    let ctx = r.h.ctx.clone();
+    r.h.state_mut().run(&ctx, csm_ui::Action::OpenQuickOpen { group: None });
+    r.until("the quick-open", |r| r.has_contains("Folder: "));
+    r.h.get_by_label("Command: other").click();
+    r.until("the command field", |r| r.h.query_all_by_label("Command for this session").next().is_some());
+    r.h.state_mut().ui.quick.typed_cmd = "htop".into();
+    r.h.state_mut().ui.quick.save_cmd = true;
+    r.h.step();
+    r.h.key_press(egui::Key::Enter);
+    r.until("the second session", |r| r.engine.view().sessions.len() == 2);
+    let set = r.h.state().submitted().iter().rev().find(|c| c.id == "settings_set").cloned().unwrap();
+    assert_eq!(set.params["key"], "LaunchCommands");
+    assert_eq!(set.params["value"], json!(["claude", "pwsh -NoLogo", "htop"]));
 }
 
 #[test]

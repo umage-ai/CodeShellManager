@@ -202,6 +202,7 @@ fn spec_of(s: &ShellSession) -> sl::LaunchSpec {
         ssh_port: s.ssh_port,
         ssh_remote_folder: s.ssh_remote_folder.clone(),
         ssh_config_file: s.ssh_config_file.clone(),
+        ssh_key_file: s.ssh_key_file.clone(),
         ssh_remote_argv: s.ssh_remote_argv.clone(),
         wsl_distro: s.wsl_distro.clone(),
         wsl_user: s.wsl_user.clone(),
