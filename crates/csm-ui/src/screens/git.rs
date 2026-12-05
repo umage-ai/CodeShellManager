@@ -15,7 +15,7 @@ use crate::git_model::{GitDetail, signature};
 use crate::icons;
 use crate::model::{Kind, SessionView, Status};
 use crate::theme::{self, Tokens, icon, radius, semibold, size, space, text};
-use crate::widgets::{self, ButtonKind};
+use crate::widgets::{self, ButtonKind, Elide};
 
 /// Changed files listed before "and N more".
 const MAX_CHANGES: usize = 60;
@@ -111,8 +111,9 @@ pub fn open_new_worktree(ctx: &egui::Context) {
     });
 }
 
+/// A muted line of prose: it wraps to the tab's width.
 fn caption(ui: &mut Ui, t: &Tokens, s: &str) {
-    ui.label(egui::RichText::new(s).font(theme::regular(text::CAPTION)).color(t.muted));
+    ui.add(egui::Label::new(egui::RichText::new(s).font(theme::regular(text::CAPTION)).color(t.muted)).wrap());
 }
 
 /// The Inspector's Git tab.
@@ -191,14 +192,23 @@ fn header(ui: &mut Ui, t: &Tokens, s: &SessionView, d: &GitDetail) {
         ui.horizontal(|ui| {
             icons::show(ui, "branch", icon::MD, t.fg);
             let b = s.branch.clone().unwrap_or_else(|| "detached HEAD".into());
-            ui.label(egui::RichText::new(b).font(theme::mono(text::BODY)).color(t.fg).strong());
+            let (bf, uf) = (theme::mono(text::BODY), theme::mono(text::MONO));
+            let gap = ui.spacing().item_spacing.x;
+            let dot_w = if s.dirty { space::SM + gap } else { 0.0 };
+            let arrow_w = if s.upstream.is_some() { widgets::text_width(ui, "→", theme::regular(text::BODY)) + gap * 2.0 } else { 0.0 };
+            // What is left for the two names: the branch keeps at least half of it (more when the
+            // upstream is short), the upstream the rest; each is cut at its end with a tooltip.
+            let room = (ui.available_width() - dot_w - arrow_w).max(0.0);
+            let up_need = s.upstream.as_deref().map_or(0.0, |u| widgets::text_width(ui, u, uf.clone()));
+            let b_w = widgets::text_width(ui, &b, bf.clone()).min((room - up_need).max(room / 2.0));
+            widgets::fit_text(ui, &b, bf, t.fg, b_w, Elide::End);
             if s.dirty {
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(space::SM), Sense::hover());
                 ui.painter().circle_filled(r.center(), space::XS - size::HAIRLINE, t.peach);
             }
             if let Some(u) = &s.upstream {
-                ui.label(egui::RichText::new("→").color(t.muted));
-                ui.label(egui::RichText::new(u).font(theme::mono(text::MONO)).color(t.fg2));
+                ui.label(egui::RichText::new("→").font(theme::regular(text::BODY)).color(t.muted));
+                widgets::fit_text(ui, u, uf, t.fg2, ui.available_width(), Elide::End);
             }
         });
         let line = s.git_summary.clone().or_else(|| d.summary.clone()).unwrap_or_default();
@@ -270,7 +280,7 @@ fn failure(ui: &mut Ui, t: &Tokens, d: &GitDetail, mem: &mut TabMem, actions: &m
             });
             let r = ui.add(egui::Label::new(egui::RichText::new(&f.text).font(theme::mono(text::MONO_SM)).color(t.term_fg)).wrap());
             r.widget_info(|| egui::WidgetInfo::labeled(WidgetType::Label, true, format!("Git failure: {}", f.text)));
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if widgets::button(ui, ButtonKind::Ghost, Some("copy"), "Copy", None).clicked() {
                     actions.push(Action::CopyText(f.text.clone()));
                 }
@@ -305,20 +315,28 @@ fn branches(ui: &mut Ui, t: &Tokens, s: &SessionView, d: &GitDetail, actions: &m
         let cy = rect.center().y;
         let ir = Rect::from_min_size(pos2(rect.min.x + space::SM, cy - icon::SM / 2.0), Vec2::splat(icon::SM));
         icons::paint(ui, ir, if b.current { "check" } else { "branch" }, icon::SM, if b.current { t.green } else { t.muted });
-        widgets::paint_text(ui, pos2(ir.max.x + space::SM, cy), Align2::LEFT_CENTER, &b.name, theme::mono(text::MONO), t.fg, rect.width() * 0.6);
         let tag = match (&b.elsewhere, b.current) {
             (_, true) => Some("current".to_string()),
             (Some(e), _) => Some(format!("in {}", e.name)),
             _ => None,
         };
-        if let Some(tag) = &tag {
-            ui.painter().text(pos2(rect.max.x - space::SM, cy), Align2::RIGHT_CENTER, tag, theme::regular(text::CAPTION), t.muted);
-        }
+        // The tag (at most 40% of the row) keeps its room at the right; the name is cut before it.
+        let name_x = ir.max.x + space::SM;
+        let tag_w = tag.as_deref().map_or(0.0, |tg| {
+            let max = (rect.width() * 0.4).max(0.0);
+            let r = widgets::paint_text(ui, pos2(rect.max.x - space::SM, cy), Align2::RIGHT_CENTER, tg, theme::regular(text::CAPTION), t.muted, max);
+            r.width() + space::SM
+        });
+        let name_w = (rect.max.x - space::SM - tag_w - name_x).max(0.0);
+        let font = theme::mono(text::MONO);
+        let cut = widgets::text_width(ui, &b.name, font.clone()) > name_w;
+        widgets::paint_text(ui, pos2(name_x, cy), Align2::LEFT_CENTER, &b.name, font, t.fg, name_w);
         let label = match &tag {
             Some(tg) => format!("Branch: {} ({tg})", b.name),
             None => format!("Branch: {}", b.name),
         };
         resp.widget_info(|| egui::WidgetInfo::labeled(WidgetType::Button, !b.current, &label));
+        let resp = if cut { resp.on_hover_text(&label) } else { resp };
         if resp.clicked() {
             match &b.elsewhere {
                 // git allows a branch in one worktree at a time: go there instead.
@@ -348,7 +366,8 @@ fn changes(ui: &mut Ui, t: &Tokens, d: &GitDetail) {
         let r = ui
             .horizontal(|ui| {
                 ui.label(egui::RichText::new(&code).font(theme::mono(text::MONO)).color(color).strong());
-                ui.add(egui::Label::new(egui::RichText::new(&c.path).font(theme::mono(text::MONO)).color(t.fg)).truncate());
+                // A long path loses its middle: the top folder and the file name stay.
+                widgets::fit_text(ui, &c.path, theme::mono(text::MONO), t.fg, ui.available_width(), Elide::Middle);
             })
             .response;
         r.widget_info(|| egui::WidgetInfo::labeled(WidgetType::Label, true, format!("Changed: {} {}", code.trim(), c.path)));
@@ -369,15 +388,12 @@ fn worktrees(ui: &mut Ui, t: &Tokens, s: &SessionView, d: &GitDetail, mem: &mut 
         let y1 = rect.min.y + space::MD;
         let ir = Rect::from_min_size(pos2(rect.min.x + space::SM, y1 - icon::SM / 2.0), Vec2::splat(icon::SM));
         icons::paint(ui, ir, if w.main { "branch" } else { "fork" }, icon::SM, if w.current { t.blue } else { t.muted });
-        widgets::paint_text(
-            ui,
-            pos2(ir.max.x + space::SM, y1),
-            Align2::LEFT_CENTER,
-            &w.label,
-            theme::mono(text::MONO_SM),
-            if w.prunable { t.muted } else { t.fg },
-            rect.width() - space::XXL * 2.0,
-        );
+        // Both lines end inside the row; a cut label shows whole, with the folder, on hover.
+        let text_x = ir.max.x + space::SM;
+        let text_w = (rect.max.x - space::SM - text_x).max(0.0);
+        let font = theme::mono(text::MONO_SM);
+        let cut = widgets::text_width(ui, &w.label, font.clone()) > text_w;
+        widgets::paint_text(ui, pos2(text_x, y1), Align2::LEFT_CENTER, &w.label, font, if w.prunable { t.muted } else { t.fg }, text_w);
         let who = match (w.current, w.sessions.len(), w.sessions.iter().all(|x| x.asleep)) {
             (true, _, _) => "this session".to_string(),
             (_, 0, _) => "no session · click to open one".to_string(),
@@ -385,17 +401,10 @@ fn worktrees(ui: &mut Ui, t: &Tokens, s: &SessionView, d: &GitDetail, mem: &mut 
             (_, 1, _) => "1 session · click to focus".to_string(),
             (_, n, _) => format!("{n} sessions · click to focus"),
         };
-        widgets::paint_text(
-            ui,
-            pos2(ir.max.x + space::SM, rect.max.y - space::SM),
-            Align2::LEFT_CENTER,
-            &who,
-            theme::regular(text::CAPTION),
-            t.muted,
-            rect.width() - space::XXL,
-        );
+        widgets::paint_text(ui, pos2(text_x, rect.max.y - space::SM), Align2::LEFT_CENTER, &who, theme::regular(text::CAPTION), t.muted, text_w);
         let label = format!("Worktree: {}", w.name);
         resp.widget_info(|| egui::WidgetInfo::labeled(WidgetType::Button, !w.current, &label));
+        let resp = if cut { resp.on_hover_text(format!("{}\n{}", w.label, w.path)) } else { resp };
         if resp.clicked() {
             let (id, p) = w.target();
             actions.push(Action::Tool(id, p));
@@ -407,14 +416,14 @@ fn worktrees(ui: &mut Ui, t: &Tokens, s: &SessionView, d: &GitDetail, mem: &mut 
     match mem.new_worktree.take() {
         Some(mut name) => {
             let mut keep = true;
-            ui.horizontal(|ui| {
-                let r = ui
-                    .add(egui::TextEdit::singleline(&mut name).hint_text("new-branch").desired_width(ui.available_width() - size::CONTROL_LG * 3.0));
-                r.widget_info(|| egui::WidgetInfo::labeled(WidgetType::TextEdit, true, "New worktree branch"));
-                if std::mem::take(&mut mem.focus_new) {
-                    r.request_focus();
-                }
-                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            // The input takes the row; Create and Cancel go under it, wrapping when narrow.
+            let r = ui.add(egui::TextEdit::singleline(&mut name).hint_text("new-branch").desired_width(ui.available_width()));
+            r.widget_info(|| egui::WidgetInfo::labeled(WidgetType::TextEdit, true, "New worktree branch"));
+            if std::mem::take(&mut mem.focus_new) {
+                r.request_focus();
+            }
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ui.horizontal_wrapped(|ui| {
                 let create = widgets::button(ui, ButtonKind::Primary, Some("plus"), "Create", None).clicked();
                 if (create || enter) && !name.trim().is_empty() {
                     actions.push(Action::Tool("worktree_new", json!({"session_id": sid, "branch": name.trim()})));

@@ -956,7 +956,18 @@ pub mod size {
     pub const WINDOW_MIN: [f32; 2] = [760.0, 480.0];
     /// Below this window width the sidebar folds to the rail.
     pub const COMPACT_W: f32 = 1000.0;
-    pub const INSPECTOR_MIN: f32 = 280.0;
+    /// The narrowest the inspector is dragged: its tab row (the open tab labelled, the others as
+    /// icons) and its widest single control (a button such as "Usage by model and day") fit,
+    /// beside the body's margins and a scroll bar. Every tab lays out at this width.
+    pub const INSPECTOR_MIN: f32 = 300.0;
+    /// The room the inspector always leaves the panes beside it: widening it stops here, so the
+    /// terminals are never squeezed to nothing.
+    pub const INSPECTOR_PANES_MIN: f32 = 360.0;
+    /// The most of the window body the inspector may take, whatever the panes' minimum allows.
+    pub const INSPECTOR_MAX_FRACTION: f32 = 0.7;
+    /// The inspector's default width is [`INSPECTOR`](size::INSPECTOR) or this much of the body,
+    /// whichever is less.
+    pub const INSPECTOR_DEFAULT_FRACTION: f32 = 0.4;
     /// The settings page's section list.
     pub const SETTINGS_NAV_W: f32 = 200.0;
     /// The settings page's column of controls.

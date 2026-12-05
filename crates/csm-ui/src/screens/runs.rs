@@ -236,24 +236,30 @@ fn run_row(ui: &mut Ui, t: &Tokens, s: &SessionView, r: &RunView, on: bool, acti
     {
         actions.push(Action::Tool(if running { "run_stop" } else { "run_start" }, json!({"session_id": s.id, "run_id": r.id})));
     }
-    let lr = ui.painter().text(pos2(b.max.x + space::SM, b.center().y), Align2::LEFT_CENTER, &r.label, semibold(text::BODY), t.fg);
-    if r.is_default {
-        let dr = Rect::from_min_size(
-            pos2(lr.max.x + space::XS + space::XXS, b.center().y - space::SM + space::XXS),
-            vec2(space::LG + space::XS + space::XXS, space::LG - space::XXS),
-        );
-        ui.painter().rect_stroke(dr, CornerRadius::same(radius::sm().saturating_sub(1)), Stroke::new(size::HAIRLINE, t.surface1), StrokeKind::Inside);
-        ui.painter().text(dr.center(), Align2::CENTER_CENTER, "F5", theme::medium(text::CAPS), t.muted);
-    }
     let (c, ic) = match r.state {
         RunState::Running => (t.blue, None),
         RunState::Passed => (t.green, Some("check")),
         RunState::Failed => (t.red, Some("x")),
         RunState::NotRun => (t.muted, None),
     };
-    let dw = widgets::text_width(ui, &r.detail, theme::medium(text::TINY)) + space::LG + icon::XS;
+    // The state chip keeps its room at the right (at most half the row); the label and its F5
+    // badge share what is left, the label cut first.
+    let chip_pad = space::LG + icon::XS;
+    let detail_w = widgets::text_width(ui, &r.detail, theme::medium(text::TINY)).min((rect.width() / 2.0 - chip_pad).max(0.0));
+    let dw = detail_w + chip_pad;
     let chip =
         Rect::from_min_size(pos2(rect.max.x - space::SM - dw, b.center().y - space::SM - space::XXS / 2.0), vec2(dw, space::LG + size::HAIRLINE));
+    let badge = vec2(space::LG + space::XS + space::XXS, space::LG - space::XXS);
+    let badge_w = if r.is_default { badge.x + space::XS + space::XXS } else { 0.0 };
+    let label_x = b.max.x + space::SM;
+    let label_w = (chip.min.x - space::SM - badge_w - label_x).max(0.0);
+    let label_cut = widgets::text_width(ui, &r.label, semibold(text::BODY)) > label_w;
+    let lr = widgets::paint_text(ui, pos2(label_x, b.center().y), Align2::LEFT_CENTER, &r.label, semibold(text::BODY), t.fg, label_w);
+    if r.is_default {
+        let dr = Rect::from_min_size(pos2(lr.max.x + space::XS + space::XXS, b.center().y - space::SM + space::XXS), badge);
+        ui.painter().rect_stroke(dr, CornerRadius::same(radius::sm().saturating_sub(1)), Stroke::new(size::HAIRLINE, t.surface1), StrokeKind::Inside);
+        ui.painter().text(dr.center(), Align2::CENTER_CENTER, "F5", theme::medium(text::CAPS), t.muted);
+    }
     if r.state != RunState::NotRun {
         ui.painter().rect_filled(chip, CornerRadius::same(radius::pill()), Tokens::tint(c, alpha::PILL));
     }
@@ -264,16 +270,13 @@ fn run_row(ui: &mut Ui, t: &Tokens, s: &SessionView, r: &RunView, on: bool, acti
     } else if let Some(n) = ic {
         icons::paint(ui, ir, n, icon::XS, c);
     }
-    ui.painter().text(pos2(ir.max.x + space::XS, chip.center().y), Align2::LEFT_CENTER, &r.detail, theme::medium(text::TINY), t.fg);
-    widgets::paint_text(
-        ui,
-        pos2(b.max.x + space::SM, rect.max.y - space::SM - space::XXS),
-        Align2::LEFT_CENTER,
-        &r.command_line,
-        theme::mono(text::MONO_SM),
-        t.muted,
-        rect.width() - space::XXL * 2.0,
-    );
+    widgets::paint_text(ui, pos2(ir.max.x + space::XS, chip.center().y), Align2::LEFT_CENTER, &r.detail, theme::medium(text::TINY), t.fg, detail_w);
+    let cmd_w = (rect.max.x - space::SM - label_x).max(0.0);
+    let cmd_font = theme::mono(text::MONO_SM);
+    let cmd_cut = widgets::text_width(ui, &r.command_line, cmd_font.clone()) > cmd_w;
+    widgets::paint_text(ui, pos2(label_x, rect.max.y - space::SM - space::XXS), Align2::LEFT_CENTER, &r.command_line, cmd_font, t.muted, cmd_w);
+    // Whatever was cut shows whole on hover.
+    let resp = if label_cut || cmd_cut { resp.on_hover_text(format!("{}\n{}\n{}", r.label, r.command_line, r.detail)) } else { resp };
     resp.clicked()
 }
 
@@ -297,7 +300,16 @@ fn output(ui: &mut Ui, app: &mut CsmApp, t: &Tokens, s: &SessionView, r: &RunVie
         None => r.output.clone(),
     };
     widgets::caps(ui, &format!("Output · {}", r.label));
-    let h = (ui.available_height() - size::CONTROL - space::LG).max(size::CONTROL_LG * 2.0);
+    // The buttons under the output wrap when narrow: leave room for every row of them.
+    let running = r.state == RunState::Running;
+    let send = if s.is_claude() { "Send to Claude" } else { "Send to terminal" };
+    let mut buttons: Vec<(&str, &str, Option<&str>)> =
+        if running { vec![("stop", "Stop", Some("Shift+F5")), ("restart", "Restart", Some("Ctrl+Shift+F5"))] } else { vec![("play", "Run", None)] };
+    buttons.extend([("copy", "Copy", None), ("send", send, None)]);
+    let widths: Vec<f32> = buttons.iter().map(|(i, l, k)| widgets::button_width(ui, Some(i), l, *k)).collect();
+    let rows = button_rows(&widths, ui.available_width(), ui.spacing().item_spacing.x) as f32;
+    let buttons_h = rows * size::CONTROL + (rows - 1.0).max(0.0) * ui.spacing().item_spacing.y;
+    let h = (ui.available_height() - buttons_h - space::LG).max(size::CONTROL_LG * 2.0);
     egui::Frame::new()
         .fill(t.term_bg)
         .stroke(Stroke::new(size::HAIRLINE, t.surface0))
@@ -320,7 +332,6 @@ fn output(ui: &mut Ui, app: &mut CsmApp, t: &Tokens, s: &SessionView, r: &RunVie
                 });
         });
     ui.horizontal_wrapped(|ui| {
-        let running = r.state == RunState::Running;
         if running {
             if widgets::button(ui, ButtonKind::Secondary, Some("stop"), "Stop", Some("Shift+F5")).clicked() {
                 actions.push(Action::Tool("run_stop", json!({"session_id": s.id, "run_id": r.id})));
@@ -342,7 +353,7 @@ fn output(ui: &mut Ui, app: &mut CsmApp, t: &Tokens, s: &SessionView, r: &RunVie
                 // Untrusted text: pasted with bracketed paste, never submitted.
                 actions.push(Action::Tool("session_send_text", json!({"session_id": s.id, "text": fenced(&r.command_line, &text), "submit": false})));
             }
-        } else if widgets::button(ui, ButtonKind::Secondary, Some("send"), "Send to terminal", None)
+        } else if widgets::button(ui, ButtonKind::Secondary, Some("send"), send, None)
             .on_hover_text("Copies the output: pasting it into a shell would run each line")
             .clicked()
         {
@@ -350,6 +361,21 @@ fn output(ui: &mut Ui, app: &mut CsmApp, t: &Tokens, s: &SessionView, r: &RunVie
                 .push(Action::CopyAs(text.clone(), "Copied the output: a shell would run each pasted line, so paste it where you mean to.".into()));
         }
     });
+}
+
+/// How many rows buttons `widths` wide take when they wrap in `avail` with `gap` between them
+/// (at least one). Pure.
+fn button_rows(widths: &[f32], avail: f32, gap: f32) -> usize {
+    let mut rows = 1;
+    let mut x = 0.0;
+    for w in widths {
+        if x > 0.0 && x + gap + w > avail {
+            rows += 1;
+            x = 0.0;
+        }
+        x = if x > 0.0 { x + gap + w } else { *w };
+    }
+    rows
 }
 
 /// The inline editor: label, command line, mode, post-run URL, default; add, delete, reorder.
@@ -375,7 +401,10 @@ fn editor(ui: &mut Ui, s: &SessionView, mut rows: Vec<EditRow>, actions: &mut Ve
                         ui.add(
                             egui::TextEdit::singleline(&mut r.label)
                                 .hint_text("Label")
-                                .desired_width((ui.available_width() - size::CONTROL_SM * 3.0 - space::XL).max(size::CONTROL_LG * 2.0))
+                                // Room for the radio before it and ↑ ↓ and delete after it.
+                                .desired_width(
+                                    (ui.available_width() - (size::CONTROL_SM + ui.spacing().item_spacing.x) * 4.0).max(size::CONTROL_LG * 2.0),
+                                )
                                 .id(Id::new(("run-label", s.id.clone(), i))),
                         );
                         if ui.add_enabled(i > 0, egui::Button::new("↑").small()).on_hover_text("Move up").clicked() {
@@ -464,7 +493,7 @@ fn editor(ui: &mut Ui, s: &SessionView, mut rows: Vec<EditRow>, actions: &mut Ve
     if let Some(p) = &problem {
         ui.label(egui::RichText::new(p).font(theme::regular(text::CAPTION)).color(t.peach));
     }
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let save = ui.add_enabled_ui(problem.is_none(), |ui| widgets::button(ui, ButtonKind::Primary, Some("check"), "Save", None)).inner;
         if save.clicked() {
             actions.push(Action::Tool("run_edit", edit_params(&s.id, &rows)));
@@ -499,6 +528,16 @@ mod tests {
         let big = "x".repeat(SEND_MAX + 10);
         assert!(fenced("c", &big).len() < SEND_MAX + 64);
         assert!(fenced("a`b", "").starts_with("Output of `a'b`"));
+    }
+
+    #[test]
+    fn button_rows_wrap_like_the_row_does() {
+        assert_eq!(button_rows(&[100.0, 100.0], 300.0, 8.0), 1);
+        assert_eq!(button_rows(&[150.0, 150.0], 300.0, 8.0), 2);
+        assert_eq!(button_rows(&[140.0, 190.0, 80.0, 130.0], 276.0, 8.0), 3);
+        // One button wider than the row still takes one row.
+        assert_eq!(button_rows(&[400.0], 276.0, 8.0), 1);
+        assert_eq!(button_rows(&[], 276.0, 8.0), 1);
     }
 
     #[test]
