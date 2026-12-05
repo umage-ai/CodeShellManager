@@ -447,3 +447,77 @@ fn a_terminal_is_veiled_while_the_link_is_down_and_clear_again_after() {
     settle(&mut b, "the link to come back", live);
     settle(&mut b, "the terminal to run again", |b| state(b) == Some(SourceState::Running));
 }
+
+/// Counts the window's repaint requests (the egui context's `request_repaint` in the app).
+fn repaint_counter(b: &RemoteBackend) -> Arc<std::sync::atomic::AtomicUsize> {
+    let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let c = n.clone();
+    b.set_repaint(Arc::new(move || {
+        c.fetch_add(1, Ordering::SeqCst);
+    }));
+    n
+}
+
+/// Waits (without polling the backend: no frame, no input) until the window was asked to repaint.
+fn woken(n: &std::sync::atomic::AtomicUsize, what: &str) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while n.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < deadline, "the window was never woken for {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A remote window with no focus and no mouse over it gets no frames from eframe: the office's news
+/// must wake it. The link state, a delta and terminal output each request a repaint on their own,
+/// with nobody polling the backend in between.
+#[test]
+fn news_from_the_office_wakes_a_window_nobody_touches() {
+    let office = Office::new();
+    let (id, pty, _handle) = office.session();
+    let (mut b, _me) = connect(&office, None, "Laptop");
+    let n = repaint_counter(&b);
+    woken(&n, "the connection");
+    settle(&mut b, "the session list", |b| live(b) && b.model().sessions.iter().any(|s| s.id == id));
+
+    // A change on the office (a delta), with no frame drawn since.
+    let _ = b.poll();
+    std::thread::sleep(Duration::from_millis(50));
+    n.store(0, Ordering::SeqCst);
+    office.ui("session_rename", json!({"session_id": id, "name": "Renamed on the office"})).unwrap();
+    woken(&n, "a delta");
+    settle(&mut b, "the rename", |b| b.model().sessions.iter().any(|s| s.name == "Renamed on the office"));
+
+    // Terminal output in a shown pane: the emulator is fed on the worker thread, and the window
+    // must draw it.
+    b.show_terminals(std::slice::from_ref(&id));
+    settle(&mut b, "the pane's terminal", |b| b.terminal(&id).is_some_and(|t| t.state() == SourceState::Running));
+    let _ = b.poll();
+    std::thread::sleep(Duration::from_millis(50));
+    n.store(0, Ordering::SeqCst);
+    pty.emit(b"output nobody asked for\r\n");
+    woken(&n, "terminal output");
+}
+
+/// A burst of output is a handful of wakes, not one per chunk.
+#[test]
+fn a_burst_of_output_is_coalesced_into_few_wakes() {
+    let office = Office::new();
+    let (id, pty, _handle) = office.session();
+    let (mut b, _me) = connect(&office, None, "Laptop");
+    let n = repaint_counter(&b);
+    settle(&mut b, "the session list", |b| live(b) && b.model().sessions.iter().any(|s| s.id == id));
+    b.show_terminals(std::slice::from_ref(&id));
+    settle(&mut b, "the pane's terminal", |b| b.terminal(&id).is_some_and(|t| t.state() == SourceState::Running));
+    std::thread::sleep(Duration::from_millis(100));
+    n.store(0, Ordering::SeqCst);
+    let start = Instant::now();
+    for i in 0..2000 {
+        pty.emit(format!("line {i}\r\n").as_bytes());
+    }
+    woken(&n, "the burst");
+    std::thread::sleep(Duration::from_millis(200));
+    let elapsed = usize::try_from(start.elapsed().as_millis()).unwrap();
+    let wakes = n.load(Ordering::SeqCst);
+    // At most one wake per 16 ms frame, plus one for the edge.
+    assert!(wakes <= elapsed / 16 + 2, "{wakes} wakes in {elapsed} ms");
+}

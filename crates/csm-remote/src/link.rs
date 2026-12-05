@@ -25,6 +25,7 @@ use csm_peer_proto::msg::{ByeReason, ErrorKind, Level, Msg, Outcome};
 use csm_term::{GridSize, ReplySink, TermConfig, Terminal};
 use csm_ui::UploadEvent;
 use csm_ui::backend::ToolInfo;
+use csm_ui::terminal::Repaint;
 use serde_json::{Value, json};
 
 use crate::map;
@@ -114,6 +115,68 @@ impl Latest {
     }
 }
 
+/// The shortest time between two wakes of the window: about a frame. Output that arrives faster is
+/// drawn by the next wake, which the worker owes until it has paid it.
+pub(crate) const WAKE_EVERY: Duration = Duration::from_millis(16);
+
+/// Wakes the window's UI thread when something it shows changed: a snapshot, a reply, an event,
+/// the link's state, an upload's progress or terminal output. eframe runs no frame for a window
+/// nobody touches, so without a wake an unfocused remote window would show what it had at the last
+/// mouse move (the local window's waker thread does the same for the engine, `csm_ui::engine_backend`).
+///
+/// Coalesced: a change only marks a wake as owed ([`Wake::note`]); the worker pays it at most once
+/// per [`WAKE_EVERY`] ([`Wake::flush`], each turn of its loop, which runs at least every 10 to 20 ms),
+/// so a chatty office costs about one repaint a frame, never one per frame of bytes. Nothing is
+/// polled: with nothing owed, nothing is called.
+#[derive(Default)]
+pub struct Wake {
+    repaint: Mutex<Option<Repaint>>,
+    owed: AtomicBool,
+    last: Mutex<Option<Instant>>,
+}
+
+impl Wake {
+    /// The window's repaint request. Set once the window exists; a wake owed before it is paid at
+    /// the next flush.
+    pub fn set(&self, repaint: Repaint) {
+        *self.repaint.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(repaint);
+        self.note();
+    }
+
+    /// Something the window shows changed: a wake is owed.
+    pub fn note(&self) {
+        self.owed.store(true, Ordering::Release);
+    }
+
+    /// Pays an owed wake, unless the last one was less than [`WAKE_EVERY`] before `now` (then the
+    /// next flush pays it). `true` when the window was woken.
+    pub fn flush(&self, now: Instant) -> bool {
+        if !self.owed.load(Ordering::Acquire) {
+            return false;
+        }
+        let repaint = {
+            let mut last = self.last.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if last.is_some_and(|l| now.saturating_duration_since(l) < WAKE_EVERY) {
+                return false;
+            }
+            let Some(r) = self.repaint.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone() else { return false };
+            self.owed.store(false, Ordering::Release);
+            *last = Some(now);
+            r
+        };
+        repaint();
+        true
+    }
+
+    /// Wakes the window at once, whatever the last wake (the worker is ending, or a thread that has
+    /// no loop to pay it later).
+    pub fn now(&self) {
+        self.note();
+        *self.last.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.flush(Instant::now());
+    }
+}
+
 /// Admits office notifications at a fixed rate per second.
 struct Limiter {
     start: Instant,
@@ -161,10 +224,11 @@ pub struct Params {
     pub cfg: ClientConfig,
 }
 
-/// Starts the worker. The returned sender is the only way to reach it.
-pub fn spawn(params: Params, up: Sender<Up>, latest: Arc<Latest>) -> std::io::Result<Sender<Cmd>> {
+/// Starts the worker. The returned sender is the only way to reach it. `wake` is how the worker
+/// wakes the window when it has news.
+pub fn spawn(params: Params, up: Sender<Up>, latest: Arc<Latest>, wake: Arc<Wake>) -> std::io::Result<Sender<Cmd>> {
     let (tx, rx) = mpsc::channel();
-    std::thread::Builder::new().name("csm-remote-link".into()).spawn(move || Worker::new(up, latest).run(params, &rx))?;
+    std::thread::Builder::new().name("csm-remote-link".into()).spawn(move || Worker::new(up, latest, wake).run(params, &rx))?;
     Ok(tx)
 }
 
@@ -207,6 +271,7 @@ enum End {
 struct Worker {
     up: Sender<Up>,
     latest: Arc<Latest>,
+    wake: Arc<Wake>,
     mirror: Option<WireSnapshot>,
     /// A delta did not apply: the office was asked for a fresh snapshot, and deltas wait for it.
     resyncing: bool,
@@ -230,10 +295,11 @@ impl Wire for Live<'_> {
 }
 
 impl Worker {
-    fn new(up: Sender<Up>, latest: Arc<Latest>) -> Self {
+    fn new(up: Sender<Up>, latest: Arc<Latest>, wake: Arc<Wake>) -> Self {
         Self {
             up,
             latest,
+            wake,
             mirror: None,
             resyncing: false,
             notices: Limiter::new(Instant::now()),
@@ -264,7 +330,9 @@ impl Worker {
 
     fn send(&self, u: Up) {
         // The window is gone when the receiver is: nothing left to tell.
-        let _ = self.up.send(u);
+        if self.up.send(u).is_ok() {
+            self.wake.note();
+        }
     }
 
     fn run(mut self, p: Params, cmds: &Receiver<Cmd>) {
@@ -317,7 +385,9 @@ impl Worker {
     /// Moves every stream in state `from` to `to` (the terminals' stale mark follows the link).
     fn mark_streams(&self, from: u8, to: u8) {
         for s in self.streams.values() {
-            let _ = s.state.compare_exchange(from, to, Ordering::AcqRel, Ordering::Acquire);
+            if s.state.compare_exchange(from, to, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                self.wake.note();
+            }
         }
     }
 
@@ -327,6 +397,8 @@ impl Worker {
             self.send(Up::Reply { key, outcome: lost_outcome() });
         }
         self.send(Up::State(state));
+        // The worker ends here: nobody is left to pay a wake later.
+        self.wake.now();
     }
 
     fn refuse(&mut self, reason: String) {
@@ -349,6 +421,7 @@ impl Worker {
                 }
             }
             let now = Instant::now();
+            self.wake.flush(now);
             if now >= until {
                 return false;
             }
@@ -437,6 +510,7 @@ impl Worker {
                 None => {}
             }
             self.poll_pending();
+            self.wake.flush(Instant::now());
             if conn.is_closed() {
                 break 'serve End::Lost { bye: None, why: "the connection closed".into() };
             }
@@ -562,11 +636,14 @@ impl Worker {
                 log::warn!("remote terminal {stream}: {cols}x{rows} would exceed the mirror size limit; stream ended");
                 if let Some(s) = self.streams.get(&stream) {
                     s.state.store(ENDED, Ordering::Release);
+                    self.wake.note();
                 }
                 return;
             }
         }
         let Some(s) = self.streams.get_mut(&stream) else { return };
+        // The pane may show something new (bytes, a size, an end): the window owes a repaint.
+        self.wake.note();
         match s.follower.on_frame(frame) {
             Ok(TermUpdate::Attached(a)) => {
                 let mut t = lock(&s.term);
@@ -766,6 +843,49 @@ mod tests {
             lim.admit(t1);
         }
         assert_eq!(lim.admit(t1), Verdict::DropNoted);
+    }
+
+    fn counting_wake() -> (Arc<Wake>, Arc<std::sync::atomic::AtomicUsize>) {
+        let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let wake = Arc::new(Wake::default());
+        let c = n.clone();
+        wake.set(Arc::new(move || {
+            c.fetch_add(1, Ordering::SeqCst);
+        }));
+        (wake, n)
+    }
+
+    #[test]
+    fn wakes_are_owed_by_changes_and_paid_at_most_once_a_frame() {
+        let (wake, n) = counting_wake();
+        let t0 = Instant::now();
+        assert!(wake.flush(t0), "the wake owed since the window was set is paid");
+        assert!(!wake.flush(t0 + WAKE_EVERY * 2), "nothing changed: nothing is called");
+        let t1 = t0 + WAKE_EVERY * 3;
+        for _ in 0..1000 {
+            wake.note();
+        }
+        assert!(wake.flush(t1), "a burst is one wake");
+        wake.note();
+        assert!(!wake.flush(t1 + WAKE_EVERY / 2), "too soon after the last wake");
+        assert!(wake.flush(t1 + WAKE_EVERY), "the owed wake is paid on the next turn");
+        assert_eq!(n.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn a_wake_before_the_window_exists_is_paid_once_it_does() {
+        let wake = Wake::default();
+        wake.note();
+        assert!(!wake.flush(Instant::now()), "no window yet");
+        let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let c = n.clone();
+        wake.set(Arc::new(move || {
+            c.fetch_add(1, Ordering::SeqCst);
+        }));
+        assert!(wake.flush(Instant::now()));
+        assert_eq!(n.load(Ordering::SeqCst), 1);
+        wake.now();
+        assert_eq!(n.load(Ordering::SeqCst), 2, "an immediate wake skips the frame limit");
     }
 
     #[test]
