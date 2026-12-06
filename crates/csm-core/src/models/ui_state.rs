@@ -17,7 +17,7 @@ use super::WindowPlacementState;
 pub enum LayoutMode {
     /// One pane; the sidebar is the switcher.
     Focus,
-    /// The pinned sessions, auto-tiled. The default.
+    /// Up to four sessions side by side, auto-tiled, in list order. The default.
     #[default]
     Side,
     /// Every live session as an auto-fitting grid of mini terminals.
@@ -63,8 +63,6 @@ pub struct GroupLayout {
     pub grid_cols: u8,
     #[serde(default = "default_rows")]
     pub grid_rows: u8,
-    /// Sessions pinned for side-by-side, in order.
-    pub pinned: Vec<String>,
     /// Free layout: an opaque tree the UI owns (split ratios, floating panes).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub free_tree: Option<serde_json::Value>,
@@ -82,7 +80,6 @@ impl Default for GroupLayout {
             mode: LayoutMode::Side,
             grid_cols: default_cols(),
             grid_rows: default_rows(),
-            pinned: Vec::new(),
             free_tree: None,
             minimized: Vec::new(),
             maximized: None,
@@ -107,7 +104,6 @@ impl GroupLayout {
 
     /// Drops every reference to a session that no longer exists.
     pub fn forget(&mut self, id: &str) {
-        self.pinned.retain(|p| p != id);
         self.minimized.retain(|m| m != id);
         if self.maximized.as_deref() == Some(id) {
             self.maximized = None;
@@ -420,5 +416,17 @@ mod tests {
         l.maximized = Some("b".into());
         l.forget("b");
         assert!(l.minimized.is_empty() && l.maximized.is_none());
+    }
+
+    /// Pins are gone (the session list's order is the pane order): an older file's `Pinned` reads
+    /// without an error, the rest of the layout survives, and it is not written back.
+    #[test]
+    fn an_older_layout_with_pins_still_loads_and_drops_them() {
+        let old: GroupLayout = serde_json::from_str(r#"{"Mode":"grid","GridCols":3,"GridRows":2,"Pinned":["a","b"],"Minimized":["c"]}"#).unwrap();
+        assert_eq!((old.mode, old.grid_cols, old.grid_rows), (LayoutMode::Grid, 3, 2));
+        assert_eq!(old.minimized, vec!["c".to_string()]);
+        assert!(!serde_json::to_string(&old).unwrap().contains("Pinned"));
+        let odd: GroupLayout = serde_json::from_str(r#"{"Mode":"side","Pinned":"nonsense"}"#).unwrap();
+        assert_eq!(odd.mode, LayoutMode::Side);
     }
 }

@@ -430,7 +430,6 @@ pub fn layout_mode_to_core(m: LayoutMode) -> CoreMode {
 pub fn layout_from_core(l: &GroupLayout) -> Layout {
     let mut out = Layout {
         mode: layout_mode_from_core(l.mode),
-        pinned: l.pinned.clone(),
         grid: GridPreset::new(l.grid_cols, l.grid_rows),
         minimized: l.minimized.clone(),
         maximized: l.maximized.clone(),
@@ -440,10 +439,9 @@ pub fn layout_from_core(l: &GroupLayout) -> Layout {
     out
 }
 
-/// Writes a UI layout back into the engine's (mode, pins, grid and the Free blob).
+/// Writes a UI layout back into the engine's (mode, grid, minimized and maximized, and the Free blob).
 pub fn layout_into_core(l: &Layout, core: &mut GroupLayout) {
     core.mode = layout_mode_to_core(l.mode);
-    core.pinned = l.pinned.clone();
     core.grid_cols = l.grid.cols;
     core.grid_rows = l.grid.rows;
     core.minimized = l.minimized.clone();
@@ -843,7 +841,7 @@ mod tests {
 
     #[test]
     fn layouts_round_trip_through_the_engine_shape() {
-        let mut l = Layout { mode: LayoutMode::Free, pinned: vec!["a".into()], grid: GridPreset::new(3, 2), ..Layout::default() };
+        let mut l = Layout { mode: LayoutMode::Free, grid: GridPreset::new(3, 2), ..Layout::default() };
         l.tree = SplitNode::row(&["a".into(), "b".into()]);
         l.floats = vec![FloatPane { session: "c".into(), rect: [1.0, 2.0, 3.0, 4.0] }];
         let mut core = GroupLayout::default();

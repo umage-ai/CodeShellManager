@@ -23,6 +23,7 @@ for one); `docs/design/keyboard.md` has the current list of gaps.
 | `Ctrl+Alt+PgUp` / `Ctrl+Alt+PgDn` | Previous / next rail tab |
 | `Ctrl+PgUp` / `Ctrl+PgDn` | Previous / next add-on screen tab (while one is open) |
 | `Ctrl+Alt+Arrows` | Focus the pane in that direction |
+| `Ctrl+Alt+Shift+Arrows` | Swap the active pane with the one in that direction (Move left / right / up / down; the session list follows) |
 | `Ctrl+F` | Search all output and notes |
 | `Ctrl+I` | Show or hide the inspector |
 | `Ctrl+Shift+N` | Notes for the active session |

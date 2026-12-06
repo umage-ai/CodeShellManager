@@ -34,7 +34,7 @@ fn calls_since(h: &Harness<'static, csm_ui::CsmApp>, before: usize) -> Vec<(Stri
 /// The keyboard map's chords that need a panel or more state than this demo has: the add-on screen
 /// tabs (none open), the group tabs 3 to 9 (the demo has fewer groups), the pane moves (one pane),
 /// and Shift+F10 (needs a focused item). Their own tests press them.
-const IN_PANEL: [&str; 23] = [
+const IN_PANEL: [&str; 27] = [
     "Shift+Enter",
     "Ctrl+Enter",
     "Shift+Tab",
@@ -54,6 +54,11 @@ const IN_PANEL: [&str; 23] = [
     "Ctrl+Alt+Right",
     "Ctrl+Alt+Up",
     "Ctrl+Alt+Down",
+    // The pane swaps need a neighbour on that side (layout_order_ui.rs presses them).
+    "Ctrl+Alt+Shift+Left",
+    "Ctrl+Alt+Shift+Right",
+    "Ctrl+Alt+Shift+Up",
+    "Ctrl+Alt+Shift+Down",
     "Shift+F10",
     // The New session dialog's own keys (Alt+1 the session tab, Alt+R the place, Alt+G the group: new_session_ui.rs).
     "Alt+1",

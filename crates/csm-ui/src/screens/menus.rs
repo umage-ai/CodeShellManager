@@ -12,6 +12,7 @@ use csm_core::session_sort::SortField;
 use crate::app::{Action, ConfirmState, CsmApp, Menu, consume_exact};
 use crate::icons;
 use crate::menu_nav::{self, Keys, Nav, Row};
+use crate::focus::Dir;
 use crate::model::{GridPreset, GroupMode, LayoutMode, Scope, Status, UiModel};
 use crate::theme::{self, Tokens, alpha, icon, radius, size, space, text};
 use crate::widgets;
@@ -381,11 +382,6 @@ pub fn pane_menu(model: &UiModel, id: &str, keys: &Keymap) -> Vec<Entry> {
     if !torn {
         v.push(item("tear", "Move to a new window", tool("pane_tear_off", pane.clone())));
     }
-    if lay.mode == crate::model::LayoutMode::Side {
-        let pinned = lay.pinned.iter().any(|p| p == id);
-        let (label, tid) = if pinned { ("Unpin from Side by side", "layout_unpin") } else { ("Pin to Side by side", "layout_pin") };
-        v.push(item("pin", label, tool(tid, pane.clone())));
-    }
     if let Some(run) = s.default_run() {
         if run.state == crate::model::RunState::Running {
             v.push(hinted("monitor", format!("Running: show {}", run.label), &chord_hint(keys, "run_start"), tool("run_start", sid.clone())));
@@ -408,8 +404,6 @@ pub fn row_menu(model: &UiModel, id: &str, targets: &[String], keys: &Keymap) ->
     }
     let Some(s) = model.session(id) else { return vec![] };
     let sid = json!({"session_id": id});
-    let scope = model.pane_scope();
-    let pinned = model.layout(&scope).pinned.iter().any(|p| p == id);
     let mut groups: Vec<Entry> = model
         .groups
         .iter()
@@ -423,11 +417,6 @@ pub fn row_menu(model: &UiModel, id: &str, targets: &[String], keys: &Keymap) ->
     let mut v = vec![
         Entry::Head(s.name.clone()),
         item("focus", if s.status.is_live() { "Focus" } else { "Wake and focus" }, tool("session_focus", sid.clone())),
-        item(
-            "pin",
-            if pinned { "Unpin from Side by side" } else { "Pin to Side by side" },
-            tool(if pinned { "layout_unpin" } else { "layout_pin" }, json!({"session_id": id, "group": scope.key()})),
-        ),
         hinted("tag", "Rename", &chord_hint(keys, "session_rename"), Action::StartRename(id.to_string())),
         item("pencil", "Edit session…", Action::EditSession(id.to_string())),
         Entry::Sub { icon: "layers", label: "Move to group".into(), items: groups },
@@ -873,6 +862,21 @@ fn listing(app: &CsmApp, menu: &Menu) -> Option<Listing> {
     let (id, at, entries) = match menu {
         Menu::Pane { session, at } => {
             let mut e = with_demo(pane_menu(model, session, keys), demo);
+            // Move left / right / up / down: each way a pane lies next to this one (the panes as
+            // drawn), before the window bar's block.
+            let moves: Vec<Entry> = [
+                (Dir::Left, "chevL", "Move left", "ui.pane_move_left"),
+                (Dir::Right, "chevR", "Move right", "ui.pane_move_right"),
+                (Dir::Up, "chevU", "Move up", "ui.pane_move_up"),
+                (Dir::Down, "chevD", "Move down", "ui.pane_move_down"),
+            ]
+            .into_iter()
+            .filter_map(|(dir, icon, label, key)| crate::screens::panes::move_action(app, session, dir).map(|a| hinted(icon, label, &chord_hint(keys, key), a)))
+            .collect();
+            if !moves.is_empty() {
+                let at = e.iter().position(|x| matches!(x, Entry::Item { icon: "min" | "dock" | "float", .. })).unwrap_or(e.len());
+                e.splice(at..at, moves);
+            }
             if let Some(sub) = model.session(session).and_then(|s| claude_commands_entry(s, &claude_commands(app))) {
                 // At the end of the first block, before the Session section.
                 let idx = e.iter().position(|x| matches!(x, Entry::Head(h) if h == "Session")).map_or(e.len(), |i| i.saturating_sub(1));

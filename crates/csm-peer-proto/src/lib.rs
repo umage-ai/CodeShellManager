@@ -52,7 +52,10 @@ pub mod pairing;
 mod snapshot;
 
 pub use event::Event;
-pub use snapshot::{ClosedView, GroupInfo, GroupView, OpenWithEntry, OpenWithTarget, RunPhase, RunView, SessionView, Snapshot, Status};
+pub use snapshot::{
+    AgentState, ClosedView, GroupInfo, GroupView, OpenWithEntry, OpenWithTarget, PhaseProgress, RunPhase, RunView, SessionView, Snapshot, Status, Subagent,
+    SubagentsReport, WorkflowRun,
+};
 
 /// The version of this wire format. Bumped when a field or variant changes meaning; additive
 /// changes keep it.

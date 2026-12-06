@@ -11,6 +11,30 @@ with a native, GPU-rendered terminal (egui + wgpu over Windows ConPTY) in place 
 xterm.js, and a redesigned UI. Version numbers jump from 0.11 to 2.0 to mark the new app. It
 replaces 0.x: winget and Chocolatey upgrade it like any other release.
 
+### Pane layouts: one order, and nothing moves by itself
+
+Testers found the layouts hard to predict: pins in one mode, "recently used" in another, and a
+click on a hidden session replacing some other pane. The clever rules are gone:
+
+- **One order everywhere.** Side by side, Grid, Overview and Free's starting layout show the
+  session list's order, left to right and top to bottom. Change it in one place and every layout
+  follows: drag a row in the sidebar, **drag a pane by its header onto another pane** to swap them
+  (the target lights up and says *Swap with …*), or use **Move left / right / up / down** in the
+  pane's Actions menu, **Ctrl+Alt+Shift+Arrow** (Ctrl+Alt+Arrow still moves the focus). The new
+  `session_swap` tool does it from the palette, the CLI and MCP.
+- **Nothing rearranges by itself.** Clicking a session the panes don't show puts it in the
+  **focused pane only**; every other pane stays exactly where it is (Focus just shows it).
+- **Pins are gone** (`layout_pin` and `layout_unpin` with them): the top of the list is what Side
+  by side (up to four) and Grid (its cells) show, so the list is the one place to say which
+  sessions are in view. Older state files with pins load as before; the pins are ignored.
+- **Fixed: Free showed one session and no dividers.** It now starts with every live session tiled
+  in list order, a session it lacks joins it, and the dividers are always visible (lit and full
+  length under the pointer) with a wider grab band. A header dropped on a pane's edge splits it,
+  in its middle swaps the two; the arrangement is saved per group as before.
+- **Fixed: a remote window's Board showed no subagents or workflow runs.** The office sent only
+  their counts; it now sends the report the Board draws (an optional field, so an older office or
+  laptop still connects; one that cannot read a newer report drops it rather than the snapshot).
+
 ### Terminal font picker (#193)
 
 - **Pick the terminal font in Settings → Appearance → Terminal.** The list shows the fonts

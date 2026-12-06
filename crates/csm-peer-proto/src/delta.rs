@@ -247,6 +247,7 @@ mod tests {
             open_with: vec![],
             subagents_running: 0,
             subagents_total: 0,
+            subagents: None,
         }
     }
 
