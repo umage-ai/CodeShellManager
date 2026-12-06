@@ -42,6 +42,7 @@ replaces 0.x: winget and Chocolatey upgrade it like any other release.
   copies included.
 - **`csm settings-set --key … --value null` works**, as does `--json '{"key": …, "value": null}'`:
   JSON null is accepted for a parameter whose schema allows it.
+
 ### Quoted arguments reach the program; SSH reconnect catches real drops
 
 - **Arguments are passed as you typed them.** A session's arguments lost their quotes on the way
