@@ -19,7 +19,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         ToolSpec {
             id: "session_reconnect",
             title: "Reconnect now",
-            summary: "Connect an SSH session again at once, with its own settings: a reconnecting session (`ssh.reconnect`) stops waiting for its next attempt, and an exited one starts again. A connected session's ssh is ended first and a fresh connection made (after a network change, when the old one hangs); a busy one needs force: true. Its terminal and scrollback stay. Asleep sessions are woken with session_wake instead.",
+            summary: "Connect an SSH session again at once, with its own settings: a reconnecting session (`ssh.reconnect`) stops waiting for its next attempt, and an exited one starts again. A connected session's ssh is ended first and a fresh connection made (after a network change, when the old one hangs); a busy one needs force: true, unless it is reconnecting (the output is the attempt's own). Its terminal and scrollback stay. Asleep sessions are woken with session_wake instead.",
             toolset: Toolset::Core,
             effects: dial.union(Effects::MAY_DISCARD_DATA),
             input_schema: schema_of::<ReconnectParams>,
@@ -82,8 +82,13 @@ fn session_reconnect(ctx: &mut Ctx<'_>, params: Value) -> Reply {
     if phase == Some(Phase::Starting) {
         return Ok(ToolOutput::new(format!("{name} is already connecting."), json!({"session_id": p.session_id})));
     }
+    // A session that is reconnecting (its retry state is still there: waiting, or an attempt that
+    // has not stayed up long enough to count as connected) is not refused as busy: the output that
+    // makes it look busy is the attempt's own (ssh's banner, tmux redrawing), not work of its own.
+    let reconnecting = ctx.state.rt.reconnect.contains_key(&p.session_id);
     if phase == Some(Phase::Live)
         && !p.force
+        && !reconnecting
         && let Some(why) = lifecycle::busy_reason(ctx.state, &p.session_id)
     {
         return Err(ToolError::Refused(format!("{name} is busy ({why}). Reconnecting ends its ssh first; pass force: true to do it anyway.")));

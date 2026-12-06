@@ -350,7 +350,7 @@ struct SshParams {
     /// `["tmux","new-session","-A","-s","main"]`). Empty: `command` and `args` run there.
     #[serde(default)]
     remote_argv: Option<Vec<String>>,
-    /// Reconnect by itself when ssh loses the connection (exit 255): the session shows
+    /// Reconnect by itself when ssh loses the connection (exit 255, or -1 from Windows OpenSSH): the session shows
     /// "reconnecting" and tries again after 1, 2, 4, 8, 16, 30 and 60 seconds, then every 60 s,
     /// and at once after the machine wakes. For a remote command that reattaches (`tmux
     /// new-session -A`). Default false; leave out to keep it as it is (`session_edit`).
@@ -619,8 +619,19 @@ pub(crate) fn session_new_owned(ctx: &mut Ctx<'_>, params: Value, owner: Option<
         lifecycle::focus(ctx, &id)?;
     }
     ctx.state.persist();
-    let view = snapshot::session_view(ctx.state, ctx.state.app.sessions.iter().find(|x| x.id == id).ok_or_else(|| ToolError::Failed("lost".into()))?);
-    Ok(ToolOutput::new(format!("Starting {} in {}.", view.command, view.name), json!(view)))
+    let made = ctx.state.app.sessions.iter().find(|x| x.id == id).ok_or_else(|| ToolError::Failed("lost".into()))?;
+    let view = snapshot::session_view(ctx.state, made);
+    Ok(ToolOutput::new(starting_message(made, &view.name), json!(view)))
+}
+
+/// What `session_new` says it started. An SSH session with a remote command runs that, not its
+/// `command` (which stays at its default), so the message names the remote command.
+fn starting_message(s: &ShellSession, name: &str) -> String {
+    if s.kind == SessionKind::Ssh && !s.ssh_remote_argv.is_empty() {
+        format!("Starting `{}` on {name}.", s.ssh_remote_argv.join(" "))
+    } else {
+        format!("Starting {} in {name}.", s.command)
+    }
 }
 
 fn session_focus(ctx: &mut Ctx<'_>, params: Value) -> Reply {

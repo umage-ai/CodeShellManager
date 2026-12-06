@@ -83,7 +83,7 @@ pub fn explain(place: Place, code: Option<i32>, ran_ms: i64, output: &str, comma
     let secs = (ran_ms + 500) / 1000;
     let after = if ran_ms < 2000 { "right after it started".to_string() } else { format!("{secs} s after it started") };
 
-    let ssh_level = place == Place::Ssh && code == 255;
+    let ssh_level = place == Place::Ssh && crate::reconnect::ssh_connection_lost(Some(code));
     let (cause, hint): (Cause, Option<String>) = if ssh_level
         && any(&["could not resolve hostname", "name or service not known", "no such host is known"])
     {

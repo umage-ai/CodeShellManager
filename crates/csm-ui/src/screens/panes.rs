@@ -985,8 +985,38 @@ fn group_bar(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     }
 }
 
-/// Takes `w` from the header's spare `room` when it fits; once something doesn't, nothing after
-/// it (lower priority) does either.
+/// What a session waiting its turn to start says. An SSH session connects (its `command` may not
+/// be what runs there at all: a remote command such as `tmux new-session -A` replaces it).
+fn starting_line(s: &SessionView) -> String {
+    if s.kind == Kind::Ssh {
+        let to = if s.folder.trim().is_empty() { s.name.as_str() } else { s.folder.as_str() };
+        format!("Connecting to {to}…")
+    } else {
+        format!("Starting {} in {}…", s.command, s.name)
+    }
+}
+
+/// A card along the bottom of a pane's body, as tall as its content, so the terminal output above
+/// it stays readable. `rows` adds the card's rows **bottom first** (the buttons, then the text
+/// above them): the card's own layout is bottom-up. (A top-down child inside it made the frame
+/// reach from the content at the top all the way down, covering the whole pane.)
+fn bottom_card(ui: &mut Ui, body: Rect, stroke: egui::Color32, rows: impl FnOnce(&mut Ui)) {
+    let t = Tokens::get(ui.ctx());
+    let area = body.shrink(space::MD);
+    let mut child = ui.new_child(UiBuilder::new().max_rect(area).layout(egui::Layout::bottom_up(egui::Align::Min)));
+    child.set_clip_rect(body.intersect(ui.clip_rect()));
+    egui::Frame::NONE
+        .fill(t.mantle)
+        .stroke(Stroke::new(size::HAIRLINE, stroke))
+        .corner_radius(CornerRadius::same(radius::md()))
+        .inner_margin(egui::Margin::same(space::MD as i8))
+        .show(&mut child, |ui| {
+            ui.set_max_width(area.width() - space::MD * 2.0);
+            ui.spacing_mut().item_spacing.y = space::SM;
+            rows(ui);
+        });
+}
+
 /// The card over the bottom of an exited session's terminal: the exit code, why when the engine
 /// could tell (`exit_note`, for a process that failed within seconds), and the next steps:
 /// Reconnect / Restart (`session_restart`) and Edit session… (the edit dialog, `session_edit`).
@@ -1003,42 +1033,36 @@ fn exit_card(ui: &mut Ui, s: &SessionView, body: Rect, actions: &mut Vec<Action>
     };
     let hint = s.exit_note.as_ref().and_then(|n| n.hint.clone());
     let failed = s.exit_note.is_some();
-    let mut child = ui.new_child(UiBuilder::new().max_rect(area).layout(egui::Layout::bottom_up(egui::Align::Min)));
-    child.set_clip_rect(body.intersect(ui.clip_rect()));
-    egui::Frame::NONE
-        .fill(t.mantle)
-        .stroke(Stroke::new(size::HAIRLINE, if failed { t.yellow } else { t.surface1 }))
-        .corner_radius(CornerRadius::same(radius::md()))
-        .inner_margin(egui::Margin::same(space::MD as i8))
-        .show(&mut child, |ui| {
-            ui.set_max_width(area.width() - space::MD * 2.0);
-            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                ui.spacing_mut().item_spacing.y = space::SM;
-                ui.add(egui::Label::new(egui::RichText::new(&summary).font(semibold(text::BODY)).color(t.fg)).wrap());
-                if let Some(h) = &hint {
-                    ui.add(egui::Label::new(egui::RichText::new(h).font(theme::regular(text::SMALL)).color(t.fg2)).wrap());
-                }
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = space::SM;
-                    let (label, tip) = if s.kind == Kind::Ssh { ("Reconnect", "Connect again with the session's settings") } else { ("Restart", "Start the session's command again") };
-                    let r = widgets::button(ui, ButtonKind::Secondary, Some("restart"), label, None).on_hover_text(tip);
-                    named(&r, WidgetType::Button, format!("{label} {}", s.name));
-                    if r.clicked() {
-                        actions.push(Action::Tool("session_restart", json!({"session_id": s.id})));
-                    }
-                    let e = widgets::button(ui, ButtonKind::Ghost, Some("pencil"), "Edit session…", None).on_hover_text("Change the folder, command or connection");
-                    named(&e, WidgetType::Button, format!("Edit session {}", s.name));
-                    if e.clicked() {
-                        actions.push(Action::EditSession(s.id.clone()));
-                    }
-                });
-            });
+    bottom_card(ui, body, if failed { t.yellow } else { t.surface1 }, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = space::SM;
+            let (label, tip) = if s.kind == Kind::Ssh {
+                ("Reconnect", "Connect again with the session's settings")
+            } else {
+                ("Restart", "Start the session's command again")
+            };
+            let r = widgets::button(ui, ButtonKind::Secondary, Some("restart"), label, None).on_hover_text(tip);
+            named(&r, WidgetType::Button, format!("{label} {}", s.name));
+            if r.clicked() {
+                actions.push(Action::Tool("session_restart", json!({"session_id": s.id})));
+            }
+            let e = widgets::button(ui, ButtonKind::Ghost, Some("pencil"), "Edit session…", None)
+                .on_hover_text("Change the folder, command or connection");
+            named(&e, WidgetType::Button, format!("Edit session {}", s.name));
+            if e.clicked() {
+                actions.push(Action::EditSession(s.id.clone()));
+            }
         });
+        if let Some(h) = &hint {
+            ui.add(egui::Label::new(egui::RichText::new(h).font(theme::regular(text::SMALL)).color(t.fg2)).wrap());
+        }
+        ui.add(egui::Label::new(egui::RichText::new(&summary).font(semibold(text::BODY)).color(t.fg)).wrap());
+    });
 }
 
-/// The card over a reconnecting SSH session's terminal (`ssh.reconnect`): "Reconnecting…
-/// (attempt 3, next in 8 s)", and Reconnect now (`session_reconnect`) and Stop retrying
-/// (`session_reconnect_stop`). The countdown moves once a second.
+/// The card over the bottom of a reconnecting SSH session's terminal (`ssh.reconnect`):
+/// "Reconnecting… (attempt 3, next in 8 s)", and Reconnect now (`session_reconnect`) and Stop
+/// retrying (`session_reconnect_stop`). The countdown moves once a second.
 fn reconnect_card(ui: &mut Ui, s: &SessionView, r: &crate::model::ReconnectNote, body: Rect, actions: &mut Vec<Action>) {
     let t = Tokens::get(ui.ctx());
     let area = body.shrink(space::MD);
@@ -1054,37 +1078,30 @@ fn reconnect_card(ui: &mut Ui, s: &SessionView, r: &crate::model::ReconnectNote,
     if r.next_at_ms.is_some() {
         ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
     }
-    let mut child = ui.new_child(UiBuilder::new().max_rect(area).layout(egui::Layout::bottom_up(egui::Align::Min)));
-    child.set_clip_rect(body.intersect(ui.clip_rect()));
-    egui::Frame::NONE
-        .fill(t.mantle)
-        .stroke(Stroke::new(size::HAIRLINE, t.surface1))
-        .corner_radius(CornerRadius::same(radius::md()))
-        .inner_margin(egui::Margin::same(space::MD as i8))
-        .show(&mut child, |ui| {
-            ui.set_max_width(area.width() - space::MD * 2.0);
-            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                ui.spacing_mut().item_spacing.y = space::SM;
-                let l = ui.add(egui::Label::new(egui::RichText::new(&line).font(semibold(text::BODY)).color(t.fg)).wrap());
-                named(&l, WidgetType::Label, line.clone());
-                ui.add(egui::Label::new(egui::RichText::new(hint).font(theme::regular(text::SMALL)).color(t.fg2)).wrap());
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = space::SM;
-                    let now = widgets::button(ui, ButtonKind::Secondary, Some("restart"), "Reconnect now", None).on_hover_text("Connect again at once, with the session's settings");
-                    named(&now, WidgetType::Button, format!("Reconnect now {}", s.name));
-                    if now.clicked() {
-                        actions.push(Action::Tool("session_reconnect", json!({"session_id": s.id})));
-                    }
-                    let stop = widgets::button(ui, ButtonKind::Ghost, None, "Stop retrying", None).on_hover_text("Leave it disconnected; Reconnect now or Restart starts it again");
-                    named(&stop, WidgetType::Button, format!("Stop retrying {}", s.name));
-                    if stop.clicked() {
-                        actions.push(Action::Tool("session_reconnect_stop", json!({"session_id": s.id})));
-                    }
-                });
-            });
+    bottom_card(ui, body, t.surface1, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = space::SM;
+            let now = widgets::button(ui, ButtonKind::Secondary, Some("restart"), "Reconnect now", None)
+                .on_hover_text("Connect again at once, with the session's settings");
+            named(&now, WidgetType::Button, format!("Reconnect now {}", s.name));
+            if now.clicked() {
+                actions.push(Action::Tool("session_reconnect", json!({"session_id": s.id})));
+            }
+            let stop = widgets::button(ui, ButtonKind::Ghost, None, "Stop retrying", None)
+                .on_hover_text("Leave it disconnected; Reconnect now or Restart starts it again");
+            named(&stop, WidgetType::Button, format!("Stop retrying {}", s.name));
+            if stop.clicked() {
+                actions.push(Action::Tool("session_reconnect_stop", json!({"session_id": s.id})));
+            }
         });
+        ui.add(egui::Label::new(egui::RichText::new(hint).font(theme::regular(text::SMALL)).color(t.fg2)).wrap());
+        let l = ui.add(egui::Label::new(egui::RichText::new(&line).font(semibold(text::BODY)).color(t.fg)).wrap());
+        named(&l, WidgetType::Label, line.clone());
+    });
 }
 
+/// Takes `w` from the header's spare `room` when it fits; once something doesn't, nothing after
+/// it (lower priority) does either.
 fn take_room(room: &mut f32, w: f32) -> bool {
     if *room >= w {
         *room -= w;
@@ -1198,7 +1215,7 @@ pub fn pane(
             p.rect_filled(body, 0.0, theme::Tokens::tint(t.bg, theme::alpha::STALE));
         }
         let exited = !queued && matches!(src.state(), SourceState::Exited(_));
-        let placeholder = if queued { Some(format!("Starting {} in {}…", s.command, s.name)) } else { TerminalView::placeholder(src) };
+        let placeholder = if queued { Some(starting_line(s)) } else { TerminalView::placeholder(src) };
         if let Some(r) = &s.reconnect {
             // Lost its connection and connecting again by itself: the old screen stays readable,
             // dimmed, under a card with the attempt and the next steps.
@@ -1857,6 +1874,16 @@ fn group_window(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_ssh_session_waiting_to_start_says_it_connects_not_which_command() {
+        let local = SessionView { name: "repo".into(), command: "claude".into(), kind: Kind::Local, ..SessionView::default() };
+        assert_eq!(starting_line(&local), "Starting claude in repo…");
+        let ssh = SessionView { kind: Kind::Ssh, folder: "me@agent-1:/srv".into(), ..local.clone() };
+        assert_eq!(starting_line(&ssh), "Connecting to me@agent-1:/srv…");
+        let bare = SessionView { folder: String::new(), ..ssh };
+        assert_eq!(starting_line(&bare), "Connecting to repo…");
+    }
 
     #[test]
     fn side_tiling_follows_the_mock() {

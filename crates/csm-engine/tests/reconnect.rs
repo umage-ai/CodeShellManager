@@ -39,6 +39,8 @@ fn start(unit: Duration, app: csm_core::models::AppState) -> (H, Arc<AtomicI64>)
 fn ssh_session(h: &H, reconnect: bool) -> (String, Arc<FakePty>) {
     let before = h.pty_count();
     let out = h.ok("session_new", json!({"ssh": {"host": "agent-1", "remote_argv": ["tmux", "new-session", "-A", "-s", "main"], "reconnect": reconnect}}));
+    // It names what runs there (the remote command), not the session's unused `command`.
+    assert!(out.message.starts_with("Starting `tmux new-session -A -s main` on "), "{}", out.message);
     let id = out.data["id"].as_str().unwrap().to_owned();
     let pty = h.pty(before);
     assert_eq!(pty.argv.first().map(String::as_str), Some("ssh"), "{:?}", pty.argv);
@@ -102,6 +104,53 @@ fn exit_255_reconnects_with_backoff_and_the_terminal_stays() {
     third.emit(b"\x1b[H\x1b[2Jtmux redrew\r\n");
     h.wait_until("connected", |v| v.session(&id).is_some_and(|s| s.reconnect.is_none() && s.status == Status::Idle));
     no_new_pty_for(&h, unit * 4, "a connected session is left alone");
+}
+
+#[test]
+fn windows_openssh_exit_minus_one_is_a_lost_connection_but_remote_codes_are_not() {
+    // Windows OpenSSH 9.5p2 exits 0xFFFFFFFF (-1) on "Connection closed by remote host".
+    let (h, _) = start(Duration::from_millis(10), test_app());
+    let (id, first) = ssh_session(&h, true);
+    let n = h.pty_count();
+    first.exit(Some(u32::MAX as i32));
+    let second = wait_ptys(&h, n + 1, "the attempt after -1");
+    assert_eq!(second.argv, first.argv);
+    second.emit(b"$ ");
+    h.wait_until("connected", |v| v.session(&id).is_some_and(|s| s.reconnect.is_none() && s.status == Status::Idle));
+    // The remote shell's own codes (a failed command, Ctrl+C, a kill) are a real end.
+    for code in [1, 130, 254] {
+        let (id, pty) = ssh_session(&h, true);
+        pty.exit(Some(code));
+        h.wait_status(&id, Status::Exited);
+        no_new_pty_for(&h, Duration::from_millis(80), "a remote exit code is not a drop");
+        assert!(reconnect_of(&h, &id).is_none(), "exit {code}");
+    }
+}
+
+#[test]
+fn reconnect_now_during_an_attempt_that_prints_needs_no_force() {
+    // A long unit: the retry state stays for the whole test (an attempt counts as connected only
+    // after a minute of units).
+    let (h, _) = start(Duration::from_secs(30), test_app());
+    let (id, first) = ssh_session(&h, true);
+    first.exit(Some(255));
+    h.wait_status(&id, Status::Reconnecting);
+    let n = h.pty_count();
+    h.ok("session_reconnect", json!({"session_id": id}));
+    let attempt = wait_ptys(&h, n + 1, "Reconnect now");
+    // The attempt prints (a banner, tmux redrawing): the session looks busy, "producing output".
+    attempt.emit(b"\x1b[H\x1b[2JWelcome to agent-1\r\n");
+    h.wait_until("attempt live", |v| v.session(&id).is_some_and(|s| s.live && s.status != Status::Starting));
+    attempt.emit(b"still drawing\r\n");
+    // Reconnect now again, without force: it is the attempt's own output, not work.
+    h.ok("session_reconnect", json!({"session_id": id}));
+    wait_ptys(&h, n + 2, "Reconnect now during the attempt");
+
+    // A connected session that is not reconnecting still needs force while it prints.
+    let (busy, pty) = ssh_session(&h, true);
+    pty.emit(b"compiling...\r\n");
+    let r = h.ui("session_reconnect", json!({"session_id": busy}));
+    assert!(matches!(&r, Err(csm_engine::ToolError::Refused(m)) if m.contains("producing output")), "{r:?}");
 }
 
 #[test]
