@@ -146,6 +146,9 @@ pub struct Engine {
     /// Text a session asked to put on the clipboard (OSC 52), waiting for the UI (issue #156).
     /// Kept here, not in an event: events reach IPC clients, the clipboard must not.
     clipboard: Arc<Mutex<Option<String>>>,
+    /// Why the state could not be saved when the engine thread ended (`None`: saved, or nothing
+    /// to save in this mode). Read after [`Engine::shutdown`] to keep the run marker unclean.
+    unsaved_at_exit: Arc<Mutex<Option<String>>>,
 }
 
 impl Engine {
@@ -184,6 +187,7 @@ impl Engine {
             joined: Arc::new(Mutex::new(None)),
             view: Arc::new(Mutex::new(Arc::new(Snapshot::default()))),
             clipboard: Arc::new(Mutex::new(None)),
+            unsaved_at_exit: Arc::new(Mutex::new(None)),
         };
         let worker = engine.clone();
         let (ready_tx, ready_rx) = mpsc::channel::<()>();
@@ -352,6 +356,13 @@ impl Engine {
         // After the engine thread: no tool can start a plugin any more; the plugins stop within the budget.
         self.host.shutdown();
     }
+
+    /// After [`Self::shutdown`]: why the last state could not be written, when it could not (the
+    /// app keeps its run marker unclean then, so the next start says so). `None`: saved, or
+    /// nothing is saved in this mode.
+    pub fn unsaved_at_exit(&self) -> Option<String> {
+        self.unsaved_at_exit.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
 }
 
 /// How often the engine wakes with nothing to do (fallback starts, waits, heuristics, saves).
@@ -393,7 +404,8 @@ fn run_loop(engine: Engine, mut state: State, rx: Receiver<Msg>, ready: Sender<(
     for (_, p) in pending.drain() {
         let _ = p.reply.send(Err(ToolError::Failed("the app is closing".into())));
     }
-    crate::lifecycle::on_exit(&mut state);
+    let unsaved = crate::lifecycle::on_exit(&mut state);
+    *engine.unsaved_at_exit.lock().unwrap_or_else(PoisonError::into_inner) = unsaved;
     flush_deferred_replies();
 }
 

@@ -179,3 +179,118 @@ fn a_state_file_from_a_newer_app_is_refused_read_only_and_never_replaced() {
     assert!(persist::newer_state_reason(Some(persist::STATE_FILE_VERSION)).is_none());
     assert!(persist::newer_state_reason(None).is_none());
 }
+
+fn engine_on(path: &std::path::Path) -> Engine {
+    let ptys = Default::default();
+    let mut o = common::fast_options(&ptys);
+    o.save_path = Some(path.to_path_buf());
+    let (state, _) = State::load(o);
+    Engine::start(state, vec![]).unwrap()
+}
+
+fn set_read_only(p: &std::path::Path, on: bool) {
+    let mut perms = std::fs::metadata(p).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perms.set_readonly(on);
+    std::fs::set_permissions(p, perms).unwrap();
+}
+
+#[test]
+fn a_read_only_state_file_keeps_being_saved_and_the_quit_tells_the_truth() {
+    // QA on dev.23: state.json made read-only, then a change. The first save moved the mark onto
+    // the .bak; every later one failed, and the quit still said "the state is saved".
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.json");
+    let mut app = test_app();
+    app.sessions.push(ShellSession { id: "s1".into(), name: "Before".into(), is_dormant: true, ..Default::default() });
+    std::fs::write(&path, app.to_json().unwrap()).unwrap();
+    set_read_only(&path, true);
+    let e = engine_on(&path);
+    for name in ["First", "Second", "Third"] {
+        e.call(Caller::Ui, "group_new", json!({"name": name})).unwrap();
+        wait(name, || std::fs::read_to_string(&path).is_ok_and(|t| t.contains(name)));
+    }
+    assert!(warning_ids(&e).is_empty(), "{:?}", e.view().warnings);
+    let out = e.call(Caller::Ui, "app_quit", json!({})).unwrap();
+    assert!(out.message.contains("the state is saved"), "{}", out.message);
+    e.shutdown();
+    assert_eq!(e.unsaved_at_exit(), None);
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("Third") && text.contains("\"s1\""), "{text}");
+}
+
+#[test]
+fn a_quit_whose_last_save_fails_stays_open_says_why_and_closes_once_a_save_works() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.json");
+    let tmp = dir.path().join("state.json.tmp");
+    std::fs::create_dir(&tmp).unwrap();
+    let e = engine_on(&path);
+    let events = e.subscribe();
+    let err = e.call(Caller::Ui, "app_quit", json!({})).unwrap_err().to_string();
+    assert!(err.contains("could NOT be saved") && err.contains("state.json.tmp") && err.contains("force"), "{err}");
+    assert!(!err.contains("state is saved"), "{err}");
+    wait("the board to say why", || e.view().quit_save_failed.is_some());
+    let v = e.view();
+    assert!(v.quit_save_failed.as_deref().is_some_and(|w| w.contains("state.json.tmp")), "{:?}", v.quit_save_failed);
+    let strip = v.warnings.iter().find(|w| w.id == "state_save_failed").map(|w| w.text.clone()).unwrap_or_default();
+    assert!(strip.contains("state.json.tmp") && !strip.contains("Free some disk space"), "{strip}");
+    assert!(!events.try_iter().any(|ev| ev == csm_engine::Event::QuitReady), "the app must not close");
+    // The cause goes away: the saver's own retry writes the state and the quit ends.
+    std::fs::remove_dir(&tmp).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(40);
+    loop {
+        assert!(Instant::now() < deadline, "no QuitReady after the save worked");
+        if events.recv_timeout(Duration::from_millis(200)).is_ok_and(|ev| ev == csm_engine::Event::QuitReady) {
+            break;
+        }
+    }
+    assert!(path.is_file());
+    wait("the board to clear", || e.view().quit_save_failed.is_none());
+    e.shutdown();
+    assert_eq!(e.unsaved_at_exit(), None);
+}
+
+#[test]
+fn closing_without_saving_after_a_failed_quit_keeps_the_run_unsaved() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.json");
+    std::fs::create_dir(dir.path().join("state.json.tmp")).unwrap();
+    let e = engine_on(&path);
+    let events = e.subscribe();
+    assert!(e.call(Caller::Ui, "app_quit", json!({})).is_err());
+    let out = e.call(Caller::Ui, "app_quit", json!({"force": true})).unwrap();
+    assert!(out.message.contains("without saving"), "{}", out.message);
+    wait("QuitReady", || events.try_iter().any(|ev| ev == csm_engine::Event::QuitReady));
+    e.shutdown();
+    let why = e.unsaved_at_exit().expect("the last save failed too");
+    assert!(why.contains("state.json.tmp"), "{why}");
+}
+
+#[test]
+fn a_read_only_run_restored_from_the_backup_says_so_and_its_quit_saves_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.json");
+    // The primary cannot be read (a folder in its place); the backup can.
+    std::fs::create_dir(&path).unwrap();
+    let mut app = test_app();
+    app.sessions.push(ShellSession { id: "from-bak".into(), is_dormant: true, ..Default::default() });
+    std::fs::write(persist::backup_path(&path), app.to_json().unwrap()).unwrap();
+    let e = engine_on(&path);
+    let v = e.view();
+    assert!(v.sessions.iter().any(|s| s.id == "from-bak"));
+    let w = v.warnings.iter().find(|w| w.id == "state_read_only").unwrap();
+    assert!(w.text.contains("backup") && !w.text.contains("started empty"), "{}", w.text);
+    let out = e.call(Caller::Ui, "app_quit", json!({})).unwrap();
+    assert!(out.message.contains("Nothing was saved") && !out.message.contains("state is saved"), "{}", out.message);
+    e.shutdown();
+    assert_eq!(e.unsaved_at_exit(), None, "a read-only run is read-only by design");
+    // Started empty (no backup either): the strip says that.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.json");
+    std::fs::create_dir(&path).unwrap();
+    let e = engine_on(&path);
+    let w = e.view().warnings.iter().find(|w| w.id == "state_read_only").unwrap().text.clone();
+    assert!(w.contains("started empty"), "{w}");
+    e.shutdown();
+}

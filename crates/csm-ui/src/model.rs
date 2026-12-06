@@ -918,6 +918,10 @@ pub struct ShutdownBoard {
     pub budget_s: f32,
     /// How many Claude sessions close at once (`QuitClaudeConcurrency`); 0 until known, read as 1.
     pub claude_slots: u32,
+    /// The last save failed (why, naming the file): every session is closed but the app stays open
+    /// until a retry works or the person closes without saving.
+    #[serde(default)]
+    pub save_failed: Option<String>,
 }
 
 impl ShutdownBoard {
@@ -1236,6 +1240,7 @@ mod tests {
             budget_used_s: 0.0,
             budget_s: 1.0,
             claude_slots: 0,
+            save_failed: None,
         };
         let ids: Vec<&str> = board.ordered(|id| id != "shell").iter().map(|r| r.session.as_str()).collect();
         assert_eq!(ids, ["now", "f", "shell", "q1", "q2", "c1", "c2"]);
@@ -1257,6 +1262,7 @@ mod tests {
             budget_used_s: 0.0,
             budget_s: 1.0,
             claude_slots: 4,
+            save_failed: None,
         };
         let all = |_: &SessionId| true;
         assert_eq!(board.next_up(all), ["c", "d"]);

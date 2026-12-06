@@ -525,7 +525,7 @@ impl DemoBackend {
         rows.sort_by_key(|r| order.iter().position(|id| **id == r.session));
         let claudes = live.iter().filter(|s| s.is_claude()).count().max(1);
         let budget = claudes.div_ceil(SLOTS) as f32 * WAIT + claudes as f32 * gap;
-        ShutdownBoard { rows, budget_used_s: t.min(budget), budget_s: budget, claude_slots: SLOTS as u32 }
+        ShutdownBoard { rows, budget_used_s: t.min(budget), budget_s: budget, claude_slots: SLOTS as u32, save_failed: None }
     }
 
     /// The theme mode setting (`dark`, `light`, `system`; `mocha` and `latte` too).

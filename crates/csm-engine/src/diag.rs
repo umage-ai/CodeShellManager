@@ -313,6 +313,8 @@ pub enum LastRun {
     Unclean(Option<PathBuf>),
     /// Quit normally, but a panic on another thread wrote this report during that run.
     PanickedThread(PathBuf),
+    /// Quit, but the last save failed: why (the file and the cause).
+    Unsaved(String),
 }
 
 impl LastRun {
@@ -324,6 +326,9 @@ impl LastRun {
             LastRun::Unclean(None) => Some("CodeShellManager closed unexpectedly last time.".to_owned()),
             LastRun::PanickedThread(p) => {
                 Some(format!("CodeShellManager hit an internal error last time. A crash report was saved: {}", p.display()))
+            }
+            LastRun::Unsaved(why) => {
+                Some(format!("CodeShellManager could not save your sessions when it last quit ({why}). What you see is the state saved before that."))
             }
         }
     }
@@ -342,7 +347,9 @@ pub fn begin_run(dir: &Path) -> LastRun {
         None => LastRun::Fine,
         Some((started, state)) => {
             let report = started.and_then(|t| newest_crash_since(dir, t));
-            if state.trim() == "clean" {
+            if let Some(why) = state.strip_prefix(UNSAVED_MARK) {
+                LastRun::Unsaved(why.trim().to_owned())
+            } else if state.trim() == "clean" {
                 report.map_or(LastRun::Fine, LastRun::PanickedThread)
             } else {
                 LastRun::Unclean(report)
@@ -354,13 +361,28 @@ pub fn begin_run(dir: &Path) -> LastRun {
     result
 }
 
+/// What the marker starts with after a quit whose last save failed ([`end_run_unsaved`]).
+const UNSAVED_MARK: &str = "unsaved:";
+
 /// Marks an orderly quit and flushes the log. The marker file is kept (its modified time is the
 /// start of the run, which is what "a crash report newer than that run" compares against).
 pub fn end_run(dir: &Path) {
+    write_end(dir, "clean");
+}
+
+/// Marks a quit whose last save failed (`Engine::unsaved_at_exit`): not "clean", so the next start
+/// says the sessions were not saved and why ([`LastRun::Unsaved`]).
+pub fn end_run_unsaved(dir: &Path, why: &str) {
+    // One line: the marker is read back as text, and the reason may hold anything.
+    let why: String = why.chars().map(|c| if c.is_control() { ' ' } else { c }).take(2000).collect();
+    write_end(dir, &format!("{UNSAVED_MARK} {why}"));
+}
+
+fn write_end(dir: &Path, text: &str) {
     flush_log(Duration::from_secs(1));
     let marker = dir.join(MARKER);
     let started = std::fs::metadata(&marker).and_then(|m| m.modified()).ok();
-    let _ = std::fs::write(&marker, "clean");
+    let _ = std::fs::write(&marker, text);
     // Writing moved the modified time to now; put it back to the start of the run.
     if let (Some(t), Ok(f)) = (started, std::fs::OpenOptions::new().write(true).open(&marker)) {
         let _ = f.set_modified(t);
@@ -476,6 +498,13 @@ mod tests {
         end_run(dir);
         assert_eq!(begin_run(dir), LastRun::PanickedThread(report2));
         // The notice is one-time: the run after it is fine.
+        end_run(dir);
+        assert_eq!(begin_run(dir), LastRun::Fine);
+        // A quit whose last save failed is not clean: the next start says so, and why.
+        end_run_unsaved(dir, "could not move C:/x/state.json to C:/x/state.json.bak: access is denied\nline two");
+        let got = begin_run(dir);
+        assert!(matches!(&got, LastRun::Unsaved(w) if w.contains("state.json.bak") && !w.contains('\n')), "{got:?}");
+        assert!(got.notice().unwrap().contains("could not save your sessions"));
         end_run(dir);
         assert_eq!(begin_run(dir), LastRun::Fine);
     }

@@ -34,8 +34,15 @@ pub struct RemoteOptions {
     /// Arguments passed to the app when it is started.
     pub app_args: Vec<OsString>,
     /// Which instance to talk to: a pid, or the path of the state file it keeps (`--instance`,
-    /// `CSM_INSTANCE`). `None` picks the newest instance that is not a `--clean` one.
+    /// `CSM_INSTANCE`; the app sets `CSM_INSTANCE` to its own pid in every session it starts, so a
+    /// `csm` or `csm mcp` run inside a session talks to that session's app). `None` is the default
+    /// instance: the one keeping [`Self::default_state`], never a `--clean` one and never another
+    /// data folder's (a test copy started with `--config-dir` is reached only when named).
     pub instance: Option<String>,
+    /// The state file of the default instance. `None` is this `csm`'s own
+    /// [`csm_engine::persist::default_state_path`]: `CSM_STATE_PATH`, `CSM_CONFIG_DIR`, a portable
+    /// install beside it, else this channel's data folder (the installed app's). Tests set it.
+    pub default_state: Option<PathBuf>,
 }
 
 /// Whether `record` is the instance `selector` names (a pid, or a state file path).
@@ -43,12 +50,13 @@ fn matches_instance(record: &InstanceRecord, selector: &str) -> bool {
     let selector = selector.trim();
     match selector.parse::<u32>() {
         Ok(pid) => record.pid == pid,
-        // A record that names no state file at all comes from a build before the `state.` cap (an
-        // app still running across an upgrade): it may be the one on this file, so it matches,
-        // or a second launch would start another app on the same `state.json`.
+        // A `--clean` instance keeps no state file, so a path never names it. A record that names
+        // no state file at all comes from a build before the `state.` cap (an app still running
+        // across an upgrade): it may be the one on this file, so it matches, or a second launch
+        // would start another app on the same `state.json`.
         Err(_) => {
             let caps = record.caps();
-            caps.contains(&wire::state_cap(std::path::Path::new(selector))) || !caps.iter().any(|c| c.starts_with("state."))
+            !is_clean(record) && (caps.contains(&wire::state_cap(std::path::Path::new(selector))) || !caps.iter().any(|c| c.starts_with("state.")))
         }
     }
 }
@@ -57,14 +65,49 @@ fn is_clean(record: &InstanceRecord) -> bool {
     record.caps().iter().any(|c| c == wire::CAP_CLEAN)
 }
 
-/// The instance `csm` should use among `found`: the named one, else the one with the highest pid
-/// that is not a `--clean` instance.
-fn pick_instance(mut found: Vec<InstanceRecord>, selector: Option<&str>) -> Option<InstanceRecord> {
+/// The instance `selector` names among `found` (the newest, should two match).
+fn pick_instance(mut found: Vec<InstanceRecord>, selector: &str) -> Option<InstanceRecord> {
     found.sort_by_key(|r| r.pid);
-    match selector {
-        Some(s) => found.into_iter().rev().find(|r| matches_instance(r, s)),
-        None => found.into_iter().rev().find(|r| !is_clean(r)),
+    found.into_iter().rev().find(|r| matches_instance(r, selector))
+}
+
+/// The default instance among `found`: the one that says it keeps `default_state`. Strictly that
+/// cap, no guessing from pids: a test copy (`--config-dir`, `--clean`, or an older build that names
+/// no state file) never receives a command meant for the person's own app.
+fn pick_default(mut found: Vec<InstanceRecord>, default_state: Option<&std::path::Path>) -> Option<InstanceRecord> {
+    let cap = wire::state_cap(default_state?);
+    found.sort_by_key(|r| r.pid);
+    found.into_iter().rev().find(|r| !is_clean(r) && r.caps().contains(&cap))
+}
+
+/// Why there is no default instance, listing what does run so the person can name one.
+fn no_default(found: &[InstanceRecord], default_state: Option<&std::path::Path>) -> BridgeError {
+    let place = match default_state {
+        Some(p) => format!(" on its usual data folder ({})", p.parent().unwrap_or(p).display()),
+        None => " on a data folder csm can name (CSM_CONFIG_DIR is set but empty)".to_string(),
+    };
+    if found.is_empty() {
+        return not_running(&place);
     }
+    let mut sorted: Vec<&InstanceRecord> = found.iter().collect();
+    sorted.sort_by_key(|r| r.pid);
+    let list: Vec<String> = sorted
+        .iter()
+        .map(|r| {
+            let what = if is_clean(r) {
+                "--clean"
+            } else if r.caps().iter().any(|c| c.starts_with("state.")) {
+                "another data folder: --config-dir or CSM_CONFIG_DIR"
+            } else {
+                "an older build that does not say where its data is"
+            };
+            format!("pid {} ({what})", r.pid)
+        })
+        .collect();
+    BridgeError::Unreachable(format!(
+        "CodeShellManager is not running{place}. Running: {}. Name the one to use with --instance <pid> (or CSM_INSTANCE), or run csm with --start to start the usual app.",
+        list.join(", ")
+    ))
 }
 
 /// A connection to the running app, made on first use and re-made if it drops between calls.
@@ -118,15 +161,21 @@ impl RemoteBackend {
             .into_iter()
             .filter(|r| r.app == APP_ID)
             .collect();
-        let only_clean = !found.is_empty() && found.iter().all(is_clean);
-        if let Some(r) = pick_instance(found, self.options.instance.as_deref()) {
+        let default_state = match &self.options.default_state {
+            Some(p) => Some(p.clone()),
+            None => csm_engine::persist::default_state_path(),
+        };
+        let picked = match &self.options.instance {
+            Some(s) => pick_instance(found.clone(), s),
+            None => pick_default(found.clone(), default_state.as_deref()),
+        };
+        if let Some(r) = picked {
             return Ok(r);
         }
         if !self.options.start {
             return Err(match &self.options.instance {
                 Some(s) => not_running(&format!(" as instance `{s}`")),
-                None if only_clean => not_running(" (only a --clean instance is up; pick it with --instance <pid>)"),
-                None => not_running(""),
+                None => no_default(&found, default_state.as_deref()),
             });
         }
         let bin = match &self.options.app_path {
@@ -248,7 +297,7 @@ fn running_on(options: RemoteOptions, state_path: &std::path::Path) -> Result<Op
     let dir = b.runtime()?;
     let found: Vec<InstanceRecord> =
         Discovery::scan(&dir).map_err(|e| unreachable("could not look for CodeShellManager", &e))?.into_iter().filter(|r| r.app == APP_ID && !is_clean(r)).collect();
-    Ok(pick_instance(found, b.options.instance.as_deref()).map(|_| b))
+    Ok(pick_instance(found, &state_path.display().to_string()).map(|_| b))
 }
 
 /// What became of a folder handed to the running app (`codeshell --open-folder`).
@@ -329,5 +378,49 @@ impl Backend for RemoteBackend {
                 Err(m) => return Err(BridgeError::Unreachable(m)),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use craft_ipc::Endpoint;
+    use std::path::Path;
+
+    fn record(pid: u32, caps: &[String]) -> InstanceRecord {
+        let mut r = InstanceRecord::new(APP_ID, "0", pid, Endpoint::Tcp { port: 1 }).unwrap();
+        for c in caps {
+            r.add_cap(c).unwrap();
+        }
+        r
+    }
+
+    #[test]
+    fn a_bare_csm_only_reaches_the_app_on_the_default_data_folder() {
+        let real = Path::new("C:/Users/x/AppData/Roaming/CodeShellManager2/state.json");
+        let test_copy = Path::new("C:/temp/csm-test/state.json");
+        let found = vec![
+            record(100, &[wire::state_cap(real)]),
+            // Newer pids: a test copy, a --clean one and an old build that names no state file.
+            record(200, &[wire::state_cap(test_copy)]),
+            record(300, &[wire::CAP_CLEAN.to_string()]),
+            record(400, &[]),
+        ];
+        assert_eq!(pick_default(found.clone(), Some(real)).map(|r| r.pid), Some(100));
+        // The real app is not running: nothing is guessed, and the error lists what is.
+        let others: Vec<InstanceRecord> = found.iter().filter(|r| r.pid != 100).cloned().collect();
+        assert!(pick_default(others.clone(), Some(real)).is_none());
+        let BridgeError::Unreachable(m) = no_default(&others, Some(real)) else { panic!() };
+        for want in ["pid 200 (another data folder", "pid 300 (--clean)", "pid 400 (an older build", "--instance <pid>", "CodeShellManager2"] {
+            assert!(m.contains(want), "{want} missing: {m}");
+        }
+        // An isolated csm (CSM_CONFIG_DIR set but empty) has no default.
+        assert!(pick_default(found.clone(), None).is_none());
+        // Named, each is reachable: by pid, and the test copy by its state file.
+        assert_eq!(pick_instance(found.clone(), "300").map(|r| r.pid), Some(300));
+        assert_eq!(pick_instance(found.clone(), &test_copy.display().to_string()).map(|r| r.pid), Some(400), "the old build may be it, and is newer");
+        assert_eq!(pick_instance(others[..1].to_vec(), &test_copy.display().to_string()).map(|r| r.pid), Some(200));
+        // A path never names a --clean instance.
+        assert!(pick_instance(vec![record(300, &[wire::CAP_CLEAN.to_string()])], &real.display().to_string()).is_none());
     }
 }

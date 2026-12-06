@@ -26,10 +26,19 @@ use crate::{proc, which, wsl_probe};
 /// launching terminal's session markers (`CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `WT_SESSION`,
 /// `VSCODE_*`, …) removed, `TERM_PROGRAM`/`TERM_PROGRAM_VERSION`/`CSM_ENV` set. Reads the
 /// current environment's names, fresh each time; call it on the spawning worker.
+///
+/// Also `CSM_INSTANCE` = this app's pid: a `csm` run inside the session, and the `csm mcp` a
+/// Claude session starts, talk to this app, never to whichever instance is the default (a test
+/// copy's sessions stay with the test copy, the person's app's sessions with it).
 pub fn inherited_env_changes() -> Vec<(OsString, Option<OsString>)> {
     let names: Vec<OsString> = std::env::vars_os().map(|(k, _)| k).collect();
-    csm_core::session_env::session_env_changes(names.iter().map(OsString::as_os_str), env!("CARGO_PKG_VERSION"))
+    let mut out = csm_core::session_env::session_env_changes(names.iter().map(OsString::as_os_str), env!("CARGO_PKG_VERSION"));
+    out.push((INSTANCE_ENV.into(), Some(std::process::id().to_string().into())));
+    out
 }
+
+/// The variable `csm` reads to pick an instance (`--instance` on its command line wins).
+pub const INSTANCE_ENV: &str = "CSM_INSTANCE";
 
 /// `ClaudeSessionService.IsClaudeCommand`.
 pub fn is_claude_command(command: &str) -> bool {
@@ -494,6 +503,13 @@ mod tests {
             command: "claude".into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn sessions_are_told_which_app_started_them() {
+        let env = inherited_env_changes();
+        let pid = std::process::id().to_string();
+        assert!(env.iter().any(|(k, v)| k == INSTANCE_ENV && v.as_deref() == Some(std::ffi::OsStr::new(&pid))), "{env:?}");
     }
 
     #[test]

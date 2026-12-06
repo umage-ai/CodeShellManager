@@ -445,11 +445,17 @@ about 512 bytes (measured on Windows 11), see `USE_TCP_BY_DEFAULT`. Environment:
 for `--start`), `CSM_RUNTIME_DIR` (instance directory, for tests), `CSM_INSTANCE` (see below).
 
 **Which instance.** The record carries two caps: `clean` (a `--clean` instance) and
-`state.<hash>` (the state file it keeps). `csm` and `csm mcp` skip `--clean` instances and use
-the newest other one, so a scratch window never captures your calls or consent cards.
-`csm --instance <pid>` or `csm --instance <path-to-state.json>` (before the command name; or
-`CSM_INSTANCE`) picks one explicitly, a `--clean` one included. A second launch of the app is
-handed to a running instance only when it is not `--clean` and keeps the same state file.
+`state.<hash>` (the state file it keeps). A bare `csm` (and `csm mcp`) talks only to the instance
+that keeps csm's own default state file (`persist::default_state_path`: `CSM_STATE_PATH`, then
+`CSM_CONFIG_DIR`, then a portable install, else the channel's data folder, the installed app's).
+It never guesses from pids: a `--clean` run, a `--config-dir` test copy or an older build that
+names no state file is reached only when named, and when the default instance is not running csm
+says so and lists what runs. `csm --instance <pid>` or `csm --instance <path-to-state.json>`
+(before the command name; or `CSM_INSTANCE`) picks one explicitly, a `--clean` one by pid. The
+app sets `CSM_INSTANCE` to its own pid in every session and run it starts, so a `csm` or a Claude
+session's `csm mcp` inside a session talks to that session's app, test copies included. A second
+launch of the app is handed to a running instance only when it is not `--clean` and keeps the
+same state file.
 `codeshell --open-folder <dir>` uses the same rule and calls the `session_new_dialog` tool on that
 instance as `Caller::Cli`; the dialog opens in its window and nothing starts until the person
 confirms there.
@@ -570,7 +576,7 @@ Generated from `csm-engine`'s registry. "asks" means an MCP caller waits for the
 | `session_recent` | core | read | no | The sessions used most recently (up to 10, live or asleep, newest first), without the focused one: the first is the session used before it. Each has its status and how long ago it was used (5m, 3h, 2d). `session_focus` goes to one (waking it). |
 | `state_import_wpf` | app | state | no | Import sessions, groups and settings from CodeShellManager 0.x's state.json (default: its usual location; the file is only read). Imported sessions arrive asleep; existing ones are kept. Its Open with list is not applied: it waits for the person's answer (open_with_pending). App and CLI only. |
 | `state_import_beta` | app | state | no | Bring the sessions and groups of a CodeShellManager beta (its state.json beside this app's data folder; only read) into this app. Offered on the first run of a stable build that has no state of its own. Imported sessions arrive asleep; existing ones are kept. dismiss: true hides the offer. App and CLI only. |
-| `app_quit` | app | discard | asks | Close every session (Claude ones get time to exit cleanly, QuitClaudeConcurrency at a time; see docs/quit.md), save, then signal the app to exit. Sessions restore next time. force: true skips the exit waits (also while a quit is already running). |
+| `app_quit` | app | discard | asks | Close every session (Claude ones get time to exit cleanly, QuitClaudeConcurrency at a time; see docs/quit.md), save, then signal the app to exit. Sessions restore next time. If the last save fails the app stays open and the call fails saying why; force: true skips the exit waits (also while a quit is already running) and, after a failed save, closes without saving. |
 | `window_show` | app | ui | no | Bring the app's window to the front, restoring it if it is minimized (the tray icon's Show window). |
 | `notification_test` | app | ui | no | Show a sample OS notification now, to check that notifications reach you (sent even with notifications off; the sound follows ShowNotificationSound). |
 | `grant_list` | app | read | no | Clients allowed to call a tool without asking ("Always for this client" on a consent card). |

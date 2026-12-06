@@ -40,7 +40,12 @@ impl Bridge {
     }
 
     fn remote(&self) -> RemoteBackend {
-        RemoteBackend::new(RemoteOptions { runtime: Some(self.runtime()), ..RemoteOptions::default() })
+        // Named by pid: the bridge keeps no state file, so it is never the default instance.
+        RemoteBackend::new(RemoteOptions {
+            runtime: Some(self.runtime()),
+            instance: Some(std::process::id().to_string()),
+            ..RemoteOptions::default()
+        })
     }
 
     /// A raw craft-ipc client with the real token, for speaking the wire protocol directly.
@@ -286,7 +291,7 @@ fn the_socket_transport_works_for_short_messages() {
     let runtime = RuntimeDir::at(dir.path().join("rt")).unwrap();
     let handle = serve_ipc_with(engine.clone(), IpcOptions { runtime: Some(runtime.clone()), tcp: Some(false), ..IpcOptions::default() }).unwrap();
     assert!(handle.record().unwrap().tcp_port().is_none());
-    let mut remote = RemoteBackend::new(RemoteOptions { runtime: Some(runtime), tcp: Some(false), ..RemoteOptions::default() });
+    let mut remote = RemoteBackend::new(RemoteOptions { runtime: Some(runtime), tcp: Some(false), instance: Some(std::process::id().to_string()), ..RemoteOptions::default() });
     let mut raw_ok = false;
     if let Ok(out) = remote.call(&Caller::Cli, "fake_toast", json!({})) {
         raw_ok = out.message == "Toasted.";
@@ -367,6 +372,30 @@ fn instances_are_selected_by_state_file_and_the_handoff_only_reaches_the_same_on
     assert_eq!(by(&state).call(&Caller::Cli, "fake_toast", json!({})).unwrap().message, "Toasted.");
     assert!(by(&other).call(&Caller::Cli, "fake_toast", json!({})).is_err(), "another state file is another instance");
     assert!(!csm_mcp::activate_running(RemoteOptions { runtime: Some(runtime()), ..RemoteOptions::default() }, &other).unwrap());
+    handle.shutdown().unwrap();
+    drop(engine);
+}
+
+#[test]
+fn a_bare_csm_reaches_only_the_instance_on_the_default_state_file() {
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = || RuntimeDir::at(dir.path().join("rt")).unwrap();
+    let usual = dir.path().join("usual").join("state.json");
+    let test_copy = dir.path().join("test-copy").join("state.json");
+    let engine = common::engine();
+    // A test copy (`--config-dir`) is the only instance running.
+    let handle = serve_ipc_with(engine.clone(), IpcOptions { runtime: Some(runtime()), state_path: Some(test_copy.clone()), ..IpcOptions::default() }).unwrap();
+    let bare = |default: &std::path::Path| {
+        RemoteBackend::new(RemoteOptions { runtime: Some(runtime()), default_state: Some(default.to_path_buf()), ..RemoteOptions::default() })
+    };
+    let e = bare(&usual).call(&Caller::Cli, "fake_toast", json!({})).unwrap_err();
+    let pid = std::process::id();
+    assert!(matches!(&e, BridgeError::Unreachable(m) if m.contains(&format!("pid {pid} (another data folder")) && m.contains("--instance")), "{e:?}");
+    // Named, it is reachable; and a csm whose default is that folder (CSM_CONFIG_DIR) reaches it too.
+    let mut named = RemoteBackend::new(RemoteOptions { runtime: Some(runtime()), instance: Some(pid.to_string()), ..RemoteOptions::default() });
+    assert_eq!(named.call(&Caller::Cli, "fake_toast", json!({})).unwrap().message, "Toasted.");
+    assert_eq!(bare(&test_copy).call(&Caller::Cli, "fake_toast", json!({})).unwrap().message, "Toasted.");
     handle.shutdown().unwrap();
     drop(engine);
 }

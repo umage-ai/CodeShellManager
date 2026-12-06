@@ -85,6 +85,44 @@ fn bad_values_and_missing_required_are_usage_errors() {
 }
 
 #[test]
+fn a_required_json_value_may_be_null() {
+    // `settings_set`'s shape: `value` is any JSON value (schemars writes `true`).
+    let t = ToolInfo {
+        id: "settings_set".into(),
+        title: "Set".into(),
+        summary: "Set a setting.".into(),
+        toolset: Toolset::Core,
+        effects: Effects::LAUNCHES_PROCESS,
+        input_schema: json!({
+            "type": "object",
+            "required": ["key", "value", "count", "label"],
+            "properties": {
+                "key": {"type": "string"},
+                "value": true,
+                "count": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+                "label": {"type": "string"}
+            }
+        }),
+    };
+    let run = |argv: &[&str]| {
+        let cmd = args::build(std::slice::from_ref(&t), None);
+        let mut full = vec!["csm", "settings-set"];
+        full.extend_from_slice(argv);
+        let m = cmd.try_get_matches_from(full).map_err(|e| e.to_string())?;
+        args::params_from_matches(&t, m.subcommand().ok_or("no subcommand")?.1)
+    };
+    let (p, _) = run(&["--key", "TerminalSlashedZero", "--value", "null", "--count", "null", "--label", "x"]).unwrap();
+    assert_eq!(p, json!({"key": "TerminalSlashedZero", "value": null, "count": null, "label": "x"}));
+    let (p, _) = run(&["--json", r#"{"key":"K","value":null,"count":null,"label":"x"}"#]).unwrap();
+    assert_eq!(p["value"], Value::Null);
+    // Still required: absent is missing, and null is refused where the schema does not allow it.
+    assert!(run(&["--key", "K", "--count", "1", "--label", "x"]).unwrap_err().contains("--value"));
+    assert!(run(&["--json", r#"{"key":null,"value":1,"count":1,"label":"x"}"#]).unwrap_err().contains("--key"));
+    // A string param takes "null" as the text it is.
+    assert_eq!(run(&["--key", "K", "--value", "1", "--count", "1", "--label", "null"]).unwrap().0["label"], json!("null"));
+}
+
+#[test]
 fn json_params_and_flags_combine_and_flags_win() {
     let (p, out) = parse(&["session-new", "--json", r#"{"folder":"a","cols":1}"#, "--cols", "2"]).unwrap();
     assert_eq!(out, Output::Message);

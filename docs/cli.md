@@ -16,7 +16,7 @@ Put these before the command name.
 |---|---|
 | `--start` | Start CodeShellManager if it is not running, then connect. |
 | `--app PATH` | The app `--start` launches. Default: the `CSM_APP` environment variable. |
-| `--instance PID\|STATE-PATH` | Talk to one running instance, by its process id or the `state.json` it keeps. Default: the newest instance that is not a `--clean` run. The `CSM_INSTANCE` environment variable does the same; the flag wins. |
+| `--instance PID\|STATE-PATH` | Talk to one running instance, by its process id or the `state.json` it keeps. Default: the instance on csm's usual data folder (the installed app's, or `CSM_CONFIG_DIR` / `CSM_STATE_PATH`), never a `--clean` or `--config-dir` copy; when it is not running, csm lists what runs instead of guessing. The `CSM_INSTANCE` environment variable does the same as the flag (the flag wins); the app sets it in each of its sessions, so `csm` inside a session reaches that session's app. |
 | `--in-process` | Run an engine inside `csm` instead of talking to the app. It has none of your sessions. For tests. |
 
 `CSM_RUNTIME_DIR` moves the folder where the app records its running instances.
