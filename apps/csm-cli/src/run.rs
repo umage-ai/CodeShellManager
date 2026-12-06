@@ -107,6 +107,7 @@ fn make_backend(pre: &Pre, env: &Env) -> Result<(Box<dyn Backend>, Mode), String
         tcp: None,
         instance: pre.instance.clone().or_else(|| env.instance.clone()),
         app_args: Vec::new(),
+        default_state: None,
     };
     Ok((Box::new(RemoteBackend::new(options)), Mode::Remote))
 }
@@ -302,6 +303,7 @@ fn run_events(pre: &Pre, env: &Env) -> i32 {
         tcp: None,
         instance: pre.instance.clone().or_else(|| env.instance.clone()),
         app_args: Vec::new(),
+        default_state: None,
     });
     let result = remote.watch(|ev| {
         let mut out = std::io::stdout().lock();

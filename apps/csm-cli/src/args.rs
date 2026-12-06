@@ -155,15 +155,55 @@ pub fn params_from_matches(info: &ToolInfo, m: &ArgMatches) -> Result<(Value, Ou
         }
         if let Some(raw) = m.get_one::<String>(&name) {
             let ty = prop_type(&info.input_schema, &prop);
-            params.insert(name.clone(), convert(&ty, &flag_name(&name), raw)?);
+            // `null` is JSON null for any non-text param that may be null; a string keeps the word.
+            let value = if raw.trim() == "null" && ty != "string" && allows_null(&info.input_schema, &prop) {
+                Value::Null
+            } else {
+                convert(&ty, &flag_name(&name), raw)?
+            };
+            params.insert(name.clone(), value);
         }
     }
-    let missing: Vec<String> = required(&info.input_schema).into_iter().filter(|r| params.get(r).is_none_or(Value::is_null)).collect();
+    // A required param given as JSON null counts as given when its schema allows null (a JSON
+    // value, `["string", "null"]`, an `anyOf` with null): `settings-set --value null` is a real call.
+    let all = props(&info.input_schema);
+    let null_ok = |name: &str| all.get(name).is_some_and(|p| allows_null(&info.input_schema, p));
+    let missing: Vec<String> =
+        required(&info.input_schema).into_iter().filter(|r| params.get(r).is_none_or(|v| v.is_null() && !null_ok(r))).collect();
     if !missing.is_empty() {
         let flags: Vec<String> = missing.iter().map(|n| format!("--{}", flag_name(n))).collect();
         return Err(format!("{} needs {}", info.cli_name(), flags.join(", ")));
     }
     Ok((Value::Object(params), output))
+}
+
+/// Whether `prop` accepts JSON null: a schema that constrains nothing (`true`, `{}`: any JSON
+/// value), a `type` that is or lists `"null"`, or an `anyOf`/`oneOf` with such an alternative.
+fn allows_null(schema: &Value, prop: &Value) -> bool {
+    let resolved = resolve_ref(schema, prop);
+    match resolved {
+        Value::Bool(b) => return *b,
+        Value::Object(_) => {}
+        _ => return false,
+    }
+    match resolved.get("type") {
+        Some(Value::String(s)) => return s == "null",
+        Some(Value::Array(a)) => return a.iter().any(|t| t.as_str() == Some("null")),
+        _ => {}
+    }
+    let mut constrained = resolved.get("enum").is_some() || resolved.get("const").is_some() || resolved.get("$ref").is_some();
+    for key in ["anyOf", "oneOf"] {
+        if let Some(arr) = resolved.get(key).and_then(Value::as_array) {
+            if arr.iter().any(|alt| allows_null(schema, alt)) {
+                return true;
+            }
+            constrained = true;
+        }
+    }
+    if let Some(e) = resolved.get("enum").and_then(Value::as_array) {
+        return e.iter().any(Value::is_null);
+    }
+    !constrained
 }
 
 /// The whole CLI: fixed commands, plus one hidden subcommand per tool. Tools are listed by toolset
@@ -196,7 +236,7 @@ pub fn build(tools: &[ToolInfo], note: Option<&str>) -> Command {
             Arg::new("g_instance")
                 .long("instance")
                 .value_name("PID|STATE-PATH")
-                .help("Talk to this running instance: its pid, or the state.json it keeps (default: the newest one that is not --clean; also $CSM_INSTANCE). Put it before the command name"),
+                .help("Talk to this running instance: its pid, or the state.json it keeps (also $CSM_INSTANCE, which the app sets in each of its sessions). Default: the app on the usual data folder (or $CSM_CONFIG_DIR / $CSM_STATE_PATH), never a --clean or --config-dir copy. Put it before the command name"),
         )
         .arg(Arg::new("g_app").long("app").global(true).value_name("PATH").help("The app to start with --start (default: $CSM_APP)"))
         .arg(

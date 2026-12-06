@@ -370,32 +370,129 @@ pub fn load(path: &Path) -> Loaded {
     load_checked(path).loaded
 }
 
+/// A write that failed: which file, what was being done to it, and the I/O error. Its text says
+/// the cause in words (access denied, disk full, …) from the error's kind and names the file, so
+/// the warning strip can tell the person what to fix.
+#[derive(Debug)]
+pub struct SaveError {
+    pub file: PathBuf,
+    /// "create", "write", "replace" or "move".
+    pub action: &'static str,
+    /// For a move: where the file was going (`state.json` to its `.bak`).
+    pub to: Option<PathBuf>,
+    pub error: io::Error,
+}
+
+impl SaveError {
+    fn at(file: &Path, action: &'static str) -> impl FnOnce(io::Error) -> SaveError {
+        let file = file.to_path_buf();
+        move |error| SaveError { file, action, to: None, error }
+    }
+
+    /// The cause in plain words, from the error's kind.
+    pub fn cause(&self) -> String {
+        let e = &self.error;
+        // Windows' sharing and lock violations have no `ErrorKind` of their own.
+        if cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33)) {
+            return "another program has the file open (a sync tool, an antivirus or an editor)".into();
+        }
+        match e.kind() {
+            io::ErrorKind::PermissionDenied => "access is denied (the file or its folder is read-only, or another program holds it)".into(),
+            io::ErrorKind::StorageFull => "the disk is full; free some space".into(),
+            io::ErrorKind::QuotaExceeded => "the disk quota is used up; free some space".into(),
+            io::ErrorKind::ReadOnlyFilesystem => "the drive is read-only".into(),
+            io::ErrorKind::NotFound => "its folder is gone".into(),
+            _ => e.to_string(),
+        }
+    }
+}
+
+impl std::fmt::Display for SaveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.to {
+            Some(to) => write!(f, "could not {} {} to {}: {}", self.action, self.file.display(), to.display(), self.cause()),
+            None => write!(f, "could not {} {}: {}", self.action, self.file.display(), self.cause()),
+        }
+    }
+}
+
+impl std::error::Error for SaveError {}
+
+impl From<SaveError> for io::Error {
+    fn from(e: SaveError) -> io::Error {
+        io::Error::new(e.error.kind(), e.to_string())
+    }
+}
+
+/// Clears the read-only attribute of a file this app owns (`state.json`, its `.bak`, a temp file)
+/// before a save replaces it. On Windows a rename keeps the attribute and refuses to replace a
+/// read-only file: once a read-only `state.json` was rotated to `.bak`, every later save would
+/// fail. Elsewhere the file's own mode does not stop a rename, so nothing is changed. A plain file
+/// only (never through a link); a failure is logged and the save reports its own error.
+fn clear_read_only(file: &Path) {
+    #[cfg(windows)]
+    {
+        let Ok(meta) = fs::symlink_metadata(file) else { return };
+        if !meta.is_file() || !meta.permissions().readonly() {
+            return;
+        }
+        let mut perms = meta.permissions();
+        // On Windows this clears the read-only attribute and nothing else (the lint is about Unix,
+        // where it would make the file world-writable; this block does not build there).
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        match fs::set_permissions(file, perms) {
+            Ok(()) => log::warn!("state: {} was read-only; cleared so it can be saved", file.display()),
+            Err(e) => log::warn!("state: could not clear the read-only mark on {}: {e}", file.display()),
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = file;
+}
+
 /// `.tmp` → rotate the current file to `.bak` → move `.tmp` into place.
 pub fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
+    write_atomic_checked(path, text).map_err(io::Error::from)
+}
+
+/// [`write_atomic`], failing with the file and the step that failed.
+///
+/// A read-only `state.json` (or `.bak`) does not stop a save: the files are the app's own, and a
+/// save that fails on them loses the person's changes without a word (QA on dev.23). The read-only
+/// mark is cleared on the `.bak` before it is replaced and on the file rotated into it, so it is
+/// never carried forward; the new file is written normally. A folder that is read-only, a full
+/// disk or a file another program holds still fail, and say so.
+pub fn write_atomic_checked(path: &Path, text: &str) -> Result<(), SaveError> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        fs::create_dir_all(dir)?;
+        fs::create_dir_all(dir).map_err(SaveError::at(dir, "create"))?;
     }
     let tmp = temp_path(path);
-    {
-        let mut f = fs::File::create(&tmp)?;
-        f.write_all(text.as_bytes())?;
-        f.sync_all()?;
-    }
+    write_temp(&tmp, text.as_bytes())?;
     if path.exists() {
+        let bak = backup_path(path);
+        clear_read_only(&bak);
         // `rename` replaces an existing `.bak` on every platform std supports.
-        fs::rename(path, backup_path(path))?;
+        // Either file may be the one that refused (held open, a mark that could not be cleared):
+        // the message names both.
+        fs::rename(path, &bak).map_err(|error| SaveError { file: path.to_path_buf(), action: "move", to: Some(bak.clone()), error })?;
+        clear_read_only(&bak);
     }
-    fs::rename(&tmp, path)
+    fs::rename(&tmp, path).map_err(SaveError::at(path, "replace"))
+}
+
+/// Writes `bytes` to a fresh `tmp` (a leftover read-only one is cleared first) and syncs it.
+fn write_temp(tmp: &Path, bytes: &[u8]) -> Result<(), SaveError> {
+    clear_read_only(tmp);
+    let mut f = fs::File::create(tmp).map_err(SaveError::at(tmp, "create"))?;
+    f.write_all(bytes).map_err(SaveError::at(tmp, "write"))?;
+    f.sync_all().map_err(SaveError::at(tmp, "write"))
 }
 
 /// Writes `text` over `path` through a temp file, without rotating a `.bak`.
 fn replace_file(path: &Path, text: &str) -> io::Result<()> {
     let tmp = temp_path(path);
-    {
-        let mut f = fs::File::create(&tmp)?;
-        f.write_all(text.as_bytes())?;
-        f.sync_all()?;
-    }
+    write_temp(&tmp, text.as_bytes())?;
+    clear_read_only(path);
     fs::rename(&tmp, path)
 }
 
@@ -656,13 +753,25 @@ impl SaveHealth {
 const RETRY_FIRST: std::time::Duration = std::time::Duration::from_secs(2);
 const RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// What a saver's caller learns about one save it asked to confirm: `Ok` once that state (or a
+/// newer one) is on disk, else the failure in words ([`SaveError`]'s text). The saver keeps
+/// retrying after a failure; the answer is the first attempt's.
+pub(crate) type SaveAck = mpsc::Receiver<Result<(), String>>;
+
+/// One state for the saver thread, and who wants to know how its write went.
+struct SaveJob {
+    text: String,
+    ack: Option<Sender<Result<(), String>>>,
+}
+
 /// One background thread that writes the newest state it was given. Saves are serialised (the
 /// WPF app's `SemaphoreSlim`): overlapping saves would race on the shared `.tmp`. A save that
 /// fails (a full disk, a locked folder) is reported through [`SaveHealth`] and retried with a
 /// growing pause until it works or a newer state replaces it.
 pub(crate) struct Saver {
-    tx: Sender<String>,
-    thread: Option<thread::JoinHandle<()>>,
+    tx: Sender<SaveJob>,
+    /// The thread answers whether what it was last given is on disk (`Err`: why not).
+    thread: Option<thread::JoinHandle<Result<(), String>>>,
     health: SaveHealth,
 }
 
@@ -682,25 +791,31 @@ impl Saver {
     }
 
     pub(crate) fn start_with(path: PathBuf, snapshots: bool, thread_name: &str, retry_first: std::time::Duration) -> Option<Saver> {
-        let (tx, rx) = mpsc::channel::<String>();
+        let (tx, rx) = mpsc::channel::<SaveJob>();
         let health = SaveHealth::default();
         let h = health.clone();
         let p = path;
         let spawned = thread::Builder::new().name(thread_name.into()).spawn(move || {
             let mut pending: Option<String> = None;
+            let mut acks: Vec<Sender<Result<(), String>>> = Vec::new();
+            let mut last: Result<(), String> = Ok(());
             let mut pause = retry_first;
             let mut closing = false;
+            let take = |job: SaveJob, pending: &mut Option<String>, acks: &mut Vec<Sender<Result<(), String>>>| {
+                *pending = Some(job.text);
+                acks.extend(job.ack);
+            };
             while !closing {
                 let got = if pending.is_some() { rx.recv_timeout(pause) } else { rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected) };
                 match got {
-                    Ok(t) => pending = Some(t),
+                    Ok(job) => take(job, &mut pending, &mut acks),
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                     // The app is closing: one last try at what is pending, then done.
                     Err(mpsc::RecvTimeoutError::Disconnected) => closing = true,
                 }
-                // Coalesce: only the newest pending state matters.
+                // Coalesce: only the newest pending state matters (every waiter hears of it).
                 while let Ok(newer) = rx.try_recv() {
-                    pending = Some(newer);
+                    take(newer, &mut pending, &mut acks);
                 }
                 let Some(text) = pending.take() else { continue };
                 // The Saver only exists when state is saved at all (never `--clean` or isolated).
@@ -711,19 +826,25 @@ impl Saver {
                         Err(e) => log::warn!("state: snapshot of {} failed: {e}", p.display()),
                     }
                 }
-                match write_atomic(&p, &text) {
+                last = match write_atomic_checked(&p, &text) {
                     Ok(()) => {
                         h.ok();
                         pause = retry_first;
+                        Ok(())
                     }
                     Err(e) => {
                         log::error!("state: save to {} failed: {e}; will retry in {:?}", p.display(), pause);
-                        h.fail(format!("{}: {e}", p.display()));
+                        h.fail(e.to_string());
                         pending = Some(text);
                         pause = (pause * 2).min(RETRY_MAX);
+                        Err(e.to_string())
                     }
+                };
+                for a in acks.drain(..) {
+                    let _ = a.send(last.clone());
                 }
             }
+            last
         });
         match spawned {
             Ok(t) => Some(Saver { tx, thread: Some(t), health }),
@@ -735,18 +856,33 @@ impl Saver {
     }
 
     pub(crate) fn save(&self, text: String) {
-        let _ = self.tx.send(text);
+        let _ = self.tx.send(SaveJob { text, ack: None });
     }
 
-    /// Saves `text` last and waits until it is on disk (app exit).
-    pub(crate) fn finish(mut self, text: Option<String>) {
+    /// Saves `text` and says, on the returned channel, whether the write worked (the quit's last
+    /// save: the caller waits on a worker thread, never the engine's or the UI's).
+    pub(crate) fn save_confirmed(&self, text: String) -> SaveAck {
+        let (ack, rx) = mpsc::channel();
+        if let Err(mpsc::SendError(job)) = self.tx.send(SaveJob { text, ack: Some(ack) })
+            && let Some(a) = job.ack
+        {
+            let _ = a.send(Err("the saver has stopped".into()));
+        }
+        rx
+    }
+
+    /// Saves `text` last and waits until it is written (app exit). `Err`: the last state could not
+    /// be written, and why.
+    pub(crate) fn finish(mut self, text: Option<String>) -> Result<(), String> {
         if let Some(t) = text {
-            let _ = self.tx.send(t);
+            let _ = self.tx.send(SaveJob { text: t, ack: None });
         }
         let Saver { tx, thread, .. } = &mut self;
         drop(std::mem::replace(tx, mpsc::channel().0));
-        if let Some(h) = thread.take() {
-            let _ = h.join();
+        match thread.take().map(thread::JoinHandle::join) {
+            Some(Ok(r)) => r,
+            Some(Err(_)) => Err("the saver stopped unexpectedly".into()),
+            None => Ok(()),
         }
     }
 }
@@ -1086,7 +1222,7 @@ mod tests {
         until(&|| health.failing().is_none());
         assert_eq!(health.take_change(), Some(HealthChange::Recovered));
         assert_eq!(load(&path).state.sessions.len(), 1);
-        saver.finish(None);
+        assert_eq!(saver.finish(None), Ok(()));
     }
 
     #[test]
@@ -1100,7 +1236,86 @@ mod tests {
         until(&|| health.failing().is_some());
         saver.save(state_text(&["new"]));
         fs::remove_dir(temp_path(&path)).unwrap();
-        saver.finish(None);
+        assert_eq!(saver.finish(None), Ok(()), "the newest state is written on the way out");
         assert_eq!(load(&path).state.sessions[0].id, "new");
+    }
+
+    fn set_read_only(p: &Path, on: bool) {
+        let mut perms = fs::metadata(p).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(on);
+        fs::set_permissions(p, perms).unwrap();
+    }
+
+    #[test]
+    fn a_read_only_state_file_is_saved_again_and_again_and_the_mark_is_not_carried_to_the_bak() {
+        // QA on dev.23: the first save moved the read-only mark onto `.bak`, and every save after
+        // it failed "Access is denied" replacing that `.bak`.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        fs::write(&path, state_text(&["a"])).unwrap();
+        set_read_only(&path, true);
+        for (i, ids) in [&["a", "b"][..], &["a", "b", "c"], &["d"]].into_iter().enumerate() {
+            write_atomic_checked(&path, &state_text(ids)).unwrap_or_else(|e| panic!("save {i}: {e}"));
+            assert_eq!(load(&path).state.sessions.len(), ids.len(), "save {i}");
+        }
+        assert_eq!(load(&backup_path(&path)).state.sessions.len(), 3, "the .bak is the previous save");
+        if cfg!(windows) {
+            assert!(!fs::metadata(backup_path(&path)).unwrap().permissions().readonly());
+            assert!(!fs::metadata(&path).unwrap().permissions().readonly());
+        }
+        // A read-only `.bak` left by an earlier build is replaced too.
+        set_read_only(&backup_path(&path), true);
+        write_atomic(&path, &state_text(&["e"])).unwrap();
+        assert_eq!(load(&backup_path(&path)).state.sessions[0].id, "d");
+    }
+
+    #[test]
+    fn a_failed_save_names_the_file_and_the_cause_in_words() {
+        let err =
+            |kind: io::ErrorKind| SaveError { file: PathBuf::from("C:/x/state.json.bak"), action: "replace", to: None, error: io::Error::from(kind) };
+        let denied = err(io::ErrorKind::PermissionDenied).to_string();
+        assert!(denied.contains("state.json.bak") && denied.contains("access is denied") && !denied.contains("disk"), "{denied}");
+        let full = err(io::ErrorKind::StorageFull).to_string();
+        assert!(full.contains("state.json.bak") && full.contains("disk is full"), "{full}");
+        let other = err(io::ErrorKind::InvalidData).to_string();
+        assert!(other.contains("state.json.bak") && other.starts_with("could not replace"), "{other}");
+        let moved = SaveError {
+            to: Some(PathBuf::from("C:/x/state.json.bak")),
+            action: "move",
+            file: PathBuf::from("C:/x/state.json"),
+            ..err(io::ErrorKind::PermissionDenied)
+        };
+        assert!(moved.to_string().starts_with("could not move C:/x/state.json to C:/x/state.json.bak: access is denied"), "{moved}");
+        // As an io::Error (other callers) it keeps the kind and the words.
+        let e = io::Error::from(err(io::ErrorKind::StorageFull));
+        assert_eq!(e.kind(), io::ErrorKind::StorageFull);
+        assert!(e.to_string().contains("disk is full"));
+        // A real failure: a folder where the temp file goes.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        fs::create_dir(temp_path(&path)).unwrap();
+        let e = write_atomic_checked(&path, "{}").unwrap_err();
+        assert_eq!(e.file, temp_path(&path), "{e}");
+    }
+
+    #[test]
+    fn a_confirmed_save_and_the_last_save_report_failure_and_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        fs::create_dir(temp_path(&path)).unwrap();
+        let saver = Saver::start_with(path.clone(), false, "test-saver", std::time::Duration::from_millis(20)).unwrap();
+        let ack = saver.save_confirmed(state_text(&["a"]));
+        let got = ack.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        assert!(got.as_ref().is_err_and(|m| m.contains("state.json.tmp")), "{got:?}");
+        // Still failing when the app ends: the last save says so.
+        let last = saver.finish(Some(state_text(&["b"])));
+        assert!(last.is_err(), "{last:?}");
+        // Fixed: a confirmed save is answered Ok, and so is the last one.
+        fs::remove_dir(temp_path(&path)).unwrap();
+        let saver = Saver::start_with(path.clone(), false, "test-saver", std::time::Duration::from_millis(20)).unwrap();
+        assert_eq!(saver.save_confirmed(state_text(&["c"])).recv_timeout(std::time::Duration::from_secs(10)).unwrap(), Ok(()));
+        assert_eq!(saver.finish(Some(state_text(&["d"]))), Ok(()));
+        assert_eq!(load(&path).state.sessions[0].id, "d");
     }
 }

@@ -16,7 +16,7 @@
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -30,6 +30,7 @@ use serde_json::json;
 
 use crate::engine::{Ctx, Engine, ParkedReply};
 use crate::events::Event;
+use crate::persist;
 use crate::quit_pool::PoolOptions;
 use crate::session::{Phase, SessionIo, SessionRt, StartedCb, now_ms};
 use crate::snapshot;
@@ -368,8 +369,9 @@ pub(crate) fn save_now(state: &mut State) {
     }
 }
 
-/// The engine thread is ending: kill what is left and write the state one last time.
-pub(crate) fn on_exit(state: &mut State) {
+/// The engine thread is ending: kill what is left and write the state one last time. Returns why
+/// that last write failed, when it did (the state and the Board's, joined).
+pub(crate) fn on_exit(state: &mut State) -> Option<String> {
     // Remote access closes with the app (the person's choice to have it on stays saved).
     state.options.peer_host.shutdown();
     state.options.peer_client.shutdown();
@@ -399,14 +401,115 @@ pub(crate) fn on_exit(state: &mut State) {
     for w in std::mem::take(&mut state.rt.waits) {
         w.reply.send(Err(ToolError::Failed("the app is closing".into())));
     }
+    let mut failed = Vec::new();
     let text = if state.rt.saver.is_some() { state_json(state) } else { None };
-    if let Some(saver) = state.rt.saver.take() {
-        saver.finish(text);
+    if let Some(saver) = state.rt.saver.take()
+        && let Err(e) = saver.finish(text)
+    {
+        log::error!("state: the last save failed: {e}");
+        failed.push(e);
     }
     let tasks = if state.rt.tasks_saver.is_some() { state.rt.tasks.to_json().ok() } else { None };
-    if let Some(saver) = state.rt.tasks_saver.take() {
-        saver.finish(tasks);
+    if let Some(saver) = state.rt.tasks_saver.take()
+        && let Err(e) = saver.finish(tasks)
+    {
+        log::error!("tasks: the last save failed: {e}");
+        failed.push(e);
     }
+    (!failed.is_empty()).then(|| failed.join("; "))
+}
+
+/// The quit's last save: the state and the Board handed to their savers, each with a channel that
+/// answers how the write went. Empty when nothing is saved in this run.
+fn final_saves(state: &mut State) -> Vec<persist::SaveAck> {
+    let mut out = Vec::new();
+    if let Some(saver) = &state.rt.saver
+        && let Some(text) = state_json(state)
+    {
+        out.push(saver.save_confirmed(text));
+    }
+    if let Some(saver) = &state.rt.tasks_saver {
+        match state.rt.tasks.to_json() {
+            Ok(t) => out.push(saver.save_confirmed(t)),
+            Err(e) => log::error!("tasks: could not serialise: {e}"),
+        }
+    }
+    out
+}
+
+/// How long the quit waits for its last save before it calls the save failed (a stuck network
+/// drive): the saver keeps going, and the app stays open while it does.
+const FINAL_SAVE_WAIT: Duration = Duration::from_secs(20);
+
+/// On the quit's worker: waits for the [`final_saves`] answers. `Err`: what failed, in words.
+fn wait_final_saves(acks: Vec<persist::SaveAck>) -> Result<(), String> {
+    let deadline = Instant::now() + FINAL_SAVE_WAIT;
+    let mut failed = Vec::new();
+    for ack in acks {
+        match ack.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => failed.push(e),
+            Err(mpsc::RecvTimeoutError::Timeout) => failed.push(format!("the save did not finish within {} s", FINAL_SAVE_WAIT.as_secs())),
+            Err(mpsc::RecvTimeoutError::Disconnected) => failed.push("the saver stopped".into()),
+        }
+    }
+    if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) }
+}
+
+/// What a finished quit says when the state was saved, or when this run saves nothing.
+fn quit_message(state: &State) -> String {
+    if !state.options.saves() {
+        return "Every session is closed (nothing is saved in this mode).".into();
+    }
+    if let Some(why) = &state.options.read_only {
+        let because = match why.strip_prefix(persist::NEWER_STATE_MARKER) {
+            Some(_) => "the saved sessions are from a newer CodeShellManager".to_string(),
+            None => format!("the saved sessions could not be read at start ({why})"),
+        };
+        return format!("Every session is closed. Nothing was saved: this run was read-only because {because}; the file is untouched.");
+    }
+    let mut msg = String::from("Every session is closed and the state is saved.");
+    if state.rt.tasks_unreadable {
+        msg.push_str(" The Board was not saved: its file could not be read at start.");
+    }
+    msg
+}
+
+/// The quit's end, on the engine thread, once the last save has answered. Saved (or nothing to
+/// save): `QuitReady` and the reply. Not saved: the app stays open with the board saying why, the
+/// caller is told, and the quit finishes when a later retry works ([`quit_save_recovered`]) or the
+/// person closes without saving (`app_quit { force: true }`).
+fn finish_quit(ctx: &mut Ctx<'_>, saved: Result<(), String>, reply: Option<ParkedReply>, total: usize) {
+    match saved {
+        Ok(()) => {
+            ctx.events.emit(Event::QuitReady);
+            if let Some(r) = reply {
+                r.send(Ok(ToolOutput::new(quit_message(ctx.state), json!({"sessions": total, "saved": ctx.state.options.writes_state()}))));
+            }
+        }
+        Err(why) => {
+            log::error!("quit: the last save failed: {why}; staying open");
+            ctx.state.rt.quit_save_failed = Some(why.clone());
+            ctx.state.touch();
+            if let Some(r) = reply {
+                r.send(Err(ToolError::Failed(format!(
+                    "every session is closed, but the state could NOT be saved: {why}. CodeShellManager stays open and keeps retrying; it closes by itself once a save works. To close without saving, call app_quit again with force: true."
+                ))));
+            }
+        }
+    }
+}
+
+/// The quit's last save failed (or was slow) and no saver is failing any more: the quit ends now.
+pub(crate) fn quit_save_recovered(ctx: &mut Ctx<'_>) {
+    let failing = |s: &Option<persist::Saver>| s.as_ref().is_some_and(|s| s.health().failing().is_some());
+    if ctx.state.rt.quit_save_failed.is_none() || failing(&ctx.state.rt.saver) || failing(&ctx.state.rt.tasks_saver) {
+        return;
+    }
+    log::info!("quit: the state is saved now; closing");
+    ctx.state.rt.quit_save_failed = None;
+    ctx.state.touch();
+    ctx.events.emit(Event::QuitReady);
 }
 
 // ── After every step: snapshot, events, waits ────────────────────────────────────────────
@@ -463,6 +566,7 @@ fn publish_step(state: &mut State, engine: &Engine) {
         || prev.quit != snap.quit
         || prev.quit_budget_ms != snap.quit_budget_ms
         || prev.quit_slots != snap.quit_slots
+        || prev.quit_save_failed != snap.quit_save_failed
         || prev.sessions.iter().map(|s| &s.id).ne(snap.sessions.iter().map(|s| &s.id));
     if layout_changed {
         events.emit(Event::LayoutChanged);
@@ -1432,6 +1536,20 @@ fn relaunch_after_restart(ctx: &mut Ctx<'_>, id: &str, was_focused: bool, then: 
 /// Ends with the state saved and [`Event::QuitReady`].
 pub(crate) fn quit(ctx: &mut Ctx<'_>, force: bool, reply: Option<ParkedReply>) {
     if ctx.state.rt.shutting_down {
+        if force && let Some(why) = ctx.state.rt.quit_save_failed.take() {
+            // The last save failed and the person (or a caller) closes anyway: the saver tries
+            // once more on the way out, and the run marker stays unclean when that fails too.
+            log::warn!("quit: closing without saving ({why})");
+            ctx.state.touch();
+            ctx.events.emit(Event::QuitReady);
+            if let Some(r) = reply {
+                r.send(Ok(ToolOutput::new(
+                    format!("Closing without saving: {why}. The next start shows the state last saved."),
+                    json!({"saved": false}),
+                )));
+            }
+            return;
+        }
         if force {
             // A second, forced quit: the running one stops waiting for exits.
             ctx.state.rt.quit_force.store(true, std::sync::atomic::Ordering::Release);
@@ -1525,19 +1643,18 @@ pub(crate) fn quit(ctx: &mut Ctx<'_>, force: bool, reply: Option<ParkedReply>) {
                 }
             }
         }
+        // The last save: handed to the savers on the engine thread, waited for here (a worker),
+        // and only then is the quit reported done. A save that fails keeps the app open.
+        let (acks_tx, acks_rx) = mpsc::channel();
         engine.post(Box::new(move |ctx| {
             after_step(ctx.state, ctx.engine);
-            save_now(ctx.state);
-            ctx.events.emit(Event::QuitReady);
-            if let Some(r) = reply {
-                let msg = if ctx.state.options.saves() {
-                    "Every session is closed and the state is saved."
-                } else {
-                    "Every session is closed (nothing is saved in this mode)."
-                };
-                r.send(Ok(ToolOutput::new(msg, json!({"sessions": total}))));
-            }
+            let _ = acks_tx.send(final_saves(ctx.state));
         }));
+        let saved = match acks_rx.recv_timeout(FINAL_SAVE_WAIT) {
+            Ok(acks) => wait_final_saves(acks),
+            Err(_) => Err("the app did not hand over its state to save".into()),
+        };
+        engine.post(Box::new(move |ctx| finish_quit(ctx, saved, reply, total)));
     };
     if let Err(e) = thread::Builder::new().name("csm-quit".into()).spawn(worker) {
         log::error!("quit: no worker thread: {e}");

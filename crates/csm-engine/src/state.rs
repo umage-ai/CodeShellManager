@@ -52,6 +52,9 @@ pub struct StateOptions {
     /// sets it). The sessions start empty and nothing is saved or moved aside, so the real file
     /// survives. `None`: the normal case.
     pub read_only: Option<String>,
+    /// With [`Self::read_only`]: the sessions were restored from `state.json.bak` (the primary could
+    /// not be read but its backup could), so the run is not empty, though still read-only.
+    pub read_only_restored: bool,
     /// Test hook: restart workers cannot be spawned (`restart_core` must not leave a session stuck).
     #[doc(hidden)]
     pub fail_worker_spawn: bool,
@@ -236,6 +239,7 @@ impl Default for StateOptions {
             save_path: None,
             clean: false,
             read_only: None,
+            read_only_restored: false,
             fail_worker_spawn: false,
             pty: real_pty_factory(),
             first_size_timeout: Duration::from_millis(1500),
@@ -368,6 +372,9 @@ pub(crate) struct Runtime {
     pub quit_slots: Option<u32>,
     /// `app_quit { force: true }` while a quit runs: skip the remaining Claude exit waits.
     pub quit_force: Arc<std::sync::atomic::AtomicBool>,
+    /// Set when the quit's last save failed (why, in words): the app stays open, the board says
+    /// so, and it closes once a save works or the person closes without saving.
+    pub quit_save_failed: Option<String>,
     pub waits: Vec<Wait>,
     /// When the session entered the inbox (epoch ms), for "oldest first".
     pub inbox_since: HashMap<String, i64>,
@@ -502,6 +509,7 @@ impl State {
                 if let Some(why) = out.unreadable {
                     log::error!("state: could not read {why}; starting read-only so the file is not replaced");
                     options.read_only = Some(why);
+                    options.read_only_restored = out.loaded.source == LoadSource::Backup;
                 }
                 // Written by a NEWER app (a downgrade, or a beta's file): this build must neither
                 // guess at it nor replace it. Start empty and read-only; the file is untouched.

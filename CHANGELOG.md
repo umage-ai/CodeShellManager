@@ -11,6 +11,38 @@ with a native, GPU-rendered terminal (egui + wgpu over Windows ConPTY) in place 
 xterm.js, and a redesigned UI. Version numbers jump from 0.11 to 2.0 to mark the new app. It
 replaces 0.x: winget and Chocolatey upgrade it like any other release.
 
+### Saving fails loudly, never silently
+
+- **A read-only `state.json` no longer stops every save.** Windows carries the read-only mark
+  along with a rename, so the first save moved it onto `state.json.bak`, and every save after that
+  failed with "Access is denied". The app now clears the mark on its own files before replacing
+  them and never carries it forward, so the state keeps being saved (the Board's `tasks.json`
+  too). A read-only folder, a full disk or a file another program holds still fail, and say so.
+- **Quitting checks that the last save worked.** Before, Quit said "Every session is closed and
+  the state is saved" whether or not it was. Now, if the last save fails, the app stays open after
+  closing the sessions: the shutdown board says why and names the file, `app_quit` fails with the
+  same words, and the app closes by itself as soon as a retry works. **Close without saving**
+  (`app_quit { force: true }`) closes anyway; the next start then says the last quit could not
+  save, and why.
+- **The red "NOT being saved" strip states the real cause** (access denied, disk full, another
+  program holds the file) and the file that failed, instead of always suggesting to free disk
+  space.
+- **A read-only start restored from the backup says so** instead of "started empty", and quitting
+  a read-only run says nothing was saved.
+
+### `csm` talks to your app, not a test copy
+
+- **A bare `csm` (and `csm mcp`) now only reaches the app on its usual data folder** (the
+  installed app's, or the one `CSM_CONFIG_DIR` / `CSM_STATE_PATH` names). Before, it picked the
+  newest instance that was not `--clean`, so a test copy started with `--config-dir` could receive
+  commands meant for your real app. When that app is not running, `csm` lists the instances that
+  are and how to name one (`--instance <pid>` or `CSM_INSTANCE`) instead of guessing.
+- **Sessions are told which app started them** (`CSM_INSTANCE` is set to the app's pid), so `csm`
+  typed in a session and the MCP server a Claude session starts talk to that session's app, test
+  copies included.
+- **`csm settings-set --key … --value null` works**, as does `--json '{"key": …, "value": null}'`:
+  JSON null is accepted for a parameter whose schema allows it.
+
 ### Upgrading while the app runs no longer asks for a reboot
 
 - **The installer now waits for the app to close.** Installing, upgrading or uninstalling while

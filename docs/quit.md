@@ -25,8 +25,9 @@ thread: a worker thread does the waiting and the shutdown board follows `QuitPro
    one is still going after that. A file that still parses (valid JSON object) is left alone. One
    that is torn, empty or gone is put back from its copy (the torn one is kept as
    `*.corrupt-<ms>.json` beside the copies) and the quit logs it.
-5. The state is saved and `QuitReady` is signalled. If saving keeps failing (a full disk) the quit
-   still ends after one last try; see "When saving fails" below.
+5. The state (and the Board) is saved, and the quit waits for the write to answer (on its worker,
+   at most 20 s). Saved: `QuitReady` is signalled and `app_quit` says so. Not saved: the app stays
+   open; see "When saving fails" below.
 
 A restart whose worker thread cannot be started does not leave the session stuck: the old process
 is stopped on the spot, the session goes to sleep, the restart reports the failure and the
@@ -59,12 +60,28 @@ Persistence fails loudly and safely (`persist.rs`, `warnings.rs`):
   up to 60 s, until a save works or a newer state replaces it. While it fails, a red strip under
   the title bar says "Your sessions are NOT being saved" with the error (`Snapshot::warnings`,
   `state_save_failed`; the Board's `tasks.json` has its own, `tasks_save_failed`). The first
-  save that works removes the strip and shows a toast. The quit gets one last try and ends.
+  save that works removes the strip and shows a toast. The text names the file that failed and
+  the cause in words from the error kind (`persist::SaveError`: access denied, disk full, another
+  program holds the file, …), never a bare OS message with the wrong advice.
+- **A read-only `state.json`** (or `.bak`) does not stop a save: the files are the app's own. On
+  Windows a rename keeps the read-only attribute and refuses to replace a read-only file, so the
+  first save used to move the mark onto `.bak` and every later save failed "Access is denied"
+  (QA, dev.23). `write_atomic` clears the mark on the `.bak` before replacing it and on the file
+  rotated into it; the new file is written without it. A read-only folder, a full disk or a file
+  held open still fail, loudly.
+- **The quit's last save failed**: the sessions are closed but the app does not close. The
+  `app_quit` call fails with the cause and the file; the shutdown board shows it with "Close
+  without saving" (`app_quit { force: true }`). The saver keeps retrying; when a retry works the
+  quit ends by itself. Closing without saving gets one more try on the way out; if that fails too
+  the run marker is left "unsaved" (not "clean"), so the next start says the last quit could not
+  save and why (`diag::LastRun::Unsaved`).
 - **A `state.json` that is there but cannot be read** (a sharing violation from a backup tool or
   antivirus, access denied) is not the same as a corrupt one. The read is retried four times
   (200 ms apart); if it still fails the run starts **read-only**: empty, saving nothing, moving
   nothing aside, so the real file is never replaced by an empty state. A strip says so
-  (`state_read_only`); close what holds the file and restart. A file that is read but does not
+  (`state_read_only`; when the `.bak` could be read the sessions come from it and the strip says
+  that instead of "started empty"); close what holds the file and restart. Quitting a read-only
+  run says nothing was saved, never "the state is saved". A file that is read but does not
   parse is unchanged: moved aside as `*.bad-<ms>`, the `.bak` is tried (issue #166). The same
   rule holds for `tasks.json`, `~/.claude.json` copies and the code review store: only "not
   found" means "no file".

@@ -1046,8 +1046,17 @@ fn main() {
     }
     shutdown.shutdown();
     if let Some(dir) = &diag_dir {
-        log::info!("CodeShellManager quit");
-        csm_engine::diag::end_run(dir);
+        // A last save that failed keeps the marker from saying "clean": the next start says so.
+        match shutdown.unsaved_at_exit() {
+            Some(why) => {
+                log::error!("CodeShellManager quit without saving: {why}");
+                csm_engine::diag::end_run_unsaved(dir, &why);
+            }
+            None => {
+                log::info!("CodeShellManager quit");
+                csm_engine::diag::end_run(dir);
+            }
+        }
     }
     if let Err(e) = result {
         eprintln!("event loop: {e}");

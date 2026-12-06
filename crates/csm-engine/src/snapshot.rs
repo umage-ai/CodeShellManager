@@ -188,6 +188,9 @@ pub struct Snapshot {
     pub quit_budget_ms: Option<u64>,
     /// How many Claude sessions the running quit closes at once.
     pub quit_slots: Option<u32>,
+    /// The quit's last save failed (why, naming the file): the app stays open and the board says
+    /// so; `app_quit { force: true }` closes without saving.
+    pub quit_save_failed: Option<String>,
     /// The Open with list (the editor in Settings).
     pub open_with: Vec<crate::tools::open::OpenWithView>,
     /// Open with entries from CodeShellManager 0.x waiting for the person's answer (the consent
@@ -461,6 +464,7 @@ pub(crate) fn build(state: &mut State, version: u64) -> Snapshot {
         quit: state.rt.quit,
         quit_budget_ms: state.rt.quit_budget_ms,
         quit_slots: state.rt.quit_slots,
+        quit_save_failed: state.rt.quit_save_failed.clone(),
         port_forwards: {
             crate::port_forward::prune(&mut state.rt.forwards, &mut state.rt.forward_failures);
             crate::port_forward::live_views(&state.rt.forwards)

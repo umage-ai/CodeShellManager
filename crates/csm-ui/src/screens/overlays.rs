@@ -741,6 +741,30 @@ fn shutdown_board(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Actio
             );
             ui.add_space(space::SM);
             let foot = ui.cursor().min.y;
+            // The last save failed: the app stays open (the engine retries and closes it once a
+            // save works); the person may close without saving.
+            if let Some(why) = &board.save_failed {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(format!(
+                            "Your sessions could NOT be saved: {why}. CodeShellManager keeps trying and closes by itself once a save works."
+                        ))
+                        .font(theme::medium(text::BODY))
+                        .color(t.red),
+                    )
+                    .wrap(),
+                );
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if widgets::button(ui, ButtonKind::Danger, None, "Close without saving", None)
+                            .on_hover_text("Changes since the last save are lost; the next start shows the state saved before.")
+                            .clicked()
+                        {
+                            actions.push(Action::Tool("app_quit", json!({"force": true})));
+                        }
+                    });
+                });
+            }
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // `app_quit { force }`: the engine stops waiting for the remaining exits.

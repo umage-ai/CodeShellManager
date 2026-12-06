@@ -92,7 +92,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         t(
             "app_quit",
             "Quit",
-            "Close every session (Claude ones get time to exit cleanly, QuitClaudeConcurrency at a time; see docs/quit.md), save, then signal the app to exit. Sessions restore next time. force: true skips the exit waits (also while a quit is already running).",
+            "Close every session (Claude ones get time to exit cleanly, QuitClaudeConcurrency at a time; see docs/quit.md), save, then signal the app to exit. Sessions restore next time. If the last save fails the app stays open and the call fails saying why; force: true skips the exit waits (also while a quit is already running) and, after a failed save, closes without saving.",
             Toolset::App,
             Effects::MAY_DISCARD_DATA,
             schema_of::<QuitParams>,
@@ -718,7 +718,8 @@ fn merge(ctx: &mut Ctx<'_>, read: WpfRead) -> ToolOutput {
 #[serde(default, deny_unknown_fields)]
 struct QuitParams {
     /// Stop waiting for sessions to exit on their own: everything still running is stopped now.
-    /// Also works while a quit is already running (the shutdown board's "Force close now").
+    /// Also works while a quit is already running (the shutdown board's "Force close now"). When
+    /// the quit's last save failed (the app stays open, saying why), it closes without saving.
     force: bool,
 }
 
