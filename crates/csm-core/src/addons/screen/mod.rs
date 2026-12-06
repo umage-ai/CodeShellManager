@@ -53,6 +53,8 @@ pub const MAX_OPTIONS: usize = 200;
 pub const MAX_KV_ROWS: usize = 500;
 /// Badges on one list item, file or comment.
 pub const MAX_BADGES: usize = 8;
+/// Action buttons on one list item.
+pub const MAX_ITEM_ACTIONS: usize = 3;
 /// Operations in one `screen/patch`.
 pub const MAX_PATCH_OPS: usize = 256;
 /// A node key, in characters.
@@ -305,13 +307,17 @@ pub struct Opt {
     pub label: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ListItem {
     pub key: String,
     pub title: String,
     pub subtitle: String,
     pub icon: String,
     pub badges: Vec<Badge>,
+    /// Buttons only, at most [`MAX_ITEM_ACTIONS`], drawn at the row's right end, so a row's main
+    /// action needs no selection first; a double-click on the row presses the first enabled one.
+    /// They are ordinary nodes: their keys share the tree's key space and count toward its caps.
+    pub actions: Vec<Node>,
 }
 
 /// Who wrote a comment. `agent` gets the agent mark, so a plugin cannot make an agent look like
@@ -434,6 +440,7 @@ impl Node {
             Kind::Scroll { child } => vec![&**child],
             Kind::Tabs { child: Some(c), .. } => vec![&**c],
             Kind::Comment(c) => c.actions.iter().collect(),
+            Kind::List { items, .. } => items.iter().flat_map(|i| i.actions.iter()).collect(),
             Kind::Code(c) => c.overlay.threads.iter().map(|t| &*t.child).collect(),
             Kind::Diff(d) => d.overlay.threads.iter().map(|t| &*t.child).collect(),
             _ => Vec::new(),
@@ -447,6 +454,7 @@ impl Node {
             Kind::Scroll { child } => vec![&mut **child],
             Kind::Tabs { child: Some(c), .. } => vec![&mut **c],
             Kind::Comment(c) => c.actions.iter_mut().collect(),
+            Kind::List { items, .. } => items.iter_mut().flat_map(|i| i.actions.iter_mut()).collect(),
             Kind::Code(c) => c.overlay.threads.iter_mut().map(|t| &mut *t.child).collect(),
             Kind::Diff(d) => d.overlay.threads.iter_mut().map(|t| &mut *t.child).collect(),
             _ => Vec::new(),
@@ -1114,7 +1122,14 @@ impl<'a> TreeParser<'a> {
                     if !seen.insert(k.clone()) {
                         return err(format!("two list items have the key `{}`", clean_label(&k, 40)));
                     }
-                    items.push(ListItem { key: k, title: label(m, "title"), subtitle: label(m, "subtitle"), icon: icon_name(m), badges: badges(m.get("badges"))? });
+                    let actions = self.children(m, "actions", depth)?;
+                    if actions.len() > MAX_ITEM_ACTIONS {
+                        return err(format!("a list item has more than {MAX_ITEM_ACTIONS} actions"));
+                    }
+                    if actions.iter().any(|a| !matches!(a.kind, Kind::Button(_))) {
+                        return err("a list item's `actions` must be buttons");
+                    }
+                    items.push(ListItem { key: k, title: label(m, "title"), subtitle: label(m, "subtitle"), icon: icon_name(m), badges: badges(m.get("badges"))?, actions });
                 }
                 Kind::List { items, selected: o.get("selected").and_then(Value::as_str).map(str::to_owned) }
             }

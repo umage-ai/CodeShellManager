@@ -426,6 +426,41 @@ fn buttons_may_open_their_own_remotes_and_the_new_session_dialog() {
     assert!(matches!(&a.policy, ActionPolicy::Refused(r) if r.contains("own add-on")), "{:?}", a.policy);
 }
 
+/// `screens` 2: a list item's `actions` are buttons with the usual policy, their keys are the
+/// tree's, and they count as nodes; anything else there refuses the tree.
+#[test]
+fn list_items_carry_action_buttons() {
+    let list = |actions: Value| json!({"type": "list", "key": "agents", "items": [{"key": "a1", "title": "One", "actions": actions}, {"key": "a2", "title": "Two"}]});
+    let t = ok(list(json!([
+        {"type": "button", "label": "Open", "action": {"tool": "remote_open", "params": {"addon": ADDON, "remote_id": "a1"}}},
+        {"type": "button", "key": "start:a1", "label": "Start", "event": true},
+        {"type": "button", "label": "Quit", "action": {"tool": "app_quit"}}
+    ])));
+    let Kind::List { items, .. } = &t.root.kind else { panic!() };
+    assert_eq!(items[0].actions.len(), 3);
+    assert!(items[1].actions.is_empty(), "actions are optional");
+    let policy = |i: usize| match &items[0].actions[i].kind {
+        Kind::Button(Button { bind: Bind::Action(a), .. }) => a.policy.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(policy(0), ActionPolicy::Direct, "its own remote");
+    assert!(matches!(policy(2), ActionPolicy::Refused(_)), "the usual button rules apply");
+    assert_eq!(t.nodes, 4, "the list and its three buttons");
+    assert!(t.find("start:a1").is_some(), "an action's key is found like any node's");
+    assert_eq!(t.root.children().len(), 3);
+
+    assert!(refused(list(json!([{"type": "text", "text": "no"}]))).contains("must be buttons"));
+    let four = json!([{"type": "button", "label": "1"}, {"type": "button", "label": "2"}, {"type": "button", "label": "3"}, {"type": "button", "label": "4"}]);
+    assert!(refused(list(four)).contains("more than 3 actions"));
+    assert!(refused(list(json!([{"type": "button", "label": "Start", "event": true}]))).contains("needs a `key`"), "an event button needs a key");
+    assert!(refused(list(json!([{"type": "button", "key": "agents", "label": "Dup", "event": true}]))).contains("two nodes"), "keys are unique across the tree");
+    assert!(refused(list(json!({"type": "button"}))).contains("must be an array"));
+    // A patch may replace an action button by its key.
+    let t2 = t.apply_patch(&json!({"rev": 2, "base": 1, "ops": [{"op": "replace", "key": "start:a1", "node": {"type": "button", "key": "start:a1", "label": "Starting", "disabled": true, "event": true}}]}), ADDON).unwrap();
+    let Some(Node { kind: Kind::Button(b), .. }) = t2.find("start:a1") else { panic!() };
+    assert!(b.disabled && b.label == "Starting");
+}
+
 #[test]
 fn the_render_rate_gate_lets_thirty_a_second_through() {
     let mut g = RateGate::new();

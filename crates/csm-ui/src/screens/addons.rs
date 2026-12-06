@@ -108,8 +108,14 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         return;
     }
     let list = app.model.addons.clone();
+    // The screens running add-ons declared: each gets an Open button on its add-on's row, so a
+    // screen is reachable from here (and from the title-bar status dot, which opens this page),
+    // not only from the palette.
+    let screens = app.backend.screen_declared();
+    let context = app.model.active.as_ref().map_or_else(|| json!({}), |s| json!({"session_id": s}));
     for a in &list {
-        row(ui, a, actions);
+        let own: Vec<&csm_engine::DeclaredScreen> = screens.iter().filter(|s| s.addon == a.id).collect();
+        row(ui, a, &own, &context, actions);
         if a.id == csm_engine::addons::CLAUDE_USAGE_ID && a.state == AddonState::Loaded {
             crate::screens::usage::history_controls(ui, app, actions);
         }
@@ -117,7 +123,7 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     }
 }
 
-fn row(ui: &mut Ui, a: &AddonSummary, actions: &mut Vec<Action>) {
+fn row(ui: &mut Ui, a: &AddonSummary, screens: &[&csm_engine::DeclaredScreen], context: &serde_json::Value, actions: &mut Vec<Action>) {
     let t = Tokens::get(ui.ctx());
     ui.horizontal(|ui| {
         let title = if a.version.is_empty() { a.name.clone() } else { format!("{} {}", a.name, a.version) };
@@ -152,6 +158,14 @@ fn row(ui: &mut Ui, a: &AddonSummary, actions: &mut Vec<Action>) {
             caption(ui, &format!("Last error: {e}"));
         }
         ui.horizontal(|ui| {
+            // Its screens first: opening one is what a person comes here for ("Open NEXUS").
+            for s in screens {
+                let icon = Some(s.icon.as_str()).filter(|n| !n.is_empty() && crate::icons::exists(n));
+                if widgets::button(ui, ButtonKind::Primary, icon, &format!("Open {}", s.title), None).clicked() {
+                    actions.push(Action::CloseSettings);
+                    actions.push(Action::Tool("screen_open", json!({"screen": s.id, "context": context})));
+                }
+            }
             if widgets::button(ui, ButtonKind::Secondary, None, "Restart", None).clicked() {
                 actions.push(Action::Tool("plugin_restart", json!({"id": a.id})));
             }
