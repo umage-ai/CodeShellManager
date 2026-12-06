@@ -228,7 +228,8 @@ inactive_text = "#c0c0c0"
   egui's own fonts stay behind it for the symbols it lacks. `ui_font_scale` sizes it: a pixel
   font wants its native size.
 - `terminal_font`: the terminal's font, the same way (`mono` is the terminal's own font already).
-  Terminal text keeps the size set in Settings.
+  Terminal text keeps the size set in Settings. A font the person picks in Settings → Appearance →
+  Terminal (or `--font`) wins over the theme's; the theme's is drawn while the built-in font is chosen.
 
 **Fonts a theme brings.** Font files are read once, on the add-on scan's worker thread (never on
 the UI thread), when the add-ons load, and again when the folder is rescanned or the font file

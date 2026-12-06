@@ -69,9 +69,6 @@ fn default_max_search() -> i32 {
 fn default_retention() -> i32 {
     30
 }
-fn default_font_family() -> String {
-    "'Cascadia Code', 'Cascadia Mono', Consolas, 'Courier New', monospace".to_owned()
-}
 fn default_font_size() -> i32 {
     14
 }
@@ -180,6 +177,11 @@ pub struct AppSettings {
     pub program_status_probe: ProgramStatusProbeMode,
 
     // Terminal font settings
+    /// The terminal font's family (Settings › Appearance, `settings_set`); empty = the built-in
+    /// JetBrains Mono. Kept as written (a file read back stays as it was): a CSS font list (0.x's
+    /// value, and this app's default before issue #193) is the built-in font when it is read
+    /// (`crate::terminal_font::family_choice`).
+    #[serde(deserialize_with = "nd")]
     pub terminal_font_family: String,
     pub terminal_font_size: i32,
     pub terminal_font_ligatures: bool,
@@ -210,6 +212,10 @@ pub struct AppSettings {
     /// `TerminalFontSize` is CSS pixels for xterm.js and stays as it was.)
     #[serde(skip_serializing_if = "is_zero")]
     pub terminal_font_points: i32,
+    /// `TerminalSlashedZero`: draw a slash through the terminal's `0`. `None` (the default) follows
+    /// the font: on for the built-in one, off for a picked one (`terminal_font::slashed_zero`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal_slashed_zero: Option<bool>,
     /// The Claude slash commands a Claude pane's menu offers ("Claude commands ▸", the WPF
     /// ⚡ Commands panel), sent typed plus Enter by `session_send_command`. Written only when
     /// changed from the defaults.
@@ -413,7 +419,7 @@ impl Default for AppSettings {
             debug_terminal_trace: false,
             use_bundled_con_pty: t(),
             program_status_probe: ProgramStatusProbeMode::Auto,
-            terminal_font_family: default_font_family(),
+            terminal_font_family: String::new(),
             terminal_font_size: default_font_size(),
             terminal_font_ligatures: t(),
             terminal_font_weight: default_font_weight(),
@@ -425,6 +431,7 @@ impl Default for AppSettings {
             offer_mcp_to_claude: false,
             terminal_padding: default_padding(),
             terminal_font_points: 0,
+            terminal_slashed_zero: None,
             claude_commands: SlashCommand::defaults(),
             addon_approvals: Default::default(),
             allow_osc52_clipboard: t(),
@@ -648,6 +655,24 @@ mod tests {
         assert!(json.contains(r#""QuitClaudeConcurrency":2"#), "{json}");
         let back: AppSettings = serde_json::from_str(&json).unwrap();
         assert_eq!(back.quit_claude_concurrency, 2);
+    }
+
+    #[test]
+    fn terminal_font_family_defaults_to_the_builtin_and_slashed_zero_is_written_only_when_chosen() {
+        use crate::terminal_font::{FamilyChoice, family_choice};
+        assert_eq!(AppSettings::default().terminal_font_family, "");
+        let css = "'Cascadia Code', 'Cascadia Mono', Consolas, 'Courier New', monospace";
+        let s: AppSettings = serde_json::from_str(&format!(r#"{{"TerminalFontFamily": "{css}"}}"#)).unwrap();
+        assert_eq!(s.terminal_font_family, css, "kept as written");
+        assert_eq!(family_choice(&s.terminal_font_family), FamilyChoice::BuiltIn, "and read as the built-in font");
+        let s: AppSettings = serde_json::from_str(r#"{"TerminalFontFamily": null}"#).unwrap();
+        assert_eq!((s.terminal_font_family.as_str(), s.terminal_slashed_zero), ("", None));
+        assert!(!serde_json::to_string(&s).unwrap().contains("TerminalSlashedZero"));
+        let s = AppSettings { terminal_slashed_zero: Some(false), ..Default::default() };
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains(r#""TerminalSlashedZero":false"#), "{json}");
+        let back: AppSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.terminal_slashed_zero, Some(false));
     }
 
     #[test]

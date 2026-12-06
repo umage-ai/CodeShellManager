@@ -46,6 +46,7 @@ pub mod sidebar_drop;
 pub mod sidebar_selection;
 pub mod state;
 pub mod tasks;
+pub mod terminal_font;
 pub mod update;
 pub mod time;
 pub mod usage_report;

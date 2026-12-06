@@ -680,3 +680,59 @@ fn dont_allow_discards_the_0x_editors() {
     assert!(r.engine.view().open_with.is_empty());
     assert!(r.engine.view().pending_open_with.is_empty(), "asked once");
 }
+
+/// The terminal face drawn now: its name, whether it is the built-in one, whether the 0 is slashed.
+fn drawn_face(r: &Rig) -> (String, bool, bool) {
+    let app = r.h.state();
+    let host = csm_ui::terminal::lock(&app.host);
+    let f = &host.renderer.fonts;
+    (f.primary_name().to_owned(), f.primary_is_builtin(), f.slashed_zero)
+}
+
+/// Issue #193: a font picked in Settings › Appearance (or set over MCP) is drawn at once, with
+/// no restart; the slashed zero follows the font unless chosen; the built-in comes back.
+#[cfg(windows)]
+#[test]
+fn a_picked_terminal_font_is_drawn_at_once_and_the_slashed_zero_follows_it() {
+    let mut r = rig(true);
+    r.until("the first frames", |r| r.has("No sessions yet"));
+    assert_eq!(drawn_face(&r), ("JetBrainsMono-Regular.ttf".to_owned(), true, true), "the built-in, slashed");
+
+    // The picker lists the installed fonts; a click saves the family.
+    let ctx = r.h.ctx.clone();
+    r.h.state_mut().run(&ctx, csm_ui::Action::OpenSettings);
+    r.until("the page", |r| r.has("Settings: Appearance"));
+    r.h.get_by_label("Settings: Appearance").click();
+    r.until("the font list", |r| r.h.state().ui.settings.fonts.get("families").is_some() && r.has("Terminal font: JetBrains Mono (built-in)"));
+    r.h.get_by_label("Terminal font: JetBrains Mono (built-in)").click();
+    r.until("the drop-down", |r| r.has("Consolas"));
+    r.h.get_by_label("Consolas").click();
+    r.until("the engine's setting", |r| r.engine.call(Caller::Ui, "settings_get", json!({"key": "TerminalFontFamily"})).unwrap().data["value"] == "Consolas");
+    r.until("Consolas drawn", |r| drawn_face(r).0 == "Consolas");
+    assert_eq!(drawn_face(&r), ("Consolas".to_owned(), false, false), "a picked font is drawn as designed");
+
+    // An explicit choice wins over the font's default.
+    r.engine.call(Caller::Ui, "settings_set", json!({"key": "TerminalSlashedZero", "value": true})).unwrap();
+    r.until("the slash", |r| drawn_face(r).2);
+
+    // Set by an MCP client: the UI follows the event. "" is the built-in font again.
+    let mcp = Caller::External { client: "an-agent".into(), session_id: None };
+    r.engine.call(mcp, "settings_set", json!({"key": "TerminalFontFamily", "value": ""})).unwrap();
+    r.until("the built-in again", |r| drawn_face(r).1);
+    r.engine.call(Caller::Ui, "settings_set", json!({"key": "TerminalSlashedZero", "value": false})).unwrap();
+    r.until("no slash, as chosen", |r| !drawn_face(r).2);
+    r.engine.call(Caller::Ui, "settings_set", json!({"key": "TerminalSlashedZero", "value": null})).unwrap();
+    r.until("automatic: slashed for the built-in", |r| drawn_face(r).2);
+}
+
+/// A family that is not installed here (a backup from another computer, a remote window onto an
+/// office with other fonts) falls back to the built-in font with a notice, never silently.
+#[test]
+fn a_family_that_is_not_installed_falls_back_with_a_notice() {
+    let mut r = rig(true);
+    r.until("the first frames", |r| r.has("No sessions yet"));
+    r.h.state_mut().prefs.terminal_font_family = "No Such Font Family 7f3a".into();
+    r.until("the notice", |r| r.toast_contains("“No Such Font Family 7f3a” could not be used"));
+    assert!(r.toast_contains("using the built-in font"));
+    assert!(drawn_face(&r).1, "the built-in font is drawn");
+}

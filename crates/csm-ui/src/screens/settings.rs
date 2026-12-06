@@ -11,6 +11,7 @@ use crate::icons;
 use crate::model::GroupMode;
 use crate::theme::{self, Tokens, icon, radius, semibold, size, space, text};
 use crate::widgets::{self, ButtonKind};
+use csm_core::terminal_font::{BUILTIN_LABEL, FamilyChoice, family_choice};
 
 fn set(key: &str, value: Value) -> Action {
     Action::Tool("settings_set", json!({"key": key, "value": value}))
@@ -435,7 +436,6 @@ fn storage(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
 }
 
 fn appearance(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
-    let t = Tokens::get(ui.ctx());
     section(ui, "Theme");
     let cur = app.ui.settings.str("Theme").unwrap_or("dark").to_ascii_lowercase();
     let options = ["Dark", "Light", "System"];
@@ -468,14 +468,8 @@ fn appearance(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     number_setting(ui, app, "UiZoomPercent", "Interface size", i64::from(*zoom.start())..=i64::from(*zoom.end()), "%", actions);
     caption(ui, "Text, icons and spacing of the whole window; terminals keep their own font size. Ctrl+= and Ctrl+- step it, Ctrl+0 resets it.");
     section(ui, "Terminal");
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Font").font(theme::regular(text::BODY)).color(t.fg));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let face = lock_face(app);
-            ui.label(egui::RichText::new(face).font(theme::mono(text::MONO)).color(t.fg2));
-        });
-    });
-    caption(ui, "The built-in JetBrains Mono, or the font passed with --font at start-up.");
+    terminal_font(ui, app, actions);
+    slashed_zero(ui, app, actions);
     number_setting(ui, app, "TerminalFontPoints", "Font size (0 = default)", 0..=32, "pt", actions);
     number_setting(ui, app, "TerminalPadding", "Padding inside a pane", 0..=32, "pt", actions);
     bool_setting(
@@ -548,14 +542,93 @@ fn theme_row(ui: &mut Ui, entry: &theme::ThemeEntry, slot: &str, selected: bool)
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
-/// The primary terminal face's name.
-fn lock_face(app: &CsmApp) -> String {
+/// The terminal face drawn now, and whether `--font` pinned it for this run.
+fn drawn_face(app: &CsmApp) -> (String, bool) {
     let host = crate::terminal::lock(&app.host);
-    let d = host.renderer.fonts.describe();
-    let name = d.split(" (").next().unwrap_or_default();
-    // "<face> <size>pt": the face is what this row is about.
-    let face = name.rsplit_once(' ').map_or(name, |(f, _)| f);
-    if face.starts_with("JetBrainsMono") { "JetBrains Mono (built in)".to_string() } else { face.to_string() }
+    let fonts = &host.renderer.fonts;
+    let name = if fonts.primary_is_builtin() { BUILTIN_LABEL.to_owned() } else { fonts.primary_name().to_owned() };
+    (name, fonts.pinned)
+}
+
+/// Settings › Appearance › Terminal › Font: the built-in JetBrains Mono, then the installed
+/// families (`font_list`), monospace ones only unless "Show all fonts" is on. Picking one saves
+/// `TerminalFontFamily` (`settings_set`, which checks the family is installed); the app then
+/// loads and checks the face on a worker and draws with it, with no restart.
+fn terminal_font(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
+    let t = Tokens::get(ui.ctx());
+    let saved = app.ui.settings.str("TerminalFontFamily").unwrap_or_default().to_owned();
+    let chosen = match family_choice(&saved) {
+        FamilyChoice::BuiltIn => None,
+        FamilyChoice::Installed(n) => Some(n),
+    };
+    let shown = chosen.clone().unwrap_or_else(|| BUILTIN_LABEL.to_owned());
+    let all = app.ui.settings.fonts_all;
+    let families: Option<Vec<(String, bool)>> = app.ui.settings.fonts.get("families").and_then(Value::as_array).map(|list| {
+        list.iter()
+            .filter_map(|f| Some((f.get("name")?.as_str()?.to_owned(), f.get("monospace").and_then(Value::as_bool).unwrap_or(false))))
+            .filter(|(_, mono)| all || *mono)
+            .collect()
+    });
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Font").font(theme::regular(text::BODY)).color(t.fg));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let r = egui::ComboBox::from_id_salt("settings-terminal-font").selected_text(shown.clone()).width(size::FIELD_W).height(size::FONT_LIST_H).show_ui(
+                ui,
+                |ui| {
+                    if ui.selectable_label(chosen.is_none(), BUILTIN_LABEL).clicked() && chosen.is_some() {
+                        actions.push(set("TerminalFontFamily", json!("")));
+                    }
+                    match &families {
+                        None => {
+                            ui.label(egui::RichText::new("Looking for installed fonts…").font(theme::regular(text::CAPTION)).color(t.muted));
+                        }
+                        Some(list) => {
+                            for (name, _) in list {
+                                let on = chosen.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(name));
+                                if ui.selectable_label(on, name.as_str()).clicked() && !on {
+                                    actions.push(set("TerminalFontFamily", json!(name)));
+                                }
+                            }
+                        }
+                    }
+                },
+            );
+            r.response.widget_info(move || egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, format!("Terminal font: {shown}")));
+        });
+    });
+    if widgets::toggle(ui, all, "Show all fonts", Some("Proportional fonts too. A terminal draws every character in the same width, so they look spaced out.")).clicked() {
+        app.ui.settings.fonts_all = !all;
+    }
+    let (drawn, pinned) = drawn_face(app);
+    let note = if pinned {
+        format!("This run draws {drawn}, given with --font at start-up; the font chosen here applies when the app starts without it.")
+    } else {
+        format!(
+            "Drawn now: {drawn}. Installed fonts, monospace ones first; a theme with its own terminal font uses it while the built-in font is chosen. A font that cannot be used falls back to the built-in one, with a notice."
+        )
+    };
+    caption(ui, &note);
+}
+
+/// Settings › Appearance › Terminal › Slashed zero (`TerminalSlashedZero`): Automatic (null)
+/// follows the font, On and Off are the person's choice. Glyphs are drawn again at once.
+fn slashed_zero(ui: &mut Ui, app: &CsmApp, actions: &mut Vec<Action>) {
+    let t = Tokens::get(ui.ctx());
+    let values = [Value::Null, Value::Bool(true), Value::Bool(false)];
+    let cur = app.ui.settings.values.get("TerminalSlashedZero").cloned().unwrap_or(Value::Null);
+    let sel = values.iter().position(|v| *v == cur).or(Some(0));
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Slashed zero").font(theme::regular(text::BODY)).color(t.fg));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if let Some(i) = widgets::segmented(ui, "Slashed zero", &["Automatic", "On", "Off"], sel)
+                && Some(i) != sel
+                && let Some(v) = values.get(i)
+            {
+                actions.push(set("TerminalSlashedZero", v.clone()));
+            }
+        });
+    });
+    caption(ui, "Automatic: on for the built-in JetBrains Mono (at terminal sizes its dotted zero reads as an 8), off for a picked font, which is drawn as designed.");
 }
 
 fn groups(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {

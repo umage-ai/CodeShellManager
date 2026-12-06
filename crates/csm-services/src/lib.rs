@@ -15,6 +15,7 @@
 //! * [`explorer_menu`]: the per-user off switch of Explorer's "Open in CodeShellManager" entry (registry; does I/O).
 //! * [`project_docs`]: the README/CLAUDE/AGENTS docs of a folder (reads files; call from a worker).
 //! * [`update`]: the update check's one HTTPS request (blocking; call from a worker).
+//! * [`system_fonts`]: the installed fonts by family name (reads the font folders; call from a worker).
 //! * [`claude_usage`]: Claude Code token and cost analytics (parsing and pricing are pure;
 //!   `discover` and `tail` read transcripts and run on workers).
 //!
@@ -36,6 +37,7 @@ pub mod launch;
 pub mod open_with;
 pub mod plugins;
 pub mod ssh_ports;
+pub mod system_fonts;
 pub mod project_docs;
 pub mod secrets;
 pub mod update;

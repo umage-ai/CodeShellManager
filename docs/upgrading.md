@@ -60,7 +60,8 @@ them. It asks once.
 - the search history: 0.x's indexed output stays in its `output.db`, and 2.0 starts a new index
 - the Anthropic API key: nothing in 2.0 uses it
 - the xterm.js font settings (family, weight, ligatures, letter spacing, line height): 2.0 draws
-  its own font (JetBrains Mono, or one you pass with `--font`)
+  its own font (JetBrains Mono, or one you pick in Settings → Appearance → Terminal, or pass with
+  `--font`)
 - window position and size, 0.x's pane layouts and its Recently closed list
 - settings 2.0 has no equivalent for (for example the grid filter, the groups tab, sidebar icon
   mode, search result limits and output retention)

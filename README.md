@@ -262,7 +262,8 @@ app: they live in the separate, private `umage-ai/csm-relay` repository until th
   a selection copied from a Claude pane loses Claude's markers and wrapping (`Ctrl+Alt+C` copies it
   as shown).
 - **Themes and zoom.** Catppuccin Latte and Mocha, more from theme add-ons, and interface zoom.
-  The default terminal font draws `0` with a slash, so it never reads as `8`.
+  The terminal font is any installed font (Settings → Appearance → Terminal) or the built-in
+  JetBrains Mono, whose `0` has a slash so it never reads as `8` (Slashed zero sets it for any font).
 - **SSH and localhost links.** A Ctrl+click on a `localhost` link in an SSH session opens it
   through the session's port forward, or offers to make one: [docs/ssh-ports.md](docs/ssh-ports.md).
 - **Crash reports.** If the app crashes it leaves a report in `%AppData%\CodeShellManager2\logs\`,

@@ -11,6 +11,23 @@ with a native, GPU-rendered terminal (egui + wgpu over Windows ConPTY) in place 
 xterm.js, and a redesigned UI. Version numbers jump from 0.11 to 2.0 to mark the new app. It
 replaces 0.x: winget and Chocolatey upgrade it like any other release.
 
+### Terminal font picker (#193)
+
+- **Pick the terminal font in Settings → Appearance → Terminal.** The list shows the fonts
+  installed on this computer by family name (monospace ones first; **Show all fonts** adds the
+  others), with the built-in JetBrains Mono first and the default. A pick is drawn at once, with no
+  restart, in every window (a remote window draws it from its own computer's fonts, and says so if
+  that computer does not have it). The font folders are read on a worker, and a
+  picked font is checked there before it is drawn, as a theme's font is: a broken one falls back to
+  the built-in font with a notice. `--font PATH` still works and wins for that run.
+- **`TerminalFontFamily` now does something.** It was listed as a setting but nothing read it, so
+  setting it changed nothing and said nothing. It takes an installed family's name (or `""` for the
+  built-in font); from the CLI or an MCP client, a family that is not installed is an error that
+  names close ones. The new `font_list` tool lists the installed families. 0.x's CSS font list
+  (the old default value) reads as the built-in font.
+- **Slashed zero** is a setting (`TerminalSlashedZero`): Automatic (the default) slashes the
+  built-in font's `0` and draws a picked font as designed; On and Off override it.
+
 ### Remote windows: live updates, names and quick access
 
 - **Fixed: a remote window updated only while it had the focus or the mouse moved over it.** The

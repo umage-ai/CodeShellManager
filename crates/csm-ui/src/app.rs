@@ -336,6 +336,10 @@ pub struct SettingsState {
     pub keymap_capture: Option<String>,
     /// Settings → General → Start-up: what `app_autostart_get` last said (`Null` until it answers).
     pub autostart: Value,
+    /// Settings → Appearance → Terminal: what `font_list` answered (`Null` until it answers).
+    pub fonts: Value,
+    /// Settings → Appearance → Terminal: the font list shows every family, not only monospace ones.
+    pub fonts_all: bool,
     /// Settings → General → Explorer: what `app_explorer_menu_get` last said (`Null` until it answers).
     pub explorer_menu: Value,
 }
@@ -364,6 +368,11 @@ pub struct Prefs {
     pub theme_light: String,
     pub warn_on_close_when_busy: bool,
     pub terminal_font_size: Option<f32>,
+    /// `TerminalFontFamily`: an installed family, or empty for the built-in font
+    /// (`csm_core::terminal_font::family_choice`).
+    pub terminal_font_family: String,
+    /// `TerminalSlashedZero`: `None` follows the font (`csm_core::terminal_font::slashed_zero`).
+    pub terminal_slashed_zero: Option<bool>,
     pub terminal_padding: f32,
     /// `ShowToastNotifications` / `ShowNotificationSound` (both off by default, as in WPF).
     pub notifications: bool,
@@ -390,6 +399,8 @@ impl Default for Prefs {
             theme_light: "latte".into(),
             warn_on_close_when_busy: true,
             terminal_font_size: None,
+            terminal_font_family: String::new(),
+            terminal_slashed_zero: None,
             terminal_padding: theme::space::SM,
             notifications: false,
             notification_sound: false,
@@ -399,6 +410,33 @@ impl Default for Prefs {
             clean_claude_copies: true,
             shift_enter_newline: true,
             keymap: csm_core::keymap::Keymap::default(),
+        }
+    }
+}
+
+/// Which face the terminal should draw with.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum FontWant {
+    /// The face the app started with: `--font`, or the built-in JetBrains Mono.
+    Startup,
+    /// An installed family (`TerminalFontFamily`).
+    Family(String),
+    /// The theme's own terminal font.
+    Theme(csm_engine::addons::FontBytes),
+}
+
+impl FontWant {
+    /// `--font` (pinned) wins for the run; then a picked family; then the theme's font; then the
+    /// built-in one.
+    pub(crate) fn of(pinned: bool, family: &str, theme_font: Option<csm_engine::addons::FontBytes>) -> FontWant {
+        use csm_core::terminal_font::{FamilyChoice, family_choice};
+        if pinned {
+            return FontWant::Startup;
+        }
+        match (family_choice(family), theme_font) {
+            (FamilyChoice::Installed(name), _) => FontWant::Family(name),
+            (FamilyChoice::BuiltIn, Some(bytes)) => FontWant::Theme(bytes),
+            (FamilyChoice::BuiltIn, None) => FontWant::Startup,
         }
     }
 }
@@ -745,8 +783,11 @@ pub struct CsmApp {
     /// The theme's `[theme.style]` look as last applied (corners, borders, title bar, fonts).
     look_applied: Option<theme::ThemeLook>,
     fonts_installed: bool,
-    /// A theme font being checked on a worker ([`crate::terminal::fonts::spawn_validation`]).
+    /// A terminal font being found and checked on a worker ([`crate::terminal::fonts::spawn_validation`],
+    /// [`crate::terminal::fonts::spawn_family_load`]).
     font_job: Option<std::sync::mpsc::Receiver<Result<crate::terminal::fonts::Face, String>>>,
+    /// The terminal face asked for last (drawn once its job passes).
+    font_want: Option<FontWant>,
     /// `app_quit` finished: the window may close now.
     pub quit_ready: bool,
     /// Settings the screens follow live.
@@ -828,6 +869,7 @@ impl CsmApp {
             look_applied: None,
             fonts_installed: false,
             font_job: None,
+            font_want: None,
             quit_ready: false,
             prefs: Prefs::default(),
             monitors: crate::placement::Monitors::default(),
@@ -1040,6 +1082,7 @@ impl CsmApp {
             }
             "profile_list" => self.ui.quick.profiles = Some(out.data.as_array().cloned().unwrap_or_default()),
             "grant_list" => self.ui.settings.grants = out.data.as_array().cloned().unwrap_or_default(),
+            "font_list" => self.ui.settings.fonts = out.data.clone(),
             "grant_revoke" => self.dispatch.submit("grant_list", json!({})),
             "session_get" => {
                 let id = call.params.get("session_id").and_then(Value::as_str).unwrap_or_default();
@@ -1263,6 +1306,12 @@ impl CsmApp {
             // 0 (the default) is the size the app started with.
             p.terminal_font_size = (n.is_finite() && (6.0..=40.0).contains(&n)).then_some(n as f32);
         }
+        if let Some(v) = s.values.get("TerminalFontFamily") {
+            p.terminal_font_family = v.as_str().unwrap_or_default().trim().to_owned();
+        }
+        if let Some(v) = s.values.get("TerminalSlashedZero") {
+            p.terminal_slashed_zero = v.as_bool();
+        }
         if let Some(n) = s.num("TerminalPadding") {
             p.terminal_padding = if n.is_finite() { (n as f32).clamp(0.0, theme::space::XXL) } else { theme::space::SM };
         }
@@ -1422,22 +1471,6 @@ impl CsmApp {
         let mut host = lock(&self.host);
         if self.theme_applied != Some(palette) || self.look_applied.as_ref() != Some(&look) {
             theme::apply_look(ctx, &palette, &look);
-            // The terminal's font follows the theme's (the face is built from bytes already in
-            // memory; glyphs made with the old one leave the atlas).
-            if self.look_applied.as_ref().map(|l| &l.terminal_font) != Some(&look.terminal_font) {
-                // A theme's font is untrusted: it is checked on a worker (a malformed one can
-                // panic the shaper or rasteriser) and only a face that passes is used (below).
-                match look.terminal_font.as_ref() {
-                    Some(bytes) => self.font_job = Some(crate::terminal::fonts::spawn_validation(bytes.0.clone(), "theme font")),
-                    None => {
-                        self.font_job = None;
-                        host.renderer.fonts.use_theme_face(None);
-                        if let Some(atlas) = host.renderer.atlas.as_mut() {
-                            atlas.clear();
-                        }
-                    }
-                }
-            }
             self.theme_applied = Some(palette);
             self.look_applied = Some(look);
         }
@@ -1458,6 +1491,26 @@ impl CsmApp {
                 atlas.clear();
             }
         }
+        // The terminal's face: `--font`, else the picked family, else the theme's, else the
+        // built-in. A picked or theme font is untrusted: it is found, read and checked on a worker
+        // (a malformed one can panic the shaper or rasteriser) and only a face that passes is
+        // drawn (below); until then the current face stays.
+        let theme_font = self.look_applied.as_ref().and_then(|l| l.terminal_font.clone());
+        let face_want = FontWant::of(host.renderer.fonts.pinned, &self.prefs.terminal_font_family, theme_font);
+        if self.font_want.as_ref() != Some(&face_want) {
+            self.font_job = match &face_want {
+                FontWant::Startup => {
+                    host.renderer.fonts.use_face(None);
+                    if let Some(atlas) = host.renderer.atlas.as_mut() {
+                        atlas.clear();
+                    }
+                    None
+                }
+                FontWant::Family(name) => Some(crate::terminal::fonts::spawn_family_load(name)),
+                FontWant::Theme(bytes) => Some(crate::terminal::fonts::spawn_validation(bytes.0.clone(), "theme font")),
+            };
+            self.font_want = Some(face_want);
+        }
         if let Some(rx) = &self.font_job {
             let outcome = match rx.try_recv() {
                 Ok(r) => Some(r),
@@ -1470,24 +1523,32 @@ impl CsmApp {
             if let Some(outcome) = outcome {
                 self.font_job = None;
                 match outcome {
-                    Ok(face) => host.renderer.fonts.use_theme_face(Some(face)),
+                    Ok(face) => host.renderer.fonts.use_face(Some(face)),
                     Err(e) => {
-                        // Keep the embedded face; say why once.
-                        log::warn!("theme font rejected: {e}");
-                        host.renderer.fonts.use_theme_face(None);
+                        // Keep the face the app started with; say why once.
+                        let text = match &self.font_want {
+                            Some(FontWant::Family(name)) => format!("The terminal font “{name}” could not be used ({e}); using the built-in font."),
+                            _ => format!("The theme's terminal font was rejected ({e}); using the built-in font."),
+                        };
+                        log::warn!("{text}");
+                        host.renderer.fonts.use_face(None);
                         let now = ctx.input(|i| i.time);
                         self.ui.toasts.retain(|t| t.until > now);
-                        self.ui.toasts.push(Toast {
-                            text: format!("The theme's terminal font was rejected ({e}); using the built-in font."),
-                            until: now + f64::from(theme::timing::TOAST_SECS),
-                            error: false,
-                        });
+                        self.ui.toasts.push(Toast { text, until: now + f64::from(theme::timing::TOAST_SECS), error: false });
                     }
                 }
                 if let Some(atlas) = host.renderer.atlas.as_mut() {
                     atlas.clear();
                 }
                 ctx.request_repaint();
+            }
+        }
+        // The slashed zero follows the face drawn now, unless the person chose (`TerminalSlashedZero`).
+        let slash = csm_core::terminal_font::slashed_zero(self.prefs.terminal_slashed_zero, host.renderer.fonts.primary_is_builtin());
+        if host.renderer.fonts.slashed_zero != slash {
+            host.renderer.fonts.slashed_zero = slash;
+            if let Some(atlas) = host.renderer.atlas.as_mut() {
+                atlas.clear();
             }
         }
         true
@@ -1869,7 +1930,14 @@ impl CsmApp {
                 self.ui.overlay = Overlay::None;
                 self.ui.settings.open = true;
                 self.ui.usage_page.open = false;
-                for (id, p) in [("settings_get", json!({})), ("app_info", json!({})), ("grant_list", json!({})), ("app_autostart_get", json!({})), ("app_explorer_menu_get", json!({}))] {
+                for (id, p) in [
+                    ("settings_get", json!({})),
+                    ("app_info", json!({})),
+                    ("grant_list", json!({})),
+                    ("app_autostart_get", json!({})),
+                    ("app_explorer_menu_get", json!({})),
+                    ("font_list", json!({})),
+                ] {
                     self.dispatch.submit(id, p);
                 }
             }
@@ -2079,6 +2147,12 @@ impl CsmApp {
             }
             "settings_get" | "settings_set" | "app_info" | "grant_list" | "grant_revoke" => return self.run(ctx, Action::OpenSettings),
             "app_autostart_get" | "app_autostart_set" | "app_explorer_menu_get" | "app_explorer_menu_set" => return self.run(ctx, Action::OpenSettings),
+            // The font list is the Terminal font picker in Settings › Appearance.
+            "font_list" => {
+                self.run(ctx, Action::OpenSettings);
+                self.ui.settings.section = SettingsSection::Appearance;
+                return;
+            }
             // Turning remote access on, pairing, revoking and the relay (its fields are on the page) are on their page.
             // Turning it off is one click and needs nothing else, so it runs as it is.
             "peer_server_enable" | "peer_pair_start" | "peer_pair_answer" | "peer_device_revoke" | "peer_interfaces" | "peer_status" | "peer_device_list" | "peer_relay_set" => {
@@ -3150,4 +3224,22 @@ fn ico_bmp(icon: &egui::IconData) -> Vec<u8> {
     }
     out.resize(out.len() + mask_row * h, 0);
     out
+}
+
+#[cfg(test)]
+mod font_want_tests {
+    use super::FontWant;
+    use csm_engine::addons::FontBytes;
+    use std::sync::Arc;
+
+    #[test]
+    fn font_flag_beats_the_setting_which_beats_the_theme_which_beats_the_builtin() {
+        let theme = FontBytes(Arc::new(vec![1, 2, 3]));
+        assert_eq!(FontWant::of(true, "Consolas", Some(theme.clone())), FontWant::Startup, "--font wins for the run");
+        assert_eq!(FontWant::of(false, "Consolas", Some(theme.clone())), FontWant::Family("Consolas".into()));
+        assert_eq!(FontWant::of(false, "", Some(theme.clone())), FontWant::Theme(theme.clone()));
+        assert_eq!(FontWant::of(false, "JetBrains Mono", None), FontWant::Startup);
+        assert_eq!(FontWant::of(false, "'Cascadia Code', monospace", None), FontWant::Startup, "a 0.x CSS list is the built-in");
+        assert_eq!(FontWant::of(false, "  ", None), FontWant::Startup);
+    }
 }
