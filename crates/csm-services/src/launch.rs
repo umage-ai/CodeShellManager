@@ -377,19 +377,62 @@ pub fn build_run_wsl_args(spec: &LaunchSpec, command_line: &str) -> Result<Strin
 /// Shells passed through verbatim (they initialise the console themselves).
 const PASSTHROUGH_SHELLS: [&str; 10] = ["cmd", "powershell", "pwsh", "wsl", "bash", "zsh", "sh", "ssh", "nu", "fish"];
 
-/// The command line handed to CreateProcess for a session.
-///
-/// Shells go through unchanged; anything else is wrapped in `<wrapper> -NoExit -Command ...`
-/// so the shell sets up the Win32 console before the target runs (Electron/Node SEA apps such
-/// as `claude.exe` crash with STATUS_DLL_INIT_FAILED when launched directly in a ConPTY) and
-/// loads the user's PowerShell profile, so functions defined there resolve as bare commands.
+/// How a session's own command line is handed to CreateProcess on Windows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowsLaunch {
+    /// The argv, quoted element by element by the PTY layer (MSVCRT rules).
+    pub argv: Vec<String>,
+    /// When set, `argv` is just the program and this text follows it on the command line
+    /// verbatim (`csm_pty::SpawnOptions::verbatim_args`).
+    pub verbatim_tail: Option<String>,
+}
+
+/// Splits the program off a command line by CreateProcess's own rule: a leading `"` runs to the
+/// next `"` (no escapes), otherwise the program runs to the first space or tab. Returns the
+/// program (without its quotes) and the rest, leading blanks removed.
 #[must_use]
-pub fn build_cmd_line(command: &str, full_user_cmd: &str, wrapper_shell: &str) -> String {
-    let exe = winpath::file_name_without_extension(command).to_lowercase();
-    if PASSTHROUGH_SHELLS.contains(&exe.as_str()) {
-        return full_user_cmd.to_string();
+pub fn split_program(command_line: &str) -> (&str, &str) {
+    let s = command_line.trim_start_matches([' ', '\t']);
+    let (program, rest) = match s.strip_prefix('"') {
+        Some(q) => q.split_once('"').unwrap_or((q, "")),
+        None => s.split_once([' ', '\t']).unwrap_or((s, "")),
+    };
+    (program, rest.trim_start_matches([' ', '\t']))
+}
+
+/// Whether `command` names one of the shells that are started directly, by the file stem of its
+/// program (`cmd`, `C:\Windows\System32\cmd.exe`, `"C:\Program Files\PowerShell\7\pwsh.exe"`).
+#[must_use]
+pub fn is_passthrough_shell(command: &str) -> bool {
+    let (program, _) = split_program(command);
+    let exe = winpath::file_name_without_extension(program).to_lowercase();
+    PASSTHROUGH_SHELLS.contains(&exe.as_str())
+}
+
+/// What CreateProcess gets for a session on Windows, with the user's command line exactly as
+/// they typed it (`full_user_cmd`: the command and its arguments).
+///
+/// - A shell (`cmd`, `pwsh`, `bash`, `wsl`, `ssh`, …) is started directly: the program, then the
+///   rest of the line **verbatim**, as if typed at the Run box. The shell parses its own command
+///   line (cmd.exe does not use the MSVCRT rules, so splitting and re-quoting would change it).
+/// - Anything else is run by `<wrapper> -NoExit -Command <line>`, so PowerShell sets up the Win32
+///   console before the target runs (Electron/Node SEA apps such as `claude.exe` crash with
+///   STATUS_DLL_INIT_FAILED when started directly in a ConPTY) and loads the user's profile, so
+///   functions defined there resolve as bare commands. The line is **one** argv element after
+///   `-Command`: PowerShell then parses the text the user typed, quotes and all. (Split into
+///   words, PowerShell got the words with their quotes already removed by its own argv parser and
+///   re-joined them with spaces: `-p "Reply with one sentence"` reached Claude as `-p Reply`.)
+///   A line that starts with a quoted program path gets PowerShell's call operator (`& "C:\a
+///   b\x.exe" …`); a quoted string alone is not a command in PowerShell.
+#[must_use]
+pub fn build_windows_launch(command: &str, full_user_cmd: &str, wrapper_shell: &str) -> WindowsLaunch {
+    if is_passthrough_shell(command) {
+        let (program, rest) = split_program(full_user_cmd);
+        return WindowsLaunch { argv: vec![program.to_owned()], verbatim_tail: (!rest.is_empty()).then(|| rest.to_owned()) };
     }
-    format!("{wrapper_shell} -NoExit -Command {full_user_cmd}")
+    let line = full_user_cmd.trim();
+    let script = if line.starts_with(['"', '\'']) { format!("& {line}") } else { line.to_owned() };
+    WindowsLaunch { argv: vec![wrapper_shell.to_owned(), "-NoExit".into(), "-Command".into(), script], verbatim_tail: None }
 }
 
 // ── PwshLocator decisions ───────────────────────────────────────────────────────────────
@@ -908,39 +951,116 @@ b".into(), ..ssh("", "a", 22, "", "") };
 
     // ── PseudoTerminalBuildCmdLineTests ────────────────────────────────────────────────
 
+    fn wl(argv: &[&str], tail: Option<&str>) -> WindowsLaunch {
+        WindowsLaunch { argv: argv.iter().map(|x| (*x).to_owned()).collect(), verbatim_tail: tail.map(str::to_owned) }
+    }
+
+    fn wrapped(script: &str) -> WindowsLaunch {
+        wl(&["pwsh.exe", "-NoExit", "-Command", script], None)
+    }
+
+    /// Arguments as a person types them: spaces, double and single quotes, `$`, backticks, an
+    /// empty argument, a path with spaces, and a trailing backslash inside quotes.
+    const TYPED_ARGS: [&str; 9] = [
+        r#"-p "Reply with one sentence""#,
+        r#"-e "console.log(1+1)""#,
+        r#"--add-dir "C:\Program Files\x" --model 'a b'"#,
+        r#"-c 'it''s' "say ""hi""""#,
+        r#"--cost '$5' "$env:USERNAME" ${x}"#,
+        r#"-m "tick `"quoted`" `$x""#,
+        r#"-e "" --x ''"#,
+        r#"--dir "C:\a b\\" --y"#,
+        "",
+    ];
+
     #[test]
-    fn passthrough_shells_are_not_wrapped() {
+    fn passthrough_shells_get_the_rest_of_the_line_verbatim() {
         for shell in
             ["pwsh", "pwsh.exe", "PWSH.EXE", "powershell", "powershell.exe", "cmd", "cmd.exe", "ssh", "bash", "wsl", "zsh", "sh", "nu", "fish"]
         {
             let full = format!("{shell} --version");
-            assert_eq!(build_cmd_line(shell, &full, "pwsh.exe"), full);
+            assert_eq!(build_windows_launch(shell, &full, "pwsh.exe"), wl(&[shell], Some("--version")));
+            assert_eq!(build_windows_launch(shell, shell, "pwsh.exe"), wl(&[shell], None), "no arguments, no tail");
         }
     }
 
     #[test]
-    fn passthrough_detection_uses_the_file_stem_of_a_path() {
-        assert_eq!(build_cmd_line(r"C:\Windows\System32\cmd.exe", "x", "pwsh.exe"), "x");
+    fn passthrough_detection_uses_the_file_stem_of_the_program() {
+        assert_eq!(
+            build_windows_launch(r"C:\Windows\System32\cmd.exe", r"C:\Windows\System32\cmd.exe /k", "pwsh.exe"),
+            wl(&[r"C:\Windows\System32\cmd.exe"], Some("/k"))
+        );
+        let quoted = r#""C:\Program Files\PowerShell\7\pwsh.exe""#;
+        assert_eq!(
+            build_windows_launch(quoted, &format!("{quoted} -NoLogo"), "powershell.exe"),
+            wl(&[r"C:\Program Files\PowerShell\7\pwsh.exe"], Some("-NoLogo"))
+        );
+        assert!(is_passthrough_shell("cmd /k"), "the program is the first word");
+        assert!(!is_passthrough_shell("claude --x"));
+        assert!(!is_passthrough_shell(""));
     }
 
     #[test]
-    fn non_shell_command_is_wrapped_in_pwsh() {
-        assert_eq!(build_cmd_line("claudelocal", "claudelocal", "pwsh.exe"), "pwsh.exe -NoExit -Command claudelocal");
+    fn split_program_follows_createprocess() {
+        assert_eq!(split_program("cmd /c echo hi"), ("cmd", "/c echo hi"));
+        assert_eq!(split_program(r#"  "C:\a b\x.exe"   -y "z""#), (r"C:\a b\x.exe", r#"-y "z""#));
+        assert_eq!(split_program(r#""unterminated"#), ("unterminated", ""));
+        assert_eq!(split_program("\tx"), ("x", ""));
+        assert_eq!(split_program(""), ("", ""));
     }
 
     #[test]
-    fn non_shell_command_falls_back_to_windows_powershell() {
-        assert_eq!(build_cmd_line("claudelocal", "claudelocal", "powershell.exe"), "powershell.exe -NoExit -Command claudelocal");
+    fn a_shell_gets_what_the_user_typed_quotes_and_all() {
+        for args in TYPED_ARGS {
+            let full = format!("cmd {args}");
+            let l = build_windows_launch("cmd", &full, "pwsh.exe");
+            assert_eq!(l.argv, ["cmd"]);
+            assert_eq!(l.verbatim_tail.as_deref().unwrap_or(""), args.trim_start(), "{full}");
+        }
     }
 
     #[test]
-    fn non_shell_command_with_arguments_preserves_args() {
-        assert_eq!(build_cmd_line("claude", "claude --resume abc123", "pwsh.exe"), "pwsh.exe -NoExit -Command claude --resume abc123");
+    fn non_shell_commands_are_one_powershell_script() {
+        assert_eq!(build_windows_launch("claudelocal", "claudelocal", "pwsh.exe"), wrapped("claudelocal"));
+        assert_eq!(build_windows_launch("claudework", "claudework", "pwsh.exe"), wrapped("claudework"), "a profile function");
+        assert_eq!(build_windows_launch("claude", "claude --resume abc123", "pwsh.exe"), wrapped("claude --resume abc123"));
+        assert_eq!(
+            build_windows_launch("claudelocal", "claudelocal", "powershell.exe"),
+            wl(&["powershell.exe", "-NoExit", "-Command", "claudelocal"], None)
+        );
     }
 
     #[test]
-    fn powershell_function_name_is_wrapped_so_the_profile_loads() {
-        assert_eq!(build_cmd_line("claudework", "claudework", "pwsh.exe"), "pwsh.exe -NoExit -Command claudework");
+    fn the_powershell_script_is_the_typed_line_and_survives_the_windows_command_line() {
+        for args in TYPED_ARGS {
+            let full = if args.is_empty() { "claude".to_owned() } else { format!("claude {args}") };
+            let l = build_windows_launch("claude", &full, "pwsh.exe");
+            assert_eq!(l, wrapped(&full), "PowerShell parses exactly what was typed");
+            // The PTY layer quotes each element (MSVCRT rules); pwsh's argv parser gives the
+            // script back as one argument, unchanged.
+            let line = crate::argv::join_argv(&l.argv);
+            assert_eq!(split(&line), l.argv, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_quoted_program_path_gets_the_call_operator() {
+        let full = r#""C:\Program Files\nodejs\node.exe" -e "console.log(1+1)""#;
+        assert_eq!(build_windows_launch(r#""C:\Program Files\nodejs\node.exe""#, full, "pwsh.exe"), wrapped(&format!("& {full}")));
+        assert_eq!(build_windows_launch(r"'C:\x y\a.exe'", r"'C:\x y\a.exe' b", "pwsh.exe"), wrapped(r"& 'C:\x y\a.exe' b"));
+    }
+
+    #[test]
+    fn ssh_and_wsl_carry_typed_args_into_their_shell_unchanged() {
+        for args in TYPED_ARGS {
+            let s = LaunchSpec { args: args.to_owned(), ..ssh("alice", "h", 22, "/srv/a b", "claude") };
+            let argv = split(&build_ssh_args(&s).unwrap());
+            let tail = if args.is_empty() { String::new() } else { format!(" {args}") };
+            assert_eq!(argv.last().map(String::as_str), Some(format!("cd '/srv/a b' && claude{tail}").as_str()), "{args}");
+            let w = LaunchSpec { command: "claude".into(), args: args.to_owned(), ..wsl("Ubuntu") };
+            let argv = split(&build_wsl_args(&w, None).unwrap());
+            assert_eq!(argv.last().map(String::as_str), Some(format!("claude{tail}").as_str()), "{args}");
+        }
     }
 
     // ── PwshLocatorTests ───────────────────────────────────────────────────────────────

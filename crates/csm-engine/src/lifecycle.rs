@@ -625,6 +625,7 @@ impl SpawnJob {
         let program = plan.argv.first().cloned().unwrap_or_default();
         let mut opts = SpawnOptions::new(plan.argv.into_iter().map(OsString::from).collect(), PtySize::new(self.size.cols, self.size.rows));
         opts.cwd = plan.cwd;
+        opts.verbatim_args = plan.verbatim.map(OsString::from);
         if let Some(path) = plan.path {
             opts.env.push(("PATH".into(), Some(path)));
         }

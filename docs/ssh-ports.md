@@ -69,9 +69,14 @@ files read as before. Pair it with a remote command that reattaches, such as
 `["tmux","new-session","-A","-s","main"]` and `resume: "rerun"`: the program keeps running on the
 far side and the new connection picks it up.
 
-- **When.** Only exit code **255** counts: that is ssh's own "connection lost or could not
-  connect". Any other exit (the remote program ended, you typed `exit`) leaves the session exited as
-  before, and so does every session without the flag.
+- **When.** Exit code **255** counts: that is ssh's own "connection lost or could not connect".
+  So does any code a remote command cannot give (outside 0–255): Windows OpenSSH exits **-1**
+  (0xFFFFFFFF) on "Connection closed by remote host", and a crashed ssh.exe ends with a Windows
+  status code. A code from 0 to 254 is the remote side's own end (the program ended, you typed
+  `exit`): that leaves the session exited as before, and so does every session without the flag.
+- **Reconnect now while reconnecting.** `session_reconnect` on a session that is reconnecting
+  (waiting, or running an attempt that has not stayed up a minute yet) never needs `force`: what
+  it is printing is the attempt itself, not work of its own.
 - **Reconnecting.** The session keeps its place, its pane and its screen (dimmed), and shows
   "Reconnecting… (attempt 3, next in 8 s)" in the sidebar and on the pane, with **Reconnect now**
   and **Stop retrying**. Over the remote-access wire it shows as starting.

@@ -30,7 +30,7 @@ pub enum Status {
     Asleep,
     /// The process ended by itself; the pane stays until closed or restarted.
     Exited,
-    /// An SSH session that lost its connection (ssh exited with 255) and connects again by itself
+    /// An SSH session that lost its connection (`csm_core::reconnect::ssh_connection_lost`) and connects again by itself
     /// (`ssh.reconnect`): waiting for its next attempt, or making one. The terminal stays.
     Reconnecting,
 }

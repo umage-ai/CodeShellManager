@@ -64,3 +64,21 @@ fn the_status_line_is_the_one_the_core_writes() {
     assert_eq!(n.text(2_000), "Reconnecting\u{2026} (attempt 3, next in 8 s)");
     assert_eq!(n.text(20_000), csm_core::reconnect::status_line(3, Some(0), false), "an overdue attempt never shows a negative wait");
 }
+
+#[test]
+fn the_card_is_a_strip_at_the_bottom_and_the_output_above_it_stays_visible() {
+    let (mut h, _, name) = app(ReconnectNote { attempt: 3, next_at_ms: None, held: false });
+    // One pane filling the work area.
+    h.get_by_label("Layout: Focus").click();
+    settle(&mut h);
+    let head = h.get_by_label(&format!("Pane: {name}")).rect();
+    let button = h.get_by_label(&format!("Reconnect now {name}")).rect();
+    let hint = h.get_by_label_contains("It connects again by itself").rect();
+    let screen = h.ctx.content_rect();
+    // The card is a strip along the bottom of the pane: its text sits just above its buttons, and
+    // the terminal's lines above it are not covered. (Its frame used to reach from just under the
+    // header all the way down, with the text at the top.)
+    assert!(hint.bottom() <= button.top() && button.top() - hint.bottom() < 40.0, "the hint is just above the buttons: {hint:?} {button:?}");
+    let pane_body = screen.bottom() - head.bottom();
+    assert!(hint.top() - head.bottom() > pane_body / 2.0, "the card is in the bottom half of the pane: {hint:?}, header {head:?}");
+}

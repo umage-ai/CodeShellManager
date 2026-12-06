@@ -11,6 +11,27 @@ with a native, GPU-rendered terminal (egui + wgpu over Windows ConPTY) in place 
 xterm.js, and a redesigned UI. Version numbers jump from 0.11 to 2.0 to mark the new app. It
 replaces 0.x: winget and Chocolatey upgrade it like any other release.
 
+### Quoted arguments reach the program; SSH reconnect catches real drops
+
+- **Arguments are passed as you typed them.** A session's arguments lost their quotes on the way
+  to any command run through PowerShell (Claude, node, ...): `-p "Reply with one sentence"`
+  reached Claude as `-p Reply`, and `node -e "console.log(1+1)"` was a PowerShell parse error.
+  The command line now goes to `pwsh -NoExit -Command` as one piece, so PowerShell reads your own
+  quoting, as 0.x did; a line that starts with a quoted program path
+  (`"C:\Program Files\nodejs\node.exe" ...`) gets PowerShell's `&`. A shell started directly
+  (`cmd /k ...`, `pwsh ...`, `bash ...`) gets the rest of its line exactly as typed. SSH, WSL and
+  the remote command list were already exact; tests now cover spaces, both kinds of quotes, `$`,
+  backticks and empty arguments on every path.
+- **SSH sessions with Reconnect catch drops on Windows OpenSSH.** Windows' ssh (9.5p2) exits -1,
+  not 255, on "Connection closed by remote host", so a dropped session ended instead of
+  reconnecting. Any code a remote command cannot give (outside 0-255) now counts as a lost
+  connection, as 255 does; a remote exit from 0 to 254 (you typed `exit`) still ends the session.
+- **Reconnect now works while an attempt prints.** It was refused as "busy (producing output)"
+  unless forced; a session that is reconnecting is no longer busy for it.
+- **The exit and reconnect cards are a strip at the bottom of the pane.** They covered the whole
+  pane, hiding the output they say is kept. An SSH session waiting its turn to start says
+  "Connecting to ...", and `session_new` names the remote command an SSH session runs, not `claude`.
+
 ### Upgrading while the app runs no longer asks for a reboot
 
 - **The installer now waits for the app to close.** Installing, upgrading or uninstalling while

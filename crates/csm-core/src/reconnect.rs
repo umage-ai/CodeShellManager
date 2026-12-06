@@ -10,9 +10,25 @@
 /// for every attempt after that.
 pub const BACKOFF_UNITS: [u64; 7] = [1, 2, 4, 8, 16, 30, 60];
 
-/// The exit code that means "ssh lost the connection or could not make it" (ssh's own 255). Any
-/// other code (0 after tmux detached or `exit`, a remote program's own code) is a real end.
+/// The exit code that means "ssh lost the connection or could not make it" (ssh's own 255).
 pub const SSH_CONNECTION_LOST: i32 = 255;
+
+/// Whether ssh ending with `code` means the connection was lost (or never made), rather than the
+/// remote command ending by itself.
+///
+/// A remote command's status reaches us through ssh as 0..=255 (POSIX exit statuses are 8 bits),
+/// so 0..=254 is the remote side's own end: 0 after `exit` or a tmux detach, 1, 127, 130 after
+/// Ctrl+C, and so on. 255 is ssh's own "connection failed or was lost". A code outside 0..=255
+/// cannot come from the remote side at all: it is the ssh client itself failing. Windows OpenSSH
+/// (9.5p2) exits -1 (0xFFFFFFFF) on "Connection closed by remote host" mid-session, and a crashed
+/// ssh.exe ends with an NTSTATUS (negative as i32); those count as lost too. No code (`None`: the
+/// status could not be read) is not evidence of a lost connection.
+///
+/// A remote program that itself exits 255 looks exactly like a drop; that ambiguity is ssh's, and
+/// reconnecting a session that opted in is the harmless side to err on.
+pub fn ssh_connection_lost(code: Option<i32>) -> bool {
+    code.is_some_and(|c| !(0..SSH_CONNECTION_LOST).contains(&c))
+}
 
 /// A wall-clock gap between two observations longer than this means the machine slept (or the
 /// clock jumped; a reconnect is harmless either way).
@@ -44,7 +60,7 @@ pub struct Retry {
 }
 
 impl Retry {
-    /// The connection dropped (ssh exited with 255) at `now`. The next attempt is due after its
+    /// The connection dropped ([`ssh_connection_lost`]) at `now`. The next attempt is due after its
     /// backoff step (`unit_ms` is one unit: 1000 in the app). An attempt that had stayed up for
     /// [`STABLE_MS`] (scaled by `unit_ms / 1000`) was a working connection, so the backoff starts
     /// again.
@@ -132,6 +148,19 @@ pub fn status_line(attempt: u32, wait_ms: Option<u64>, held: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[allow(clippy::cast_possible_wrap)]
+    fn a_lost_connection_is_255_or_a_code_no_remote_command_can_give() {
+        // Windows OpenSSH's "Connection closed by remote host" is exit code 0xFFFFFFFF.
+        for c in [255, -1, u32::MAX as i32, i32::MIN, 256, 0xC000_0005_u32 as i32] {
+            assert!(ssh_connection_lost(Some(c)), "{c}");
+        }
+        for c in [0, 1, 2, 126, 127, 130, 137, 143, 254] {
+            assert!(!ssh_connection_lost(Some(c)), "{c}: the remote side ended by itself");
+        }
+        assert!(!ssh_connection_lost(None), "an unknown status is not a drop");
+    }
 
     #[test]
     fn the_backoff_doubles_to_thirty_then_sixty_and_stays() {

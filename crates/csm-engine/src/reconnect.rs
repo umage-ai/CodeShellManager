@@ -2,10 +2,12 @@
 //! "Reconnect"). The pure rules (the backoff, the retry state, wake detection) are in
 //! `csm_core::reconnect`; this is the engine side, all of it on the engine thread:
 //!
-//! - ssh exiting with 255 (the connection is gone or could not be made) on such a session, when
-//!   nobody closed, slept or restarted it, puts it in the **reconnecting** state instead of
-//!   `exited`: its terminal and scrollback stay, and it relaunches after 1, 2, 4, 8, 16, 30 and
-//!   60 seconds, then every 60 seconds. Any other exit code ends it as before.
+//! - ssh ending with 255, or with a code no remote command can give (Windows OpenSSH exits -1 on
+//!   "Connection closed by remote host"; `csm_core::reconnect::ssh_connection_lost`), on such a
+//!   session, when nobody closed, slept or restarted it, puts it in the **reconnecting** state
+//!   instead of `exited`: its terminal and scrollback stay, and it relaunches after 1, 2, 4, 8,
+//!   16, 30 and 60 seconds, then every 60 seconds. Any other exit code (0 after `exit`, a remote
+//!   program's own code) ends it as before.
 //! - The engine tick reads the wall clock every few seconds; a jump of more than 30 seconds means
 //!   the machine slept, and every reconnect session (waiting, connecting or connected) gets a
 //!   fresh connection at once, instead of waiting for ssh's keepalive to notice. No OS hooks, no
@@ -21,7 +23,7 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 use csm_core::models::SessionKind;
-use csm_core::reconnect::{Retry, SSH_CONNECTION_LOST, STABLE_MS};
+use csm_core::reconnect::{Retry, STABLE_MS, ssh_connection_lost};
 use serde::Serialize;
 
 use crate::engine::Ctx;
@@ -81,7 +83,7 @@ pub(crate) fn view(state: &State, id: &str) -> Option<ReconnectView> {
 /// From `on_exited`: the process of a live session ended by itself with `code`. True when the
 /// session now waits to reconnect; false when it stays exited (and any retry state goes).
 pub(crate) fn on_exit(state: &mut State, id: &str, code: Option<i32>) -> bool {
-    let lost = code == Some(SSH_CONNECTION_LOST);
+    let lost = ssh_connection_lost(code);
     if !lost || !wants(state, id) || state.rt.shutting_down || state.rt.restarting.contains(id) || state.rt.reconnect_stopped.contains(id) {
         state.rt.reconnect.remove(id);
         return false;
@@ -89,7 +91,7 @@ pub(crate) fn on_exit(state: &mut State, id: &str, code: Option<i32>) -> bool {
     let unit = unit_ms(state);
     let r = state.rt.reconnect.entry(id.to_owned()).or_default();
     r.dropped(mono_ms(), unit);
-    log::info!("session {id}: ssh lost the connection; reconnect attempt {} in {} ms", r.attempt, r.wait_ms(mono_ms()).unwrap_or(0));
+    log::info!("session {id}: ssh lost the connection (exit {code:?}); reconnect attempt {} in {} ms", r.attempt, r.wait_ms(mono_ms()).unwrap_or(0));
     true
 }
 
