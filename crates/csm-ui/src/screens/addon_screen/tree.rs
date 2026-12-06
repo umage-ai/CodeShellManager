@@ -97,7 +97,11 @@ pub(super) fn node(ui: &mut Ui, cx: &mut Cx<'_>, n: &Node) {
                 Align::End => egui::Align::Max,
                 Align::Start => egui::Align::Min,
             };
-            ui.with_layout(Layout::left_to_right(valign).with_main_wrap(true), |ui| {
+            // One control's height to start with, as `horizontal_wrapped` does: `with_layout` gave
+            // the row all the height left and centred its children in it, so a centred row in a
+            // column pushed everything after it out of view. Wrapped lines still grow it.
+            let start = vec2(ui.available_width(), size::CONTROL);
+            ui.allocate_ui_with_layout(start, Layout::left_to_right(valign).with_main_wrap(true), |ui| {
                 ui.spacing_mut().item_spacing.x = gap_px(s.gap);
                 ui.set_row_height(size::CONTROL);
                 for c in &s.children {
@@ -356,11 +360,27 @@ fn button(ui: &mut Ui, cx: &mut Cx<'_>, key: &str, b: &csm_core::addons::screen:
         _ => resp,
     };
     if enabled && resp.clicked() {
-        match &b.bind {
-            Bind::Event => cx.event(key, EventKind::Click, Value::Null),
-            Bind::Action(a) => cx.out.push(Out::Tool { tool: a.tool.clone(), params: a.params.clone(), confirm: a.policy == ActionPolicy::Confirm }),
-            Bind::Inert => {}
+        press(cx, key, b);
+    }
+}
+
+/// Whether a button can be pressed: bound to something CSM allows, and not disabled.
+fn pressable(b: &csm_core::addons::screen::Button) -> bool {
+    !b.disabled
+        && match &b.bind {
+            Bind::Inert => false,
+            Bind::Action(a) => !matches!(a.policy, ActionPolicy::Refused(_)),
+            Bind::Event => true,
         }
+}
+
+/// What a click on a pressable button does: a `click` event, or its tool (asking first where the
+/// policy says so).
+fn press(cx: &mut Cx<'_>, key: &str, b: &csm_core::addons::screen::Button) {
+    match &b.bind {
+        Bind::Event => cx.event(key, EventKind::Click, Value::Null),
+        Bind::Action(a) => cx.out.push(Out::Tool { tool: a.tool.clone(), params: a.params.clone(), confirm: a.policy == ActionPolicy::Confirm }),
+        Bind::Inert => {}
     }
 }
 
@@ -578,7 +598,19 @@ fn list(ui: &mut Ui, cx: &mut Cx<'_>, key: &str, items: &[ListItem], selected: O
                 icons::paint(ui, Rect::from_min_size(pos2(x, rect.center().y - icon::LG / 2.0), vec2(icon::LG, icon::LG)), &item.icon, icon::LG, t.muted);
                 x += icon::LG + space::SM;
             }
-            let right = row_badges(ui, &t, rect, &item.badges);
+            // The item's action buttons, at the right end; the badges go left of them. Drawn after
+            // the row, so a click on a button is the button's, not the row's.
+            let mut badge_rect = rect;
+            if !item.actions.is_empty() {
+                let area = Rect::from_min_max(pos2(x, rect.min.y), pos2(rect.max.x - space::SM, rect.max.y));
+                let mut strip = ui.new_child(UiBuilder::new().max_rect(area).layout(Layout::right_to_left(egui::Align::Center)));
+                strip.spacing_mut().item_spacing.x = space::XS;
+                for a in item.actions.iter().rev() {
+                    node(&mut strip, cx, a);
+                }
+                badge_rect.max.x = strip.min_rect().min.x;
+            }
+            let right = row_badges(ui, &t, badge_rect, &item.badges);
             let w = (right - x - space::SM).max(0.0);
             if item.subtitle.is_empty() {
                 widgets::paint_text(ui, pos2(x, rect.center().y), Align2::LEFT_CENTER, &visible(&item.title), theme::medium(text::BODY), t.fg, w);
@@ -587,8 +619,19 @@ fn list(ui: &mut Ui, cx: &mut Cx<'_>, key: &str, items: &[ListItem], selected: O
                 widgets::paint_text(ui, pos2(x, rect.center().y + space::SM), Align2::LEFT_CENTER, &visible(&item.subtitle), theme::regular(text::CAPTION), t.muted, w);
             }
             named(&resp, WidgetType::Button, format!("Item: {}", item.title));
-            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            if resp.clicked() {
                 cx.event(key, EventKind::Select, json!({"key": item.key}));
+            }
+            // A double-click presses the row's first action that can be pressed (its main one:
+            // Open, Focus). The select of the first click has gone already.
+            if resp.double_clicked()
+                && let Some((k, b)) = item.actions.iter().find_map(|a| match &a.kind {
+                    Kind::Button(b) if pressable(b) => Some((a.key.as_deref().unwrap_or_default(), b)),
+                    _ => None,
+                })
+            {
+                press(cx, k, b);
             }
         }
     });

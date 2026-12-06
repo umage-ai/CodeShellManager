@@ -329,6 +329,20 @@ fn invisible_characters_are_drawn_as_visible_markers() {
     assert!(events(&handle).is_empty());
 }
 
+/// A centred `row` is one line high: it used to take all the height left and centre its children
+/// in it, which pushed whatever came after it (the NEXUS screen's tabs, its Claude login) out of view.
+#[test]
+fn a_centred_row_is_one_line_high_and_what_follows_stays_in_view() {
+    let (h, _) = app_with_screen(json!({"type": "column", "children": [
+        {"type": "row", "align": "center", "children": [{"type": "button", "key": "a", "label": "In the row", "event": true}, {"type": "text", "text": "beside it"}]},
+        {"type": "row", "align": "end", "children": [{"type": "text", "text": "an end row"}]},
+        {"type": "text", "text": "after the rows"}
+    ]}));
+    let row = h.get_by_label("In the row").rect();
+    let after = h.get_by_label("after the rows").rect();
+    assert!(after.min.y - row.max.y < 120.0, "the text after two rows is right below them: {row:?} then {after:?}");
+}
+
 #[test]
 fn unknown_widgets_draw_as_a_small_unsupported_box() {
     let (h, _) = app_with_screen(json!({"type": "column", "children": [{"type": "hologram", "patch": "x"}, {"type": "text", "text": "after"}]}));

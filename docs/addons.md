@@ -345,7 +345,7 @@ CSM sends is the handshake:
 
 ```
 -> {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"api":1,"csm_version":"0.0.1",
-    "capabilities":{"caller":1,"data_dir":1,"standing_calls":1,"screens":1},"data_dir":null}}
+    "capabilities":{"caller":1,"data_dir":1,"standing_calls":1,"screens":2,"status":1},"data_dir":null}}
 <- {"jsonrpc":"2.0","id":1,"result":{"api":1,"name":"Echo test","tools":[
       {"id":"echo-test.echo","title":"Echo","summary":"Returns its arguments",
        "input_schema":{"type":"object"},"effects":[]},
@@ -356,7 +356,9 @@ CSM sends is the handshake:
 - `api` must be 1 (`PROTOCOL_API`). Another value refuses the plugin.
 - `capabilities` is an object of feature name to version, so a plugin can tell what this CSM does:
   `caller` (`tools/call` carries `caller`), `data_dir` (the data folder below), `standing_calls`
-  (`[process] calls`), `screens` (the add-on may declare screens; see Screens below). Names are only ever added; ignore the ones you do not know. A CSM that
+  (`[process] calls`), `screens` (the add-on may declare screens; see Screens below; version 2
+  adds a `list` item's `actions`), `status` (`csm/status`). Names are only ever added and
+  versions only go up; ignore the ones you do not know. A CSM that
   predates one leaves it out, so check before relying on it.
 - `data_dir` is the add-on's own folder, `<state folder>/addon-data/<id>/`, which CSM creates when
   the process starts. It is a string only for an add-on that declared `stores_data` and only when
@@ -804,8 +806,9 @@ later work.
   `icon` names an icon from CSM's own set (an unknown one draws none). `scope` is `project`,
   `session` or `global` (the default): it decides which context the screen needs when it is opened.
 - At most 4 screens. A bad entry is dropped and listed in `problems` (`plugin_status`).
-- The screens are offered while the process runs, in the palette ("Open <title>") and in
-  `screen_list`. They go away when it stops.
+- The screens are offered while the process runs, in the palette ("Open <title>"), as an
+  **Open <title>** button on the add-on's row in Settings > Add-ons (which the title bar's add-on
+  status dot opens), and in `screen_list`. They go away when it stops.
 
 CSM sends `screen/open` as a **request**; the plugin has 10 seconds to answer with
 `{"rev": 1, "root": {...}}`. Until then the tab shows a spinner; after that, "<add-on> did not
@@ -943,7 +946,7 @@ required child, a duplicate key or a cap breach refuses the tree. `tone` is
 | `text_input` | `key`, `value`, `placeholder`, `multiline?`, `max_len` (up to 16 KiB), `submit_label?`, `on_change?`, `reset?`, `secret?` (see below) |
 | `checkbox` | `key`, `label`, `checked` |
 | `select`, `segmented` | `key`, `options: [{value, label}]` (up to 200), `selected` |
-| `list` | `key`, `items: [{key, title, subtitle?, icon?, badges?}]` (up to 20,000, virtualised), `selected?` |
+| `list` | `key`, `items: [{key, title, subtitle?, icon?, badges?, actions?}]` (up to 20,000, virtualised), `selected?`. `actions` (`screens` 2): up to 3 buttons drawn at the row's right end (badges left of them), with the usual button rules; their keys are the tree's and they count as nodes. A double-click on the row presses its first enabled action (after the `select` of the first click). An older CSM ignores `actions`, so keep the same buttons where the selection shows them |
 | `file_list` | `key`, `files: [{path, status?: M A D R C U ?, old_path?, badges?}]` (up to 20,000), `view: "tree"` (default) or `"flat"`, `selected?`: CSM builds the folder tree from the paths; folders fold locally |
 | `qr` | `text` (1 to 1024 bytes, no control characters: the code is drawn from it and the text is not kept), `label?` (the caption under the code and its accessible name), `size?` (`sm`, `md` (default) or `lg`). A bad `text` draws a notice in the code's place; the rest of the screen is unaffected. The code is at least medium error correction, dark on light in both themes, with its quiet zone drawn |
 
