@@ -227,6 +227,7 @@ pub fn build(tools: &[ToolInfo], note: Option<&str>) -> Command {
         )
         .subcommand(Command::new("events").about("Print engine events from the running app as JSON lines until interrupted"))
         .subcommand(attach_command())
+        .subcommand(crate::install_close::command())
         .subcommand(
             Command::new("setup")
                 .about("Connect `csm mcp` to Claude Code, Claude Desktop, Codex and Cursor (comments kept, backup made, verified)")
