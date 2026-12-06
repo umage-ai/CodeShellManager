@@ -6,6 +6,7 @@
 
 pub mod args;
 mod attach_cmd;
+pub mod install_close;
 mod run;
 mod setup_cmd;
 

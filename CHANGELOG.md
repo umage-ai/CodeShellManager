@@ -11,6 +11,23 @@ with a native, GPU-rendered terminal (egui + wgpu over Windows ConPTY) in place 
 xterm.js, and a redesigned UI. Version numbers jump from 0.11 to 2.0 to mark the new app. It
 replaces 0.x: winget and Chocolatey upgrade it like any other release.
 
+### Upgrading while the app runs no longer asks for a reboot
+
+- **The installer now waits for the app to close.** Installing, upgrading or uninstalling while
+  CodeShellManager runs shows "Closing CodeShellManager..." and waits (up to 4 minutes; with many
+  Claude sessions the shutdown board can take a minute or two) until the app has quit, before
+  Windows Installer looks for files in use. Before, it asked the app to quit without waiting, so
+  the files were still in use and the install ended asking for a reboot.
+- **`csm mcp` servers are closed too.** Each Claude Code (Codex, Cursor, Claude Desktop) session
+  using CSM's MCP server runs a `csm.exe` from the install folder, which also forced a reboot. The
+  installer now ends those (their client starts them again when a tool is next used), and, once
+  the app is gone, remote windows and add-on programs from the install folder.
+- Only processes running from **this** install's folder are touched: a beta install never closes
+  the stable app or its MCP servers, nor the reverse. The app itself is never killed: if it is
+  still running after the wait, the installer's own "files in use" dialog names it. Silent
+  installs (`msiexec /qn`, winget, Chocolatey) do the same. The helper is `csm installer-close`
+  (hidden; for the installer).
+
 ### Terminal font picker (#193)
 
 - **Pick the terminal font in Settings → Appearance → Terminal.** The list shows the fonts

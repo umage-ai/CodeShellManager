@@ -132,7 +132,7 @@ Nothing here runs without the maintainer's say-so. Tags are created by hand.
      check it now names `...\umage.ai\CodeShellManager\csm.exe` (a `.csm-backup` was made), or run
      `csm doctor`. The sign-in (autostart) entry, if the person had turned it on, names the new exe.
    - `echo %PATH%` has `C:\Program Files\umage.ai\CodeShellManager` and no `...\umage\...` entry.
-   - **upgrade while running:** with the app open (a few sessions, one a Claude session), install the next build's MSI (also by `msiexec /i ... /qn`). Expect: the app quits by itself within about a minute and its sessions come back asleep next start; the new files are in place without a reboot prompt; the sign-in entry (if on) names the new exe. Repeat with the app minimized to the tray, and with a beta running while the stable MSI installs (the beta is removed). If `csm app_quit` cannot reach the app from the installer's context (a silent install by a service account), the 60 s fallback and the files-in-use handling apply: record which happened.
+   - **upgrade while running:** the VM test plan in "Upgrading while the app runs" below.
    - the installer has no "choose folder" page (it installs to `C:\Program Files\umage.ai\...` only: that folder goes on the system PATH, so it must not be user-chosen).
    - the sign-in entry: stable uses the Run value `CodeShellManager`, beta `CodeShellManager-Beta`; a copy of the app (portable, dev build) does not take over a working entry.
 3. Final: tag `v2.0.0`. The release is a normal release, marked latest.
@@ -325,6 +325,96 @@ zip, the release workflow's staging and signing lists, and the repository; one l
 
 Release notes text for the upgrade: "CSM 2 installs under `C:\Program Files\umage.ai\`; taskbar
 pins to the old app need re-pinning."
+
+## Upgrading while the app runs
+
+Windows Installer decides at `InstallValidate` which files are in use (Restart Manager). A file
+that is still in use when it is replaced (`InstallFiles`) or removed (the old product's removal,
+`RemoveExistingProducts`, right after `InstallValidate`) is swapped at the next boot, and the
+install ends asking for a reboot. That is what happened up to this change, for three reasons:
+
+1. The old custom action started `csm app_quit` with `asyncNoWait`: it never waited, so a quit
+   that takes a minute (70 Claude sessions closing 4 at a time) was still running when the files
+   were replaced.
+2. Every Claude Code (Codex, Cursor, Claude Desktop) session with CSM's MCP server keeps a
+   `csm.exe mcp` running **from the install folder**. These have no window, so the FilesInUse /
+   MsiRMFilesInUse dialog has nothing to list, and nothing closes them: the install goes straight
+   to "reboot required". Remote windows (`codeshell.exe --remote`, separate processes that outlive
+   the app by design) and the add-on programs hold files the same way.
+3. The action ran the **installed** `csm.exe` (`FileRef`), which on an upgrade is the old build
+   and itself a file of the install folder.
+
+What the MSI does now (`installer/CodeShellManager2.wxs`, action `CloseRunningApp`, before
+`InstallValidate`, on install, upgrade, repair and uninstall alike): it runs the **new** `csm.exe`
+from its Binary table (a temp copy) as `csm installer-close --timeout 240 --dir "<install
+folder>." --dir "<pre-umage.ai folder>."`, synchronously, with the progress text "Closing
+CodeShellManager...". The command (`apps/csm-cli/src/install_close.rs`):
+
+- asks each instance of **this channel's** app (the IPC app id compiled into this csm) whose
+  `codeshell.exe` is in one of the folders to quit (`app_quit`, the normal quit with the shutdown
+  board), and waits until those processes have exited; at 80% of the timeout it asks once more
+  with `force: true` (stop waiting for sessions; the state is still saved);
+- then ends `csm.exe` processes running from the folders (MCP servers: they keep no state and
+  their clients start them again on demand) and, only when no app from the folders is left,
+  remote windows, `csm-session-summary.exe`, `csm-review.exe` and orphaned `OpenConsole.exe`. It
+  scans a few times for about 5 s, since a client may start a new `csm mcp` at once;
+- never ends the app itself. An app still running at the timeout (or one the command cannot reach:
+  another user's, or one started by a service account) is left to Windows Installer: the
+  FilesInUse dialog lists it in a full-UI install, and Restart Manager shuts it down in a silent
+  one (`/qn` always uses Restart Manager). A reboot request then means something really held a
+  file;
+- always exits 0, so it never fails an install.
+
+Channel safety: a process is touched only when its image path is directly in one of the `--dir`
+folders (never by name alone), and an app only when it is also this channel's IPC instance. A
+beta install never closes the stable app or its MCP servers, nor the reverse, and a `--clean` or
+dev build running from elsewhere is never touched. When the stable MSI removes a beta, the beta's
+own uninstall sequence runs its own helper, which closes the beta app (builds from this change on).
+
+The runtime folder that lists running instances is found with the known-folder API for the
+installing user, not `%LOCALAPPDATA%`, which a custom action may inherit from the installer service.
+
+Nothing hides a real problem: no `REBOOT=ReallySuppress` in the MSI (Chocolatey's `/norestart`
+only defers a reboot that is still reported as exit code 3010), and `MSIRMSHUTDOWN` is left at
+its default (Restart Manager does not force-kill an app that refuses to close).
+
+The first upgrade from a build before this change also runs the new helper (it comes from the new
+MSI), so it benefits at once; only the old product's own uninstall sequence still carries the old
+`asyncNoWait` action, which is harmless.
+
+### VM test plan (needs a person; never on a working machine)
+
+Use a VM snapshot with Claude Code installed and `csm setup` done. For each run, note the
+installer's exit code (`echo %ERRORLEVEL%`, 0 expected; 3010 means a reboot was requested), whether
+any dialog or reboot prompt appeared, and keep a verbose log (`msiexec ... /l*v install.log`;
+search it for `CloseRunningApp`, `RESTART MANAGER` and `Reboot`).
+
+1. **Upgrade with the app running, 10+ sessions.** Install build N, start it, open 10+ sessions
+   (some Claude, some shells), with 3+ Claude sessions that have used a `csm` MCP tool (check
+   Task Manager: several `csm.exe` from the install folder). Run build N+1's MSI with full UI.
+   Expect: "Closing CodeShellManager..." while the shutdown board runs, no FilesInUse dialog, no
+   reboot prompt, exit code 0; the new files in place; next start restores the sessions asleep.
+   In the Claude sessions, the next `csm` tool call works (reconnect with `/mcp` if the Claude Code
+   version does not restart the server by itself: record which).
+2. **Many Claude sessions (the timeout).** As 1 with 30+ Claude sessions busy. Expect the wait to
+   last as long as the board does (up to 240 s, with a forced quit at about 190 s), then no reboot
+   prompt.
+3. **Silent, winget-style.** As 1 with `msiexec /i <msi> /qn /norestart` from an elevated prompt
+   (and once through `winget install --manifest` if a local manifest is at hand). Expect exit code 0.
+4. **Beta beside stable.** Install stable and beta, run both with sessions and `csm mcp` servers
+   of each (`csm setup` from each folder into two different clients, or check Task Manager paths).
+   Upgrade the beta: only the beta closes; the stable app, its sessions and its `csm.exe` keep
+   running. Then upgrade the stable channel with an rc (which removes the beta): the stable app
+   closes; record whether the running beta closed without a reboot prompt (only if the installed
+   beta was built from this change on).
+5. **Uninstall while running.** With the app running (sessions, a remote window if a paired office
+   is available, `csm mcp` servers): uninstall from Settings > Apps, and once with
+   `msiexec /x <msi> /qn`. Expect the app to quit, the folder to be gone, no reboot prompt.
+6. **App that does not close.** Start the app, leave a dialog that blocks quitting if there is one,
+   or start a second user's app from the same folder (fast user switching). Expect: after the
+   timeout, the FilesInUse dialog lists CodeShellManager (full UI); never a silent reboot request.
+7. **Upgrade from a build before this change.** Install the last beta, run it with sessions and
+   `csm mcp` servers, then install a build with this change: same expectations as 1.
 
 ## Update check
 
