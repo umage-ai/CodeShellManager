@@ -143,7 +143,55 @@ impl From<&SessionView> for wire::SessionView {
             open_with: s.open_with.iter().map(wire::OpenWithTarget::from).collect(),
             subagents_running: s.subagents_running,
             subagents_total: s.subagents_total,
+            subagents: s.subagents.as_deref().map(subagents_report),
         }
+    }
+}
+
+/// The Board's subagent report, field by field (the wire mirror has the same JSON).
+fn subagents_report(r: &csm_core::subagents::SubagentsReport) -> wire::SubagentsReport {
+    use csm_core::subagents::AgentState;
+    wire::SubagentsReport {
+        agents: r
+            .agents
+            .iter()
+            .map(|a| wire::Subagent {
+                id: a.id.clone(),
+                label: a.label.clone(),
+                kind: a.kind.clone(),
+                model: a.model.clone(),
+                run: a.run.clone(),
+                phase: a.phase.clone(),
+                state: match a.state {
+                    AgentState::Running => wire::AgentState::Running,
+                    AgentState::Stale => wire::AgentState::Stale,
+                    AgentState::Done => wire::AgentState::Done,
+                },
+                started_ms: a.started_ms,
+                last_ms: a.last_ms,
+                requests: a.requests,
+                tokens: a.tokens,
+                cost_usd: a.cost_usd,
+            })
+            .collect(),
+        runs: r
+            .runs
+            .iter()
+            .map(|w| wire::WorkflowRun {
+                id: w.id.clone(),
+                phases: w.phases.iter().map(|p| wire::PhaseProgress { name: p.name.clone(), done: p.done, total: p.total, running: p.running }).collect(),
+                done: w.done,
+                total: w.total,
+                running: w.running,
+                last_ms: w.last_ms,
+            })
+            .collect(),
+        omitted: r.omitted,
+        running: r.running,
+        stale: r.stale,
+        done: r.done,
+        total_tokens: r.total_tokens,
+        total_cost_usd: r.total_cost_usd,
     }
 }
 
@@ -283,5 +331,44 @@ mod tests {
             let back: wire::Event = serde_json::from_value(engine).unwrap();
             assert_eq!(back, converted, "{e:?} reads back");
         }
+    }
+
+    /// The Board's subagent report goes over as the same JSON the engine's own report has, so a
+    /// remote window's Board lists what the office's does.
+    #[test]
+    fn the_subagent_report_serialises_like_the_engine() {
+        use csm_core::subagents::{AgentState, PhaseProgress, Subagent, SubagentsReport, WorkflowRun};
+        let agent = |id: &str, state| Subagent {
+            id: id.into(),
+            label: format!("label {id}"),
+            kind: "workflow-subagent".into(),
+            model: Some("sonnet".into()),
+            run: Some("wf".into()),
+            phase: Some("Build".into()),
+            state,
+            started_ms: Some(10),
+            last_ms: None,
+            requests: 2,
+            tokens: 300,
+            cost_usd: None,
+        };
+        let r = SubagentsReport {
+            agents: vec![agent("a", AgentState::Running), agent("b", AgentState::Stale), agent("c", AgentState::Done)],
+            runs: vec![WorkflowRun {
+                id: "wf".into(),
+                phases: vec![PhaseProgress { name: "Build".into(), done: 1, total: 3, running: 1 }],
+                done: 1,
+                total: 3,
+                running: 1,
+                last_ms: Some(20),
+            }],
+            omitted: 1,
+            running: 1,
+            stale: 1,
+            done: 1,
+            total_tokens: 900,
+            total_cost_usd: 0.5,
+        };
+        assert_eq!(serde_json::to_value(&r).unwrap(), serde_json::to_value(subagents_report(&r)).unwrap());
     }
 }

@@ -1,4 +1,4 @@
-//! `layout` tools: group view and rail tab, a layout per group, pins, the inspector and the
+//! `layout` tools: group view and rail tab, a layout per group, the inspector and the
 //! inbox panel. All UI state (persisted so the app reopens as it was).
 
 use csm_core::models::{
@@ -7,7 +7,7 @@ use csm_core::models::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{current, find, find_group};
+use super::{current, find_group};
 use crate::engine::{Ctx, Reply};
 use crate::snapshot::{self, GroupView};
 use crate::tool::{Effects, ToolError, ToolOutput, ToolSpec, Toolset, empty_schema, parse_params, schema_of};
@@ -50,7 +50,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         t(
             "layout_get",
             "Current layout",
-            "A group's layout (default: the one shown now): mode, grid size, pinned sessions.",
+            "A group's layout (default: the one shown now): mode, grid size, the Free arrangement, minimized and maximized panes.",
             Effects::READ_ONLY,
             schema_of::<LayoutGetParams>,
             layout_get,
@@ -58,7 +58,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         t(
             "layout_set",
             "Change layout…",
-            "Set a group's layout: mode focus, side (pinned side by side), overview, grid (preset 1, 2, 4x1, 6x1, 2x2, 3x2, 6x2, 3x3, or cols x rows; a custom size is remembered for the Grid menu, newest first, at most 6), free, or board (sessions as cards by status, beside the tasks).",
+            "Set a group's layout: mode focus, side (side by side: up to 4 panes, in list order), overview, grid (preset 1, 2, 4x1, 6x1, 2x2, 3x2, 6x2, 3x3, or cols x rows; a custom size is remembered for the Grid menu, newest first, at most 6), free, or board (sessions as cards by status, beside the tasks).",
             Effects::UI,
             schema_of::<LayoutSetParams>,
             layout_set,
@@ -71,8 +71,6 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             schema_of::<GridForgetParams>,
             grid_preset_forget,
         ),
-        t("layout_pin", "Pin side by side", "Pin a session into the side-by-side layout.", Effects::UI, schema_of::<PinParams>, layout_pin),
-        t("layout_unpin", "Unpin", "Remove a session from the side-by-side layout.", Effects::UI, schema_of::<PinParams>, layout_unpin),
         t(
             "inspector_show",
             "Show inspector…",
@@ -165,15 +163,6 @@ impl From<ModeParam> for LayoutMode {
             ModeParam::Board => LayoutMode::Board,
         }
     }
-}
-
-#[derive(Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct PinParams {
-    session_id: String,
-    /// Group id or `all`. Default: the layout shown now.
-    #[serde(default)]
-    group: Option<String>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema, Clone, Copy)]
@@ -384,33 +373,6 @@ fn layout_set(ctx: &mut Ctx<'_>, params: Value) -> Reply {
     ctx.state.persist();
     let custom = ctx.state.app.ui.custom_grids.clone();
     Ok(ToolOutput::new("Layout changed.", json!({"key": key, "layout": l, "custom_grids": custom})))
-}
-
-fn layout_pin(ctx: &mut Ctx<'_>, params: Value) -> Reply {
-    let p: PinParams = parse_params(params)?;
-    find(ctx.state, &p.session_id)?;
-    let key = key_of(ctx, p.group.as_deref())?;
-    let l = ctx.state.app.ui.layouts.entry(key.clone()).or_default();
-    if !l.pinned.contains(&p.session_id) {
-        l.pinned.push(p.session_id.clone());
-    }
-    let pinned = l.pinned.clone();
-    ctx.state.persist();
-    Ok(ToolOutput::new("Pinned.", json!({"key": key, "pinned": pinned})))
-}
-
-fn layout_unpin(ctx: &mut Ctx<'_>, params: Value) -> Reply {
-    let p: PinParams = parse_params(params)?;
-    let key = key_of(ctx, p.group.as_deref())?;
-    let pinned = match ctx.state.app.ui.layouts.get_mut(&key) {
-        Some(l) => {
-            l.pinned.retain(|s| *s != p.session_id);
-            l.pinned.clone()
-        }
-        None => Vec::new(),
-    };
-    ctx.state.persist();
-    Ok(ToolOutput::new("Unpinned.", json!({"key": key, "pinned": pinned})))
 }
 
 fn inspector_show(ctx: &mut Ctx<'_>, params: Value) -> Reply {

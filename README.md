@@ -86,11 +86,19 @@ Each group remembers its own layout. Switch from the bar above the panes:
 | Layout | What it shows |
 |---|---|
 | **Focus** | One session; the sidebar is the switcher. |
-| **Side by side** | The sessions you pin, tiled automatically (the default). With nothing pinned, the live sessions. |
+| **Side by side** | Up to four sessions, tiled automatically (the default). |
 | **Overview** | Every live session as a grid of live mini-terminals; click one to focus it. |
 | **Board** | Agents and tasks in columns (see below). |
 | **Grid** | Fixed presets (1, 2, 4×1, 6×1, 2×2, 3×2, 6×2, 3×3) or your own columns × rows, up to 8×8. |
-| **Free** | Free-hand tiling: drag dividers, drop a pane on another pane's edge to split it, float a pane over the canvas, or tear it off into its own window. |
+| **Free** | Free-hand tiling: starts with every session tiled; drag the dividers to resize, drop a pane on another pane's edge to split it, float a pane over the canvas, or tear it off into its own window. |
+
+**One order everywhere.** The panes show the session list's order in every layout: the first
+sessions of the list are the panes, left to right and top to bottom. To change the order, drag a
+row in the sidebar, drag a pane by its header onto another pane (they swap), or use **Move left /
+right / up / down** in the pane's Actions menu (Ctrl+Alt+Shift+Arrow). Each changes the one order,
+so the list and every layout follow. Nothing rearranges by itself: clicking a session the panes
+don't show puts it in the focused pane, and every other pane stays where it is. Free starts in list
+order and from then on keeps its own arrangement: a swap or a divider drag there changes only Free.
 
 A whole group can also move into its own window (for example a client's sessions on the second
 monitor), with its own layout; closing that window docks it back.

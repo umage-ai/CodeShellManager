@@ -52,8 +52,6 @@ pub const SESSION_FOCUS: &str = "session_focus";
 pub const MODELLED_UI: &[&str] = &[
     "view_set",
     "layout_set",
-    "layout_pin",
-    "layout_unpin",
     "inspector_show",
     "inspector_panel_set",
     "inbox_panel_set",
@@ -442,24 +440,6 @@ impl ViewOverlay {
         Ok(())
     }
 
-    fn layout_pin(&mut self, facts: &ViewFacts, p: PinParams) -> Result<(), ToolError> {
-        facts.require_session(&p.session_id)?;
-        let key = self.key_of(facts, p.group.as_deref())?;
-        let layout = self.layouts.entry(key).or_default();
-        if !layout.pinned.contains(&p.session_id) {
-            layout.pinned.push(p.session_id);
-        }
-        Ok(())
-    }
-
-    fn layout_unpin(&mut self, facts: &ViewFacts, p: PinParams) -> Result<(), ToolError> {
-        let key = self.key_of(facts, p.group.as_deref())?;
-        if let Some(layout) = self.layouts.get_mut(&key) {
-            layout.pinned.retain(|s| *s != p.session_id);
-        }
-        Ok(())
-    }
-
     /// The engine's rules: a width is 200-2000 logical pixels, `reset` clears it, and not both.
     fn inspector_panel_set(&mut self, p: InspectorPanelParams) -> Result<(), ToolError> {
         match (p.width, p.reset) {
@@ -571,14 +551,6 @@ pub fn apply(overlay: &mut ViewOverlay, facts: &ViewFacts, tool: &ToolInfo, para
             overlay.layout_set(facts, parse_params(params)?)?;
             Ok(Applied::Local)
         }
-        "layout_pin" => {
-            overlay.layout_pin(facts, parse_params(params)?)?;
-            Ok(Applied::Local)
-        }
-        "layout_unpin" => {
-            overlay.layout_unpin(facts, parse_params(params)?)?;
-            Ok(Applied::Local)
-        }
         "inspector_show" => {
             let p: InspectorParams = parse_params(params)?;
             overlay.inspector = p.tab.into();
@@ -639,14 +611,6 @@ const MAX_FREE_BYTES: usize = 64 * 1024;
 #[serde(deny_unknown_fields)]
 struct IdParams {
     session_id: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PinParams {
-    session_id: String,
-    #[serde(default)]
-    group: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -834,8 +798,6 @@ mod tests {
     const FIXED_LOCAL: &[&str] = &[
         "view_set",
         "layout_set",
-        "layout_pin",
-        "layout_unpin",
         "inspector_show",
         "inspector_panel_set",
         "inbox_panel_set",
@@ -917,7 +879,7 @@ mod tests {
     #[test]
     fn routes_follow_the_effects_and_the_forwarded_forms() {
         let none = json!({});
-        assert_eq!(route(&info("layout_pin", Effects::UI), &none), Route::Local);
+        assert_eq!(route(&info("layout_set", Effects::UI), &none), Route::Local);
         assert_eq!(route(&info("view_set", Effects::UI), &none), Route::Local);
         assert_eq!(route(&info("view_set", Effects::UI), &json!({"view": "headers"})), Route::Local);
         assert_eq!(route(&info("view_set", Effects::UI), &json!({"rail_tab": null})), Route::Local, "a null rail tab is no rail tab");
@@ -930,7 +892,7 @@ mod tests {
         assert_eq!(route(&info("rail_tab_prev", Effects::UI), &none), Route::RailTab);
         assert_eq!(route(&info("window_show", Effects::UI | Effects::IDEMPOTENT), &none), Route::UiNotModelled);
         assert_eq!(route(&info("session_new", Effects::MUTATES_STATE | Effects::LAUNCHES_PROCESS), &none), Route::Forward);
-        assert_eq!(route(&info("layout_pin", Effects::UI | Effects::MUTATES_STATE), &none), Route::Forward, "a mutation is never local");
+        assert_eq!(route(&info("layout_set", Effects::UI | Effects::MUTATES_STATE), &none), Route::Forward, "a mutation is never local");
         assert_eq!(route(&info(SESSION_FOCUS, Effects::UI | Effects::LAUNCHES_PROCESS), &none), Route::Focus);
         // Focus without the launch is not the focus route: it goes to the server.
         assert_eq!(route(&info(SESSION_FOCUS, Effects::UI), &none), Route::Forward);
@@ -998,7 +960,7 @@ mod tests {
         }
         // The module's lists are the fixed ones.
         assert_eq!(MODELLED_UI, FIXED_LOCAL, "MODELLED_UI is the fixed table");
-        assert_eq!(FIXED_LOCAL.len(), 12, "twelve modelled UI tools");
+        assert_eq!(FIXED_LOCAL.len(), 10, "ten modelled UI tools");
     }
 
     /// Facts for a small fixed world: groups `work` and `home`; sessions `a` (work, awake), `b`
@@ -1272,22 +1234,6 @@ mod tests {
     }
 
     #[test]
-    fn layout_pin_and_unpin_keep_the_session_list_in_order() {
-        let facts = world();
-        let mut o = ViewOverlay::default();
-        run(&mut o, &facts, "layout_pin", json!({"session_id": "b", "group": "work"})).expect("pin b");
-        run(&mut o, &facts, "layout_pin", json!({"session_id": "a", "group": "work"})).expect("pin a");
-        run(&mut o, &facts, "layout_pin", json!({"session_id": "b", "group": "work"})).expect("pin b again");
-        assert_eq!(o.layouts["work"].pinned, vec!["b".to_string(), "a".to_string()]);
-        run(&mut o, &facts, "layout_unpin", json!({"session_id": "b", "group": "work"})).expect("unpin");
-        assert_eq!(o.layouts["work"].pinned, vec!["a".to_string()]);
-        // Unpinning in a layout that was never made is fine, as in the engine.
-        run(&mut o, &facts, "layout_unpin", json!({"session_id": "a", "group": "home"})).expect("unpin nothing");
-        assert!(!o.layouts.contains_key("home"));
-        assert!(matches!(run(&mut o, &facts, "layout_pin", json!({"session_id": "zz"})), Err(ToolError::NotFound(_))));
-    }
-
-    #[test]
     fn focus_reveals_a_minimized_session_and_gives_up_the_canvas() {
         let facts = world();
         let mut o = ViewOverlay::default();
@@ -1441,9 +1387,6 @@ mod tests {
             (SESSION_FOCUS, json!({"session_id": "a"})),
             ("layout_set", json!({"group": "work", "preset": "2x2"})),
             ("layout_set", json!({"group": "work", "preset": "5"})),
-            ("layout_pin", json!({"session_id": "a", "group": "work"})),
-            ("layout_pin", json!({"session_id": "zz"})),
-            ("layout_unpin", json!({"session_id": "a", "group": "work"})),
             ("layout_set", json!({"group": "all", "mode": "focus"})),
             ("layout_set", json!({"group": "work", "mode": "free", "free": {"split": 1}})),
             ("layout_set", json!({"group": "work", "free": 3})),

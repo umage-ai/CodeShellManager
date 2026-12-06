@@ -659,6 +659,9 @@ pub struct UiState {
     /// The panes drawn last frame (live, not minimised), with their rects: Ctrl+Alt+Arrow moves
     /// between them.
     pub pane_rects: Vec<(SessionId, Rect)>,
+    /// Free mode's split tree as drawn last frame (every docked pane in it); `None` in the other
+    /// layouts. Move left / right swaps leaves in it.
+    pub pane_tree: Option<crate::model::SplitNode>,
     /// The sessions whose panes this frame draws (`Backend::show_panes` gets them at the frame's end).
     pub shown_panes: Vec<SessionId>,
     /// The last active session seen, to move keyboard focus when it changes.
@@ -2552,6 +2555,21 @@ impl CsmApp {
             for (id, dir) in arrows {
                 if self.bound(ctx, id) {
                     self.move_pane_focus(dir);
+                }
+            }
+            // Ctrl+Alt+Shift+Arrow: the active pane trades places with the one that way.
+            let moves = [
+                ("ui.pane_move_left", focus::Dir::Left),
+                ("ui.pane_move_right", focus::Dir::Right),
+                ("ui.pane_move_up", focus::Dir::Up),
+                ("ui.pane_move_down", focus::Dir::Down),
+            ];
+            for (id, dir) in moves {
+                if self.bound(ctx, id)
+                    && let Some(a) = self.model.active.clone()
+                    && let Some(action) = screens::panes::move_action(self, &a, dir)
+                {
+                    self.run(ctx, action);
                 }
             }
         }

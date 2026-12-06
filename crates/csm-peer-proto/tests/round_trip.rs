@@ -2,7 +2,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use csm_peer_proto::{
-    ClosedView, Event, GroupInfo, GroupView, OpenWithEntry, OpenWithTarget, RunPhase, RunView, SessionView, Snapshot, Status, WIRE_VERSION,
+    AgentState, ClosedView, Event, GroupInfo, GroupView, OpenWithEntry, OpenWithTarget, PhaseProgress, RunPhase, RunView, SessionView, Snapshot, Status,
+    Subagent, SubagentsReport, WIRE_VERSION, WorkflowRun,
 };
 use serde_json::{Value, json};
 
@@ -83,6 +84,7 @@ fn session(id: &str, name: &str, status: Status, label: &str) -> SessionView {
         }],
         subagents_running: 1,
         subagents_total: 4,
+        subagents: None,
     }
 }
 
@@ -205,4 +207,63 @@ fn a_newer_peer_may_add_fields_that_this_one_ignores() {
 #[test]
 fn the_wire_version_is_one() {
     assert_eq!(WIRE_VERSION, 1);
+}
+
+fn report() -> SubagentsReport {
+    SubagentsReport {
+        agents: vec![Subagent {
+            id: "a1".into(),
+            label: "review:core:1".into(),
+            kind: "workflow-subagent".into(),
+            model: Some("sonnet".into()),
+            run: Some("wf_a".into()),
+            phase: Some("Review".into()),
+            state: AgentState::Running,
+            started_ms: Some(1),
+            last_ms: Some(2),
+            requests: 3,
+            tokens: 4000,
+            cost_usd: Some(0.25),
+        }],
+        runs: vec![WorkflowRun {
+            id: "wf_a".into(),
+            phases: vec![PhaseProgress { name: "Review".into(), done: 0, total: 2, running: 1 }],
+            done: 0,
+            total: 2,
+            running: 1,
+            last_ms: Some(2),
+        }],
+        running: 1,
+        total_tokens: 4000,
+        total_cost_usd: 0.25,
+        ..SubagentsReport::default()
+    }
+}
+
+#[test]
+fn the_subagent_report_travels_and_old_and_new_peers_still_read_each_other() {
+    // A new office sends the report; a new laptop reads it back whole.
+    let mut snap = realistic();
+    snap.sessions[0].subagents = Some(report());
+    let v = serde_json::to_value(&snap).unwrap();
+    assert_eq!(v["sessions"][0]["subagents"]["agents"][0]["state"], json!("running"));
+    assert_eq!(v["sessions"][0]["subagents"]["runs"][0]["phases"][0]["name"], json!("Review"));
+    let back: Snapshot = serde_json::from_value(v.clone()).unwrap();
+    assert_eq!(back, snap);
+    // No report: the field is left out, so an old laptop's JSON is unchanged.
+    let plain = serde_json::to_value(realistic()).unwrap();
+    assert!(plain["sessions"][0].get("subagents").is_none());
+    // An old office (no field) reads as no report.
+    let old: Snapshot = serde_json::from_value(plain).unwrap();
+    assert_eq!(old.sessions[0].subagents, None);
+    // A newer office's state reads as idle, and a report of another shape is dropped, not fatal.
+    let mut newer = v.clone();
+    newer["sessions"][0]["subagents"]["agents"][0]["state"] = json!("paused");
+    let back: Snapshot = serde_json::from_value(newer).unwrap();
+    assert_eq!(back.sessions[0].subagents.as_ref().map(|r| r.agents[0].state), Some(AgentState::Stale));
+    let mut odd = v;
+    odd["sessions"][0]["subagents"] = json!({"agents": "not a list"});
+    let back: Snapshot = serde_json::from_value(odd).unwrap();
+    assert_eq!(back.sessions[0].subagents, None);
+    assert_eq!(back.sessions[0].subagents_total, 4);
 }

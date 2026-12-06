@@ -376,10 +376,10 @@ impl GridParam {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct PinParams {
+pub struct SwapParams {
     pub session_id: String,
-    /// The group whose Side by side set changes (default: the session's own, or `all`).
-    pub group: Option<String>,
+    /// The session it trades places with.
+    pub with: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

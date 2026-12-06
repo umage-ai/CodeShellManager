@@ -255,14 +255,10 @@ pub fn demo_model(now: u64, theme: ThemeKind) -> UiModel {
         GroupView { id: "umage".into(), name: "Umage".into(), torn_off: false, collapsed: false },
         GroupView { id: "ops".into(), name: "Ops".into(), torn_off: false, collapsed: false },
     ];
-    let side = |pinned: &[&str], grid: GridPreset| Layout {
-        mode: LayoutMode::Side,
-        pinned: pinned.iter().map(|p| p.to_string()).collect(),
-        grid,
-        ..Layout::default()
-    };
+    // Side by side shows the top of each list, in list order (no pins).
+    let side = |grid: GridPreset| Layout { mode: LayoutMode::Side, grid, ..Layout::default() };
     let mut layouts = BTreeMap::new();
-    let mut odu = side(&["odulodo", "web", "webps"], GridPreset::default());
+    let mut odu = side(GridPreset::default());
     odu.tree = Some(SplitNode::Split {
         dir: SplitDir::Row,
         ratios: vec![0.52, 0.48],
@@ -273,9 +269,9 @@ pub fn demo_model(now: u64, theme: ThemeKind) -> UiModel {
     });
     odu.floats = vec![FloatPane { session: "wt".into(), rect: [470.0, 260.0, 440.0, 300.0] }];
     layouts.insert("odulodo".into(), odu);
-    layouts.insert("umage".into(), side(&["csm", "rs"], GridPreset::default()));
-    layouts.insert("ops".into(), side(&["build", "gw"], GridPreset::new(2, 1)));
-    layouts.insert("all".into(), side(&["odulodo", "web", "csm", "gw"], GridPreset::default()));
+    layouts.insert("umage".into(), side(GridPreset::default()));
+    layouts.insert("ops".into(), side(GridPreset::new(2, 1)));
+    layouts.insert("all".into(), side(GridPreset::default()));
 
     let folder = |name: &str, path: &str, branch: &str, tag: &str, open: u32| FolderSuggestion {
         name: name.into(),
@@ -668,7 +664,6 @@ impl DemoBackend {
         let s = self.model.sessions.remove(pos);
         self.terms.remove(id);
         for l in self.model.layouts.values_mut() {
-            l.pinned.retain(|p| p != id);
             l.floats.retain(|f| f.session != id);
             l.torn.retain(|t| t != id);
             l.minimized.retain(|m| m != id);
@@ -749,8 +744,6 @@ impl DemoBackend {
         } else {
             self.make_terminal(&id);
         }
-        let key = group.clone().unwrap_or_else(|| "all".into());
-        self.layout_mut(&key).pinned.push(id.clone());
         let mut out = Vec::new();
         if p.focus.unwrap_or(true) {
             out.extend(self.focus(&id));
@@ -1220,17 +1213,14 @@ impl DemoBackend {
                 self.model.custom_grids.retain(|g| (g.cols, g.rows) != (p.cols, p.rows));
                 vec![]
             }
-            "layout_pin" | "layout_unpin" => {
-                let Some(p) = parse::<PinParams>(call) else { return vec![] };
-                let key = p.group.clone().unwrap_or_else(|| self.scope_key());
-                let pin = call.id == "layout_pin";
-                let name = self.model.session(&p.session_id).map_or_else(String::new, |s| s.name.clone());
-                let l = self.layout_mut(&key);
-                l.pinned.retain(|x| x != &p.session_id);
-                if pin {
-                    l.pinned.push(p.session_id);
+            "session_swap" => {
+                // As the engine does: the two trade places in the list (the pane order).
+                let Some(p) = parse::<SwapParams>(call) else { return vec![] };
+                let at = |id: &str| self.model.sessions.iter().position(|s| s.id == id);
+                if let (Some(a), Some(b)) = (at(&p.session_id), at(&p.with)) {
+                    self.model.sessions.swap(a, b);
                 }
-                toast(if pin { format!("Pinned {name} to Side by side.") } else { format!("Unpinned {name}.") })
+                vec![]
             }
             "pane_float" => {
                 let Some(p) = parse::<PaneParams>(call) else { return vec![] };

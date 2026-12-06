@@ -10,7 +10,10 @@ use csm_core::models::InspectorTab as CoreTab;
 use csm_engine::{Effects, Event, GroupView as EngineView, Reply, ToolError, ToolOutput, Toolset};
 use csm_peer_proto::Event as WireEvent;
 use csm_peer_proto::msg::{ErrorKind, Outcome};
-use csm_peer_proto::{GroupView as WireView, RunPhase, RunView as WireRun, SessionView as WireSession, Snapshot as WireSnapshot, Status as WireStatus};
+use csm_peer_proto::{
+    AgentState as WireAgentState, GroupView as WireView, RunPhase, RunView as WireRun, SessionView as WireSession, Snapshot as WireSnapshot, Status as WireStatus,
+    SubagentsReport as WireReport,
+};
 use csm_ui::backend::ToolInfo;
 use csm_ui::engine_backend::{accent_from_hex, layout_from_core, scope_key_from_engine};
 use csm_ui::model::{
@@ -106,6 +109,64 @@ fn started(s: &WireSession) -> String {
     }
 }
 
+/// The office's subagent report as the Board reads it. The office is not trusted to keep its own
+/// caps, so they hold here too: at most `MAX_AGENTS` agents, `MAX_RUNS` runs of `MAX_PHASES`
+/// phases, every text cleaned and capped.
+fn subagents(r: &WireReport) -> csm_core::subagents::SubagentsReport {
+    use csm_core::subagents::{self as sa, AgentState, PhaseProgress, Subagent, WorkflowRun};
+    let text = |s: &str| sa::clean_text(s);
+    let opt = |s: &Option<String>| s.as_deref().map(sa::clean_text);
+    sa::SubagentsReport {
+        agents: r
+            .agents
+            .iter()
+            .take(sa::MAX_AGENTS)
+            .map(|a| Subagent {
+                id: text(&a.id),
+                label: text(&a.label),
+                kind: text(&a.kind),
+                model: opt(&a.model),
+                run: opt(&a.run),
+                phase: opt(&a.phase),
+                state: match a.state {
+                    WireAgentState::Running => AgentState::Running,
+                    WireAgentState::Stale => AgentState::Stale,
+                    WireAgentState::Done => AgentState::Done,
+                },
+                started_ms: a.started_ms,
+                last_ms: a.last_ms,
+                requests: a.requests,
+                tokens: a.tokens,
+                cost_usd: a.cost_usd.filter(|c| c.is_finite()),
+            })
+            .collect(),
+        runs: r
+            .runs
+            .iter()
+            .take(sa::MAX_RUNS)
+            .map(|w| WorkflowRun {
+                id: text(&w.id),
+                phases: w
+                    .phases
+                    .iter()
+                    .take(sa::MAX_PHASES)
+                    .map(|p| PhaseProgress { name: text(&p.name), done: p.done, total: p.total, running: p.running })
+                    .collect(),
+                done: w.done,
+                total: w.total,
+                running: w.running,
+                last_ms: w.last_ms,
+            })
+            .collect(),
+        omitted: r.omitted.saturating_add(r.agents.len().saturating_sub(sa::MAX_AGENTS)),
+        running: r.running,
+        stale: r.stale,
+        done: r.done,
+        total_tokens: r.total_tokens,
+        total_cost_usd: if r.total_cost_usd.is_finite() { r.total_cost_usd } else { 0.0 },
+    }
+}
+
 fn session(s: &WireSession, now_ms: i64) -> SessionView {
     let kind = kind(&s.kind);
     let folder = match kind {
@@ -152,6 +213,7 @@ fn session(s: &WireSession, now_ms: i64) -> SessionView {
         last_used_ms: s.last_activity_ms,
         remote_control: s.remote_control,
         remote_control_url: s.remote_control_url.clone(),
+        subagents: s.subagents.as_ref().map(|r| std::sync::Arc::new(subagents(r))),
         ..SessionView::default()
     }
 }

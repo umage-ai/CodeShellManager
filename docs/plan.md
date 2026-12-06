@@ -220,7 +220,10 @@ tested as in craft's `theme.rs`):
 - **Layouts (decided 2026-11-19):** a layout belongs to a **group**, not to the whole app; each
   group remembers its own. Five modes, with the intent modes as the default:
   - *Focus*: one pane; the sidebar is the switcher. Intent mode.
-  - *Side by side*: the sessions you pin, auto-tiled. Intent mode, and the default.
+  - *Side by side*: up to four sessions, auto-tiled, in the session list's order. Intent mode, and the
+    default. (Pins were dropped on 2026-12-06: one order, the list's, for every layout; a pane
+    dragged onto another or Move left / right swaps them in it, and a hidden session clicked in the
+    sidebar takes the focused pane only.)
   - *Overview*: every live session as an auto-fitting grid of live mini-terminals; click one to
     focus it. Intent mode.
   - *Grid*: the fixed presets users already rely on (1, 2, 2×2, 3×2, 3×3, custom N×M; built as 8 presets, up to 8×8). **Kept.** (A sixth mode, *Board*, was added later.)

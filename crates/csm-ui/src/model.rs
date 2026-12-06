@@ -388,7 +388,7 @@ impl Scope {
 pub enum LayoutMode {
     /// One pane; the sidebar is the switcher.
     Focus,
-    /// The pinned sessions, auto-tiled. The default.
+    /// Up to four sessions side by side, auto-tiled, in list order. The default.
     #[default]
     Side,
     /// Every live session as a grid of mini-terminals.
@@ -581,6 +581,63 @@ impl SplitNode {
         }
     }
 
+    /// Even tiling of `ids` in list order: one row for up to three, else rows of ⌈√n⌉ (so a
+    /// fresh Free layout has dividers both ways).
+    pub fn tiled(ids: &[SessionId]) -> Option<SplitNode> {
+        if ids.len() <= 3 {
+            return SplitNode::row(ids);
+        }
+        let cols = (ids.len() as f32).sqrt().ceil().max(1.0) as usize;
+        let rows: Vec<SplitNode> = ids.chunks(cols).filter_map(SplitNode::row).collect();
+        let n = rows.len();
+        Some(SplitNode::Split { dir: SplitDir::Col, ratios: vec![1.0 / n as f32; n], children: rows })
+    }
+
+    /// Free mode's tree as it is drawn: leaves of sessions not in `shown` (asleep, minimized,
+    /// floating, in their own window, gone) are left out, and each session of `shown` the tree
+    /// lacks joins it at the end, in list order. No tree yet: `shown` tiled in list order. So
+    /// every pane is on the canvas, and the arrangement around it is kept.
+    pub fn fitted(tree: Option<&SplitNode>, shown: &[SessionId]) -> Option<SplitNode> {
+        let Some(mut t) = tree.cloned() else { return SplitNode::tiled(shown) };
+        for id in t.sessions() {
+            if !shown.contains(&id) {
+                match t.without(&id) {
+                    Some(rest) => t = rest,
+                    None => return SplitNode::tiled(shown),
+                }
+            }
+        }
+        for id in shown {
+            if t.contains(id) {
+                continue;
+            }
+            t = match t {
+                SplitNode::Split { dir, ratios, mut children } => {
+                    let n = children.len() as f32;
+                    let total: f32 = ratios.iter().sum::<f32>().max(f32::EPSILON);
+                    let mut ratios: Vec<f32> = ratios.iter().map(|r| r / total * n / (n + 1.0)).collect();
+                    ratios.push(1.0 / (n + 1.0));
+                    children.push(SplitNode::leaf(id));
+                    SplitNode::Split { dir, ratios, children }
+                }
+                leaf => SplitNode::Split { dir: SplitDir::Row, ratios: vec![0.5, 0.5], children: vec![leaf, SplitNode::leaf(id)] },
+            };
+        }
+        Some(t)
+    }
+
+    /// The tree with the leaves of `a` and `b` trading places (sizes stay where they are).
+    pub fn swapped(&self, a: &str, b: &str) -> SplitNode {
+        match self {
+            SplitNode::Leaf { session } if session == a => SplitNode::leaf(b),
+            SplitNode::Leaf { session } if session == b => SplitNode::leaf(a),
+            SplitNode::Leaf { .. } => self.clone(),
+            SplitNode::Split { dir, ratios, children } => {
+                SplitNode::Split { dir: *dir, ratios: ratios.clone(), children: children.iter().map(|c| c.swapped(a, b)).collect() }
+            }
+        }
+    }
+
     /// Sets the ratio at `path` (child indices from the root) between child `i` and `i + 1`.
     pub fn set_ratio(&mut self, path: &[usize], i: usize, first: f32) {
         match self {
@@ -641,8 +698,6 @@ pub enum Restored {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Layout {
     pub mode: LayoutMode,
-    /// Side by side: the pinned sessions, in order.
-    pub pinned: Vec<SessionId>,
     pub grid: GridPreset,
     pub tree: Option<SplitNode>,
     pub floats: Vec<FloatPane>,
@@ -718,8 +773,7 @@ impl Layout {
     pub fn float_pane(&mut self, id: &str, live: &[SessionId]) {
         self.mode = LayoutMode::Free;
         if self.tree.is_none() {
-            let ids: Vec<SessionId> = if self.pinned.is_empty() { live.to_vec() } else { self.pinned.clone() };
-            self.tree = SplitNode::row(&ids);
+            self.tree = SplitNode::row(live);
         }
         // A pane already floating docks first, so one floats at a time per click.
         self.tree = self.tree.as_ref().and_then(|t| t.without(id));
@@ -1246,10 +1300,34 @@ mod tests {
     }
 
     #[test]
+    fn free_starts_tiled_in_list_order_and_every_pane_stays_on_the_canvas() {
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<SessionId>>();
+        // No tree: every docked session, tiled in list order (rows once there are more than three).
+        assert_eq!(SplitNode::fitted(None, &ids(&["a", "b"])), SplitNode::row(&ids(&["a", "b"])));
+        let four = SplitNode::fitted(None, &ids(&["a", "b", "c", "d"])).unwrap();
+        assert_eq!(four.sessions(), ids(&["a", "b", "c", "d"]));
+        assert!(matches!(&four, SplitNode::Split { dir: SplitDir::Col, children, .. } if children.len() == 2));
+        assert_eq!(SplitNode::fitted(None, &[]), None);
+        // A saved tree keeps its shape: a gone session leaves, a new one joins at the end.
+        let saved = SplitNode::Split { dir: SplitDir::Row, ratios: vec![0.7, 0.3], children: vec![SplitNode::leaf("a"), SplitNode::leaf("b")] };
+        let fitted = SplitNode::fitted(Some(&saved), &ids(&["a", "b", "c"])).unwrap();
+        assert_eq!(fitted.sessions(), ids(&["a", "b", "c"]));
+        let SplitNode::Split { ratios, .. } = &fitted else { panic!() };
+        assert!((ratios.iter().sum::<f32>() - 1.0).abs() < 1e-4 && ratios[0] > ratios[1], "{ratios:?}");
+        assert_eq!(SplitNode::fitted(Some(&saved), &ids(&["b"])), Some(SplitNode::leaf("b")));
+        // A tree of one (the old bug: one pane, no dividers) gets the others back.
+        let one = SplitNode::fitted(Some(&SplitNode::leaf("a")), &ids(&["a", "b", "c"])).unwrap();
+        assert_eq!(one.sessions(), ids(&["a", "b", "c"]));
+        // Swapping two leaves keeps the sizes where they are.
+        let sw = saved.swapped("a", "b");
+        assert_eq!(sw.sessions(), ids(&["b", "a"]));
+        assert!(matches!(&sw, SplitNode::Split { ratios, .. } if ratios == &vec![0.7, 0.3]));
+    }
+
+    #[test]
     fn layout_round_trips_as_json() {
         let l = Layout {
             mode: LayoutMode::Free,
-            pinned: vec!["a".into()],
             grid: GridPreset::new(3, 2),
             tree: SplitNode::row(&["a".into(), "b".into()]),
             floats: vec![FloatPane { session: "c".into(), rect: [1.0, 2.0, 3.0, 4.0] }],

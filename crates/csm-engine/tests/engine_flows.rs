@@ -634,9 +634,15 @@ fn layout_view_and_settings_tools() {
     let id = h.session("pwsh");
     h.ok("view_set", json!({"view": "rail", "rail_tab": g}));
     h.ok("layout_set", json!({"mode": "side"}));
-    h.ok("layout_pin", json!({"session_id": id}));
+    // Swapping two sessions swaps their places in the one list order (the panes follow it).
+    let other = h.session("pwsh");
+    let order = |h: &H| h.engine.view().sessions.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
+    assert_eq!(order(&h), vec![id.clone(), other.clone()]);
+    h.ok("session_swap", json!({"session_id": other, "with": id}));
+    assert_eq!(order(&h), vec![other.clone(), id.clone()]);
+    assert!(h.ui("session_swap", json!({"session_id": id, "with": "nope"})).is_err());
     let l = h.ok("layout_get", json!({"group": g}));
-    assert_eq!(l.data["layout"]["Pinned"][0], id);
+    assert_eq!(l.data["layout"]["Mode"], "side");
     // Focusing a session in another group switches the rail tab.
     h.ok("session_focus", json!({"session_id": id}));
     assert_eq!(h.engine.view().rail_tab, None);
@@ -701,8 +707,7 @@ fn every_tool_has_an_object_schema_and_the_catalogue_is_complete() {
         "view_set",
         "layout_get",
         "layout_set",
-        "layout_pin",
-        "layout_unpin",
+        "session_swap",
         "inspector_show",
         "inbox_panel_set",
         "window_placement_set",
