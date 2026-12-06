@@ -1,4 +1,4 @@
-//! Fonts: loading (startup only), cell metrics, glyph lookup with fallback, ligature shaping
+//! Fonts: loading (at start-up, or on a worker), cell metrics, glyph lookup with fallback, ligature shaping
 //! and rasterization, all with swash (pure Rust).
 
 use std::collections::HashMap;
@@ -18,11 +18,18 @@ pub struct Face {
     key: CacheKey,
     pub name: String,
     has_wght: bool,
+    /// The embedded JetBrains Mono ([`embedded_mono`]): its `0` gets a slash by default.
+    builtin: bool,
 }
 
 impl Face {
     fn font(&self) -> FontRef<'_> {
         FontRef { data: &self.data, offset: self.offset, key: self.key }
+    }
+
+    /// Whether this is the embedded JetBrains Mono.
+    pub fn is_builtin(&self) -> bool {
+        self.builtin
     }
 }
 
@@ -38,7 +45,7 @@ pub fn face_from_bytes(data: Vec<u8>, index: usize, name: String) -> Option<Face
     let font = FontRef::from_index(&data, index)?;
     let (offset, key) = (font.offset, font.key);
     let has_wght = font.variations().any(|v| v.tag() == swash::tag_from_bytes(b"wght"));
-    Some(Face { data: Arc::new(data), offset, key, name, has_wght })
+    Some(Face { data: Arc::new(data), offset, key, name, has_wght, builtin: false })
 }
 
 /// Checks a face from an untrusted source (an add-on theme's font) by measuring it, shaping sample
@@ -73,15 +80,38 @@ pub fn validate_face(face: Face) -> Result<Face, String> {
 /// Parses and validates font bytes on a worker thread; the result arrives on the channel. A panic
 /// anywhere in it is an `Err`, never a crash.
 pub fn spawn_validation(bytes: Arc<Vec<u8>>, name: &str) -> std::sync::mpsc::Receiver<Result<Face, String>> {
-    let (tx, rx) = std::sync::mpsc::channel();
     let name = name.to_owned();
+    spawn_face_job(name.clone(), move || {
+        let face = face_from_bytes(bytes.as_ref().clone(), 0, name.clone()).ok_or_else(|| format!("{name}: not a font"))?;
+        validate_face(face)
+    })
+}
+
+/// Finds an installed family (`TerminalFontFamily`), reads its regular face and validates it, all
+/// on a worker thread: the font folders are scanned once per run (again when the family is not in
+/// the last scan), and a picked font is as untrusted as a theme's. The face is named after the
+/// family. A panic anywhere in it is an `Err`, never a crash.
+pub fn spawn_family_load(family: &str) -> std::sync::mpsc::Receiver<Result<Face, String>> {
+    let family = family.trim().to_owned();
+    spawn_face_job(family.clone(), move || {
+        let cached = csm_services::system_fonts::cached();
+        let found =
+            |c: &csm_services::system_fonts::Catalog| c.find(&family).and_then(|f| f.regular().map(|r| (f.name.clone(), r.path.clone(), r.index)));
+        let hit = cached.as_deref().and_then(found).or_else(|| found(&csm_services::system_fonts::catalog(cached.is_some())));
+        let (name, path, index) = hit.ok_or_else(|| format!("“{family}” is not installed on this computer"))?;
+        let data = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let face = face_from_bytes(data, index, name.clone()).ok_or_else(|| format!("{}: not a font", path.display()))?;
+        validate_face(face)
+    })
+}
+
+/// Runs `job` on a worker; its result (or the panic it caused, as an `Err`) arrives on the channel.
+fn spawn_face_job(name: String, job: impl FnOnce() -> Result<Face, String> + Send + 'static) -> std::sync::mpsc::Receiver<Result<Face, String>> {
+    let (tx, rx) = std::sync::mpsc::channel();
     let spawned = std::thread::Builder::new().name("csm-font-check".into()).spawn({
         let tx = tx.clone();
         move || {
-            let r = std::panic::catch_unwind(|| {
-                let face = face_from_bytes(bytes.as_ref().clone(), 0, name.clone()).ok_or_else(|| format!("{name}: not a font"))?;
-                validate_face(face)
-            });
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
             let _ = tx.send(r.unwrap_or_else(|_| Err(format!("{name}: it crashed the font reader"))));
         }
     });
@@ -97,7 +127,7 @@ pub static JETBRAINS_MONO: &[u8] = include_bytes!("../../assets/fonts/JetBrainsM
 
 /// The embedded JetBrains Mono face. `None` only if the embedded bytes were corrupted.
 pub fn embedded_mono() -> Option<Face> {
-    face_from_bytes(JETBRAINS_MONO.to_vec(), 0, "JetBrainsMono-Regular.ttf".to_string())
+    face_from_bytes(JETBRAINS_MONO.to_vec(), 0, "JetBrainsMono-Regular.ttf".to_string()).map(|f| Face { builtin: true, ..f })
 }
 
 /// Windows system fonts: monospace primaries (first that loads wins) and the fallback stack for
@@ -153,7 +183,7 @@ pub struct RasterGlyph {
 
 pub struct FontSet {
     primary: Face,
-    /// The face the app started with, while a theme's own is the primary.
+    /// The face the app started with, while another (a picked family's, a theme's) is the primary.
     original: Option<Face>,
     fallbacks: Vec<Face>,
     pub size_pt: f32,
@@ -166,6 +196,9 @@ pub struct FontSet {
     /// `8`; a stroke across the whole glyph survives. Changing it after glyphs were rasterised
     /// needs an atlas clear.
     pub slashed_zero: bool,
+    /// The primary face was given on the command line (`--font`): it wins over the
+    /// `TerminalFontFamily` setting and a theme's font for this run.
+    pub pinned: bool,
     lookup: HashMap<char, Option<(u8, u16)>>,
     shape_ctx: ShapeContext,
     scale_ctx: ScaleContext,
@@ -187,6 +220,7 @@ impl FontSet {
             ligatures,
             coverage: Coverage::default(),
             slashed_zero: true,
+            pinned: false,
             lookup: HashMap::new(),
             shape_ctx: ShapeContext::new(),
             scale_ctx: ScaleContext::new(),
@@ -196,9 +230,10 @@ impl FontSet {
         }
     }
 
-    /// Makes a theme's face the primary one (`Some`), or brings back the one the app started
-    /// with (`None`). Everything keyed by the old face is dropped; the caller clears the atlas.
-    pub fn use_theme_face(&mut self, face: Option<Face>) {
+    /// Makes another face the primary one (`Some`: a picked family's or a theme's, validated), or
+    /// brings back the one the app started with (`None`). Everything keyed by the old face is
+    /// dropped; the caller clears the atlas.
+    pub fn use_face(&mut self, face: Option<Face>) {
         match face {
             Some(f) => {
                 let old = std::mem::replace(&mut self.primary, f);
@@ -212,6 +247,16 @@ impl FontSet {
         self.lookup.clear();
         self.shape_cache.clear();
         self.metrics.clear();
+    }
+
+    /// Whether the primary face is the embedded JetBrains Mono (its `0` is slashed by default).
+    pub fn primary_is_builtin(&self) -> bool {
+        self.primary.builtin
+    }
+
+    /// The primary face's name: the family for a picked font, the file name otherwise.
+    pub fn primary_name(&self) -> &str {
+        &self.primary.name
     }
 
     pub fn describe(&self) -> String {

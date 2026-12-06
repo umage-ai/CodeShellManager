@@ -66,7 +66,7 @@ codeshell --remote <host-id> [--config-dir DIR] [--latte]
   --static          (demo) no live shells: every session is a static transcript
   --restore         (demo) play the restore rail on start
   --latte           start in the light theme (Catppuccin Latte)
-  --font PATH       terminal font (default: embedded JetBrains Mono)
+  --font PATH       terminal font file for this run (wins over Settings; default: the Settings font, else JetBrains Mono)
   --font-size PT    terminal font size (default 12)
   --inbox           prefer the inbox ConPTY over the bundled one
   --open-folder DIR open the New session dialog in DIR (Explorer's right-click entry; shows the running app, nothing starts)
@@ -799,16 +799,19 @@ fn main() {
 
     // Everything that touches the disk happens here, before the UI exists.
     let size = args.font_size.unwrap_or(theme::text::TERMINAL);
-    let primary = args.font.as_ref().and_then(|p| load_face(p, 0).map_err(|e| eprintln!("font: {e}")).ok()).or_else(embedded_mono);
-    let Some(primary) = primary else {
+    let cli_face = args.font.as_ref().and_then(|p| load_face(p, 0).map_err(|e| eprintln!("font: {e}")).ok());
+    let pinned = cli_face.is_some();
+    let Some(primary) = cli_face.or_else(embedded_mono) else {
         eprintln!("no usable terminal font");
         std::process::exit(1);
     };
     let (_, fallback_paths) = default_paths();
     let fallbacks = fallback_paths.iter().filter_map(|(p, i)| load_face(p, *i).ok()).collect();
     let mut fonts = FontSet::new(primary, fallbacks, size, true);
-    // A font the user picked is drawn as designed; the default one gets a slashed zero.
-    fonts.slashed_zero = args.font.is_none();
+    // `--font` wins over the TerminalFontFamily setting (and a theme's font) for this run. The
+    // slashed zero follows the face drawn (TerminalSlashedZero; the app applies it each frame).
+    fonts.pinned = pinned;
+    fonts.slashed_zero = !pinned;
 
     // A window onto a paired office: no engine here, only the connection to the office.
     if let Some(host_id) = args.remote.clone() {

@@ -974,6 +974,8 @@ pub mod size {
     pub const SETTINGS_W: f32 = 620.0;
     /// A text field in a settings row.
     pub const FIELD_W: f32 = 300.0;
+    /// The terminal font list's drop-down (Settings › Appearance), at most.
+    pub const FONT_LIST_H: f32 = 320.0;
     /// The shortcut list.
     pub const HELP_W: f32 = 560.0;
     /// A pane edge that takes a split drop: this fraction of the pane's width or height.
