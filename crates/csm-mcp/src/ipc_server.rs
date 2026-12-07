@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use craft_ipc::server::{Activate, Activation, ControlSink, FrameOpen, Frames, Server, ServerConfig};
 use craft_ipc::{InstanceRecord, LinkError, RuntimeDir};
-use csm_engine::{Engine, Event, Reply, ToolError};
+use csm_engine::{CallGuard, Engine, Event, Reply, ToolError};
 use serde_json::{Value, json};
 
 use crate::catalog::ToolInfo;
@@ -32,6 +32,18 @@ use crate::wire::{self, APP_ID, MAX_WAIT_MS};
 /// tops out at ten minutes).
 const TICKET_TTL: Duration = Duration::from_secs(20 * 60);
 const MAX_TICKETS: usize = 256;
+
+/// A `csm.wait` answers "pending" after at most this long, whatever `timeout_ms` asked for (the
+/// protocol allows it; the client simply waits again). So a live client is back within this
+/// slice plus a round trip, and one that went away is noticed soon.
+const WAIT_SLICE: Duration = Duration::from_secs(2);
+/// A ticket nobody has waited on for this long belongs to a client that went away (`csm mcp`
+/// whose MCP client closed, a killed `csm`): it is dropped, and with it the call's
+/// [`CallGuard`], so a consent card the call raised is taken down rather than left
+/// up until it times out. A live client waits again within milliseconds of each answer.
+const ABANDONED_AFTER: Duration = Duration::from_secs(5);
+/// How often the event forwarder looks for abandoned tickets.
+const SWEEP_EVERY: Duration = Duration::from_millis(250);
 
 /// On Windows craft-ipc's named-pipe transport stalls any line longer than about 512 bytes (the
 /// pipe's buffer size): a 568-byte reply never arrived in a probe on Windows 11, while 368 bytes
@@ -123,6 +135,7 @@ pub fn serve_ipc(engine: Engine) -> Result<Handle, IpcError> {
 pub fn serve_ipc_with(engine: Engine, options: IpcOptions) -> Result<Handle, IpcError> {
     let IpcOptions { runtime, app_version, tcp, on_activate, clean, state_path } = options;
     let sink = Arc::new(Sink::new(engine.clone()));
+    let tickets = Arc::clone(&sink.tickets);
     let config = ServerConfig {
         app: APP_ID.to_string(),
         app_version: app_version.unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string()),
@@ -149,14 +162,21 @@ pub fn serve_ipc_with(engine: Engine, options: IpcOptions) -> Result<Handle, Ipc
         let stop = Arc::clone(&stop);
         thread::Builder::new()
             .name("csm-ipc-events".into())
-            .spawn(move || forward_events(&server, &events, &stop))
+            .spawn(move || forward_events(&server, &events, &stop, &tickets))
             .map_err(|e| IpcError(format!("could not start the event forwarder: {e}")))?
     };
     Ok(Handle { server: Some(server), stop, forwarder: Some(forwarder) })
 }
 
-fn forward_events(server: &Server, events: &Receiver<Event>, stop: &AtomicBool) {
+/// Pushes engine events to subscribed connections and, every [`SWEEP_EVERY`], drops the tickets
+/// of clients that went away ([`sweep_abandoned`]).
+fn forward_events(server: &Server, events: &Receiver<Event>, stop: &AtomicBool, tickets: &Mutex<HashMap<u64, Ticket>>) {
+    let mut swept = Instant::now();
     while !stop.load(Ordering::SeqCst) {
+        if swept.elapsed() >= SWEEP_EVERY {
+            sweep_abandoned(tickets, Instant::now());
+            swept = Instant::now();
+        }
         match events.recv_timeout(Duration::from_millis(200)) {
             Ok(event) => {
                 if let Ok(data) = serde_json::to_value(&event) {
@@ -199,6 +219,25 @@ struct Ticket {
     /// `None` while a `csm.wait` thread holds it.
     rx: Option<Receiver<Reply>>,
     created: Instant,
+    /// When a client last had this ticket: submitted it, or got a `pending` answer for it.
+    seen: Instant,
+    /// Held while the client is there; dropped with the ticket, which withdraws a consent card
+    /// the call is waiting on.
+    _guard: Option<CallGuard>,
+}
+
+/// Drops the tickets nobody has waited on for [`ABANDONED_AFTER`]: their client went away. A
+/// ticket a `csm.wait` holds (`rx` taken) is in use and stays; that wait ends within
+/// [`WAIT_SLICE`] and puts it back.
+fn sweep_abandoned(tickets: &Mutex<HashMap<u64, Ticket>>, now: Instant) {
+    let gone: Vec<Ticket> = {
+        let mut map = lock(tickets);
+        let keys: Vec<u64> = map.iter().filter(|(_, t)| t.rx.is_some() && now.saturating_duration_since(t.seen) >= ABANDONED_AFTER).map(|(k, _)| *k).collect();
+        keys.into_iter().filter_map(|k| map.remove(&k)).collect()
+    };
+    // Dropped outside the lock: each guard tells the engine its caller is gone (the engine logs
+    // a consent request it withdraws).
+    drop(gone);
 }
 
 struct Sink {
@@ -256,12 +295,14 @@ impl Sink {
             }
             let key = self.next_ticket.fetch_add(1, Ordering::SeqCst);
             // Reserve the slot first so the count above is honest, fill it after submitting.
-            tickets.insert(key, Ticket { rx: None, created: now });
+            tickets.insert(key, Ticket { rx: None, created: now, seen: now, _guard: None });
             key
         };
-        let rx = self.engine.submit(caller, tool, args);
+        let (rx, guard) = self.engine.submit_watched(caller, tool, args);
         if let Some(t) = lock(&self.tickets).get_mut(&key) {
             t.rx = Some(rx);
+            t.seen = Instant::now();
+            t._guard = Some(guard);
         }
         json!({"ticket": key})
     }
@@ -269,6 +310,7 @@ impl Sink {
     fn wait(&self, params: &Value, tx: &Sender<Value>) {
         let key = params.get("ticket").and_then(Value::as_u64);
         let timeout_ms = params.get("timeout_ms").and_then(Value::as_u64).unwrap_or(MAX_WAIT_MS).min(MAX_WAIT_MS);
+        let timeout = Duration::from_millis(timeout_ms).min(WAIT_SLICE);
         let Some(key) = key else {
             let _ = tx.send(wire::error_reply("bad_params", "`ticket` must be a number"));
             return;
@@ -282,7 +324,7 @@ impl Sink {
         // the connection thread polls the channel we hand back.
         let tickets = Arc::clone(&self.tickets);
         let tx2 = tx.clone();
-        let spawned = thread::Builder::new().name("csm-ipc-wait".into()).spawn(move || match rx.recv_timeout(Duration::from_millis(timeout_ms)) {
+        let spawned = thread::Builder::new().name("csm-ipc-wait".into()).spawn(move || match rx.recv_timeout(timeout) {
             Ok(reply) => {
                 lock(&tickets).remove(&key);
                 let _ = tx2.send(wire::encode_reply(reply));
@@ -290,6 +332,7 @@ impl Sink {
             Err(RecvTimeoutError::Timeout) => {
                 if let Some(t) = lock(&tickets).get_mut(&key) {
                     t.rx = Some(rx);
+                    t.seen = Instant::now();
                 }
                 let _ = tx2.send(json!({"status": "pending"}));
             }

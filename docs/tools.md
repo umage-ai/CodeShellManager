@@ -439,7 +439,12 @@ can be pointed at `csm mcp` by hand.
 The app calls `csm_mcp::serve_ipc(engine)` once at start-up; `csm` and `csm mcp` find the instance
 record (craft-ipc discovery, app id `codeshell`), authenticate with its token and forward calls.
 A call is `csm.submit` + repeated `csm.wait` long polls, so a call may wait out the 120 s consent
-timeout (craft-ipc replies within 60 s otherwise). Remote callers are `Cli` or `External`, never
+timeout (craft-ipc replies within 60 s otherwise). The app answers each `csm.wait` within 2 s
+(`pending` if the call is still running), and a call nobody has waited on for 5 s belongs to a
+client that went away (`csm mcp` whose MCP client closed, a killed `csm`): its ticket is dropped,
+and with it the call's `CallGuard` (`Engine::submit_watched`), so a consent card it raised is
+taken down within seconds instead of staying up until the 120 s timeout, and the call never runs.
+Remote callers are `Cli` or `External`, never
 `Ui`. **Windows uses craft-ipc's loopback TCP transport**: its named pipe stalls any line over
 about 512 bytes (measured on Windows 11), see `USE_TCP_BY_DEFAULT`. Environment: `CSM_APP` (binary
 for `--start`), `CSM_RUNTIME_DIR` (instance directory, for tests), `CSM_INSTANCE` (see below).

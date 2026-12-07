@@ -448,6 +448,30 @@ search it for `CloseRunningApp`, `RESTART MANAGER` and `Reboot`).
 7. **Upgrade from a build before this change.** Install the last beta, run it with sessions and
    `csm mcp` servers, then install a build with this change: same expectations as 1.
 
+## C runtime
+
+Every exe we ship (`codeshell.exe`, `csm.exe`, `csm-session-summary.exe`, `csm-review.exe`) links
+the MSVC C runtime **statically**: `.cargo/config.toml` sets `-C target-feature=+crt-static` for
+`x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc`. Before (up to 2.0.0-dev.24) they imported
+`VCRUNTIME140.dll` and the `api-ms-win-crt-*` DLLs, so on a Windows without the Visual C++
+Redistributable (a clean install, Windows Sandbox) both the app and `csm` failed to start with
+0xC0000135, and the MSI's installer-close custom action (it runs the new `csm.exe` from the Binary
+table) failed silently.
+
+- It is in `.cargo/config.toml`, not in the workflow, so local release builds match the shipped
+  ones. Build scripts and proc-macros build with it too (on MSVC both are fine with it). The C code
+  built by `cc` (`ring`, the bundled SQLite of `libsqlite3-sys`) follows the target feature and
+  compiles with `/MT`, so nothing mixes the static and the DLL runtime.
+- A `RUSTFLAGS` environment variable **replaces** these flags (ci.yml sets `-D warnings`: its test
+  builds use the DLL runtime, which is fine, they are not shipped). The release build must not set
+  it: `release-v2.yml`'s Stage step fails if any of our exes names `vcruntime1xx`, `msvcp1xx` or an
+  `api-ms-win-crt-*` DLL.
+- Check a local build: `dumpbin /dependents target\release\csm.exe` lists only system DLLs
+  (`kernel32`, `ntdll`, `advapi32`, `bcrypt`, ...), no `VCRUNTIME140.dll`.
+- `conpty.dll` and `OpenConsole.exe` are Microsoft's prebuilt files (`scripts/get-conpty.ps1`),
+  not built here. They import only the Universal CRT (`api-ms-win-crt-*`, part of Windows 10 and
+  later), never `VCRUNTIME140.dll`, so they need no redistributable either.
+
 ## Update check
 
 Version 2 ports 0.x's update check (`UpdateService.cs`: `releases/latest`, a 10 s timeout, a
@@ -471,6 +495,10 @@ badge "↑ vX available" in the title bar that opened the release page, a toast,
   would replace the beta install). Drafts and anything below 2.0.0 (0.x's releases) are never
   offered. The payload is untrusted: a bad tag, wrong types or garbage offer nothing; an
   unparsable answer is an error.
+- **"Up to date" needs a release to compare with.** An answer that names none (`null`, an empty
+  list, a list of drafts or junk, GitHub's error object such as a rate limit, a 404) is an error,
+  "could not check for updates: <reason>", never "up to date". GitHub's own `message` is the
+  reason when it sends one (one line, capped).
 - **Shown as** a pill "Update available: 2.1.0" at the right of the title bar. A click opens the
   release page through `open_url` (the link is built from the validated tag, never taken from
   the payload); its × (`update_dismiss`) hides it for that version until the app restarts.

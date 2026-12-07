@@ -299,6 +299,27 @@ fn a_consent_card_from_a_real_external_call_allows_it_and_the_call_completes() {
 }
 
 #[test]
+fn a_consent_card_goes_away_when_its_client_does() {
+    let mut r = rig(true);
+    r.until("the empty screen", |r| r.has("No sessions yet"));
+    let id = r.new_session(1);
+    r.until("the PTY", |r| r.pty(0).is_some());
+    // As the IPC bridge submits for `csm mcp`: the guard is held while its client waits.
+    let caller = Caller::External { client: "test-client".into(), session_id: None };
+    let (reply, guard) = r.engine.submit_watched(caller, "session_send_text", json!({"session_id": id, "text": "echo hi", "submit": true}));
+    r.until("the card", |r| r.has("Allow once"));
+    // The client goes away: the card is taken down without an answer, and nothing is typed.
+    drop(guard);
+    r.until("the card to go", |r| !r.has("Allow once"));
+    assert!(r.h.state().ui.consents.is_empty());
+    let out = reply.recv_timeout(Duration::from_secs(5)).expect("the call is answered");
+    assert!(out.is_err(), "{out:?}");
+    assert!(!r.h.state().submitted().iter().any(|c| c.id == "consent_answer"), "the UI did not answer it");
+    let written = String::from_utf8_lossy(&r.pty(0).unwrap().written.lock().unwrap()).into_owned();
+    assert!(!written.contains("echo hi"), "nothing reached the PTY: {written:?}");
+}
+
+#[test]
 fn closing_the_window_shows_the_shutdown_board_until_quit_ready() {
     // A Claude session that ignores the console close: the board shows it closing, then forced.
     let mut r = rig(false);

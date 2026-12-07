@@ -14,7 +14,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -103,7 +103,7 @@ impl std::fmt::Debug for ParkedReply {
 pub type Job = Box<dyn FnOnce(&mut Ctx<'_>) + Send>;
 
 enum Msg {
-    Call { caller: Caller, id: String, params: Value, reply: Sender<Reply> },
+    Call { caller: Caller, id: String, params: Value, reply: Sender<Reply>, watch: Option<Weak<()>> },
     Post(Job),
     Shutdown,
 }
@@ -120,6 +120,23 @@ struct Pending {
     target: Option<Value>,
     /// The exact text the call would type into a session (`task_assign`), shown on the card.
     preview: Option<String>,
+    /// The caller's [`CallGuard`], for a call submitted with [`Engine::submit_watched`]: once the
+    /// caller drops it (its client went away), the request is withdrawn and its card goes.
+    watch: Option<Weak<()>>,
+}
+
+/// Held by a remote caller (the IPC bridge, for one `csm` / `csm mcp` call) for as long as it
+/// still wants the answer to a call it submitted with [`Engine::submit_watched`]. Dropping it
+/// says the caller went away: a consent request the call waits on is withdrawn within one engine
+/// tick (the card disappears, [`Event::ConsentResolved`]) and the call never runs.
+#[derive(Debug)]
+pub struct CallGuard {
+    _alive: Arc<()>,
+}
+
+/// Whether the caller behind `watch` dropped its [`CallGuard`].
+fn caller_gone(watch: &Option<Weak<()>>) -> bool {
+    watch.as_ref().is_some_and(|w| w.strong_count() == 0)
 }
 
 /// A remembered "always allow": this client may call this tool without asking. Kept in the
@@ -171,7 +188,7 @@ impl Engine {
             let tx = tx.clone();
             Arc::new(move |caller: Caller, id: &str, params: Value| {
                 let (reply, rx) = mpsc::channel();
-                if tx.send(Msg::Call { caller, id: id.to_string(), params, reply }).is_err() {
+                if tx.send(Msg::Call { caller, id: id.to_string(), params, reply, watch: None }).is_err() {
                     return Err(ToolError::Failed("the engine stopped".into()));
                 }
                 rx.recv_timeout(CONSENT_TIMEOUT + Duration::from_secs(30)).unwrap_or_else(|_| Err(ToolError::TimedOut(format!("`{id}` did not answer"))))
@@ -324,8 +341,22 @@ impl Engine {
 
     /// Queue a tool call; poll the receiver (`try_recv`) for the result.
     pub fn submit(&self, caller: Caller, id: &str, params: Value) -> Receiver<Reply> {
+        self.submit_inner(caller, id, params, None)
+    }
+
+    /// [`Engine::submit`] for a caller that can go away while the call waits for the person (an
+    /// IPC client): keep the [`CallGuard`] while the answer is still wanted, drop it when the
+    /// client is gone, and a consent card the call raised is withdrawn instead of staying up
+    /// until it times out.
+    pub fn submit_watched(&self, caller: Caller, id: &str, params: Value) -> (Receiver<Reply>, CallGuard) {
+        let alive = Arc::new(());
+        let rx = self.submit_inner(caller, id, params, Some(Arc::downgrade(&alive)));
+        (rx, CallGuard { _alive: alive })
+    }
+
+    fn submit_inner(&self, caller: Caller, id: &str, params: Value, watch: Option<Weak<()>>) -> Receiver<Reply> {
         let (reply, rx) = mpsc::channel();
-        let msg = Msg::Call { caller, id: id.to_string(), params, reply: reply.clone() };
+        let msg = Msg::Call { caller, id: id.to_string(), params, reply: reply.clone(), watch };
         if self.tx.send(msg).is_err() {
             let _ = reply.send(Err(ToolError::Failed("the engine stopped".into())));
         }
@@ -420,7 +451,7 @@ fn handle(msg: Msg, engine: &Engine, state: &mut State, pending: &mut HashMap<u6
                     engine.events.emit(Event::Error { message: "A background task failed unexpectedly.".into() });
                 }
             }
-            Msg::Call { caller, id, params, reply } => {
+            Msg::Call { caller, id, params, reply, watch } => {
                 // Consent bookkeeping is handled here, not in a tool, so no tool can skip it.
                 match id.as_str() {
                     "consent_answer" => {
@@ -487,6 +518,11 @@ fn handle(msg: Msg, engine: &Engine, state: &mut State, pending: &mut HashMap<u6
                         _ => peer_consent_needed(state, &caller, &spec, target.is_some()),
                     };
                     if needs {
+                        // Its client left while the call was queued: nobody would see the answer.
+                        if caller_gone(&watch) {
+                            let _ = reply.send(Err(ToolError::Failed(format!("the caller of `{}` went away before it was asked", spec.id))));
+                            return true;
+                        }
                         let mine = pending.values().filter(|p| asker_of(&p.caller) == Some(asker.as_str())).count();
                         if mine >= MAX_PENDING_PER_CLIENT || pending.len() >= MAX_PENDING_TOTAL {
                             let who = match &caller {
@@ -500,7 +536,7 @@ fn handle(msg: Msg, engine: &Engine, state: &mut State, pending: &mut HashMap<u6
                         let key = *next_id;
                         *next_id = next_id.saturating_add(1);
                         let preview = if spec.id == "task_assign" { crate::tools::tasks::consent_preview(state, &params) } else { None };
-                        let p = Pending { caller: caller.clone(), spec, params, reply, asked_at: Instant::now(), target, preview };
+                        let p = Pending { caller: caller.clone(), spec, params, reply, asked_at: Instant::now(), target, preview, watch };
                         engine.events.emit(Event::ConsentRequested { request: pending_json(key, &p) });
                         pending.insert(key, p);
                         return true;
@@ -615,12 +651,27 @@ fn pending_json(key: u64, p: &Pending) -> Value {
     card
 }
 
+/// Withdraws the requests nobody answered in time, and those whose caller went away (its
+/// [`CallGuard`] dropped): each card is taken down ([`Event::ConsentResolved`]) and the call is
+/// answered with an error, never run. Runs on every engine wake-up (at least every [`TICK`]).
 fn expire(pending: &mut HashMap<u64, Pending>, events: &Events) {
     let now = Instant::now();
-    let stale: Vec<u64> = pending.iter().filter(|(_, p)| now.duration_since(p.asked_at) >= CONSENT_TIMEOUT).map(|(k, _)| *k).collect();
-    for k in stale {
+    let stale: Vec<(u64, bool)> = pending
+        .iter()
+        .filter_map(|(k, p)| {
+            let gone = caller_gone(&p.watch);
+            (gone || now.duration_since(p.asked_at) >= CONSENT_TIMEOUT).then_some((*k, gone))
+        })
+        .collect();
+    for (k, gone) in stale {
         if let Some(p) = pending.remove(&k) {
-            let _ = p.reply.send(Err(ToolError::TimedOut(format!("nobody answered whether `{}` may run", p.spec.id))));
+            let err = if gone {
+                log::info!("consent request {k} for `{}` withdrawn: its caller went away", p.spec.id);
+                ToolError::Failed(format!("the caller of `{}` went away before the person answered", p.spec.id))
+            } else {
+                ToolError::TimedOut(format!("nobody answered whether `{}` may run", p.spec.id))
+            };
+            let _ = p.reply.send(Err(err));
             events.emit(Event::ConsentResolved { request_id: k });
         }
     }
@@ -820,6 +871,55 @@ mod tests {
         let Ok(Event::ConsentRequested { request }) = events.recv_timeout(Duration::from_secs(5)) else { panic!("expected a consent request") };
         e.call(Caller::Ui, "consent_answer", json!({"request_id": request["request_id"], "answer": "deny"})).unwrap();
         assert!(matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), Err(ToolError::Declined(_))));
+        e.shutdown();
+    }
+
+    #[test]
+    fn a_request_whose_caller_went_away_is_withdrawn() {
+        let e = Engine::start(State::default(), vec![sensitive()]).unwrap();
+        let events = e.subscribe();
+        let (rx, guard) = e.submit_watched(ext(), "test_send", Value::Null);
+        let Ok(Event::ConsentRequested { request }) = events.recv_timeout(Duration::from_secs(5)) else { panic!("expected a consent request") };
+        assert_eq!(e.call(Caller::Ui, "consent_list", Value::Null).unwrap().data.as_array().unwrap().len(), 1);
+        // The client is gone: the card is taken down within a tick, and the call never runs.
+        drop(guard);
+        let resolved = loop {
+            match events.recv_timeout(Duration::from_secs(5)) {
+                Ok(Event::ConsentResolved { request_id }) => break request_id,
+                Ok(_) => continue,
+                Err(e) => panic!("no ConsentResolved: {e}"),
+            }
+        };
+        assert_eq!(json!(resolved), request["request_id"]);
+        let r = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(&r, Err(ToolError::Failed(m)) if m.contains("went away")), "{r:?}");
+        assert!(e.call(Caller::Ui, "consent_list", Value::Null).unwrap().data.as_array().unwrap().is_empty());
+        // Answering it now finds nothing.
+        let late = e.call(Caller::Ui, "consent_answer", json!({"request_id": request["request_id"], "answer": "allow_once"}));
+        assert!(matches!(late, Err(ToolError::NotFound(_))), "{late:?}");
+        e.shutdown();
+    }
+
+    #[test]
+    fn a_kept_guard_keeps_the_request_and_a_gone_caller_is_never_asked() {
+        let e = Engine::start(State::default(), vec![sensitive()]).unwrap();
+        let events = e.subscribe();
+        let (rx, guard) = e.submit_watched(ext(), "test_send", Value::Null);
+        let Ok(Event::ConsentRequested { request }) = events.recv_timeout(Duration::from_secs(5)) else { panic!("expected a consent request") };
+        std::thread::sleep(Duration::from_millis(300));
+        e.call(Caller::Ui, "consent_answer", json!({"request_id": request["request_id"], "answer": "allow_once"})).unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap().message, "sent");
+        drop(guard);
+        // Submitted by a caller already gone: no card at all.
+        let (rx, guard) = e.submit_watched(ext(), "test_send", Value::Null);
+        drop(guard);
+        let r = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(&r, Err(ToolError::Failed(m)) if m.contains("went away")), "{r:?}");
+        assert!(!std::iter::from_fn(|| events.try_recv().ok()).any(|ev| matches!(ev, Event::ConsentRequested { .. })));
+        // A call that needs no consent is not affected by the guard.
+        let (rx, guard) = e.submit_watched(ext(), "tool_list", Value::Null);
+        drop(guard);
+        assert!(rx.recv_timeout(Duration::from_secs(5)).unwrap().is_ok());
         e.shutdown();
     }
 
