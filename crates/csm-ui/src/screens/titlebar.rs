@@ -126,7 +126,8 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         actions.push(Action::ShowHelp);
     }
     let next = crate::engine_backend::theme_setting(if t.dark() { ThemeKind::Latte } else { ThemeKind::Mocha });
-    let theme_icon = if t.dark() { "moon" } else { "sun" };
+    // One icon for both states: the moon means Sleep everywhere else (panes, menus, palette).
+    let theme_icon = "contrast";
     let tip = if t.dark() {
         "Theme: dark. Click for light (Settings › Appearance has System)"
     } else {
