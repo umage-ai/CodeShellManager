@@ -148,8 +148,11 @@
          which stops waiting for sessions but still saves), then ends the windowless helpers
          running from the folders named below: `csm.exe` MCP servers (their clients start them
          again on demand) and, once the app is gone, remote windows, add-on programs and
-         orphaned OpenConsole.exe. Only processes whose image path is in one of those folders
-         are touched, so the beta never closes the stable app and the reverse.
+         orphaned OpenConsole.exe; then, once no app is left, waits (at most 20 s) until no
+         process at all runs from the folders (Restart Manager counts an exiting one too). Only
+         processes whose image path is in one of those folders are touched, so the beta never
+         closes the stable app and the reverse. Every run is logged to
+         %ProgramData%\umage.ai\CodeShellManager\installer-close.log (docs/release.md).
          The helper is the NEW csm.exe, carried in the Binary table and run from a temp copy:
          the installed csm.exe (FileRef) is the OLD build on an upgrade (without this command),
          and running it would itself hold a file of the install folder open. Synchronous

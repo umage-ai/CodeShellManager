@@ -356,8 +356,18 @@ CodeShellManager...". The command (`apps/csm-cli/src/install_close.rs`):
   with `force: true` (stop waiting for sessions; the state is still saved);
 - then ends `csm.exe` processes running from the folders (MCP servers: they keep no state and
   their clients start them again on demand) and, only when no app from the folders is left,
-  remote windows, `csm-session-summary.exe`, `csm-review.exe` and orphaned `OpenConsole.exe`. It
-  scans a few times for about 5 s, since a client may start a new `csm mcp` at once;
+  remote windows, `csm-session-summary.exe`, `csm-review.exe` and orphaned `OpenConsole.exe`;
+- once no app from the folders is left, waits (up to 20 s) until **no** process from the folders
+  runs any more, ending those helpers again as they show up (a client may start a new `csm mcp`
+  at once), and returns only after the folders have stayed empty for 2 s. Restart Manager also
+  counts a process that is only exiting; a windowless one at `InstallValidate` is what makes the
+  installer say "The setup must update files or services that cannot be updated while the system
+  is running ... a reboot will be required". A program from the folders that is not one of the
+  helpers above is waited for, never ended. While an app is left running, the helper sweep stops
+  after about 5 s, as before;
+- names, in its log, an app that runs from the folders but that no instance record of the
+  installing account lists (another account's app, or a runtime folder the installer's context
+  cannot see): such an app cannot be asked to quit, and is left to Windows Installer;
 - never ends the app itself. An app still running at the timeout (or one the command cannot reach:
   another user's, or one started by a service account) is left to Windows Installer: the
   FilesInUse dialog lists it in a full-UI install, and Restart Manager shuts it down in a silent
@@ -373,6 +383,28 @@ own uninstall sequence runs its own helper, which closes the beta app (builds fr
 
 The runtime folder that lists running instances is found with the known-folder API for the
 installing user, not `%LOCALAPPDATA%`, which a custom action may inherit from the installer service.
+
+### The installer-close log
+
+Every run appends to **`%ProgramData%\umage.ai\CodeShellManager\installer-close.log`**
+(`C:\ProgramData\...`; one file for both channels, each line carries the time in UTC and the
+helper's pid). It is written whatever account or token the installer runs the helper as. When
+that file cannot be written (it was made by another account and this one may not change it), the
+log is `%TEMP%\csm-installer-close.log` of the account the helper ran as (`C:\Windows\Temp` for
+the installer service). Past 256 KB the file is moved to `installer-close.old.log` and started
+afresh. A link (symlink or junction) in place of the file or its two folders is refused, since the
+helper may run elevated.
+
+A run records: the helper's version, app id and folders; the account, integrity level and
+whether the Administrators group is active (`whoami`), and the environment the installer gave it;
+the runtime folder it resolved (or why it could not); the instance records it found; every
+`app_quit` it sent and the app's answer (or the error) with how long it took; every process seen
+running from the folders, when it showed up and when it was gone, with timings from the start;
+what it ended and what it could not end; an app it could not reach; and the final state ("nothing
+runs from the folders any more", or what still does). Read it together with a verbose installer
+log (`msiexec ... /l*v install.log`; search for `CloseRunningApp`, `RESTART MANAGER`, `Detected`
+and `Reboot`) and the Application event log (MsiInstaller 1040/1042, RestartManager 10000/10001,
+and 10005 "Machine restart is required").
 
 Nothing hides a real problem: no `REBOOT=ReallySuppress` in the MSI (Chocolatey's `/norestart`
 only defers a reboot that is still reported as exit code 3010), and `MSIRMSHUTDOWN` is left at

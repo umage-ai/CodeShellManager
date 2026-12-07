@@ -14,16 +14,29 @@
 //!    keep no state and their client starts them again on demand), and, only once no app from the
 //!    folders is left, the remote windows (`codeshell.exe --remote`, whose sessions live on the
 //!    office), the add-on programs and orphaned `OpenConsole.exe` processes.
+//! 4. Once no app from the folders is left, it waits (bounded, [`Timing::settle`]) until NO process
+//!    from the folders runs any more, ending the helpers above again as they show up. Restart
+//!    Manager, at `InstallValidate`, counts every process that still has a file of the folder
+//!    mapped, also one that is only exiting (the app's console hosts close after it); a windowless
+//!    one there is what made the installer say "a reboot will be required".
 //!
 //! Channel safety: a process is only ever touched when its image path is inside a `--dir` folder
 //! (never by name alone), so a beta installer never closes the stable app or its `csm mcp`
 //! servers, and the reverse. A `--clean` or dev build running from elsewhere is never touched.
+//! The app itself is never ended: it is asked to quit, or left to the installer.
+//!
+//! Every run is written to a log ([`log_candidates`]): the account and integrity it ran as, the
+//! runtime folder, the instances, every quit call and its answer, every process seen in the
+//! folders, what was ended and what was left.
 //!
 //! It always exits 0 (except for a usage error): closing is a courtesy that must never fail an
 //! install.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
 
@@ -32,6 +45,9 @@ use crate::run::{EXIT_OK, EXIT_USAGE, Env};
 /// The default `--timeout`: a quit closes Claude sessions 4 at a time, each in 2-5 s (at most 15),
 /// so 70 sessions take about a minute and a half; this leaves room for slow ones.
 pub const DEFAULT_TIMEOUT_SECS: u64 = 240;
+
+/// The log file is started afresh (the previous one kept as `.old.log`) past this size.
+pub const LOG_CAP: u64 = 256 * 1024;
 
 /// One running process, as far as this command cares.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +58,13 @@ pub struct ProcInfo {
     pub exe: Option<PathBuf>,
     /// The command line, read only for app processes (to tell a remote window from the app).
     pub remote_window: bool,
+}
+
+impl ProcInfo {
+    fn describe(&self) -> String {
+        let exe = self.exe.as_deref().map(|e| e.display().to_string()).unwrap_or_else(|| "?".into());
+        format!("pid {} {exe}{}", self.pid, if self.remote_window { " --remote" } else { "" })
+    }
 }
 
 /// The processes of the machine. The real one is [`SysProcs`]; tests use a fake.
@@ -66,12 +89,21 @@ pub trait AppLink {
 pub struct Report {
     /// App instances asked to quit.
     pub asked: Vec<u32>,
+    /// Apps running from the folders that no instance record of this user names: they cannot be
+    /// asked to quit (another account's app, or a runtime folder this run cannot see).
+    pub unreached: Vec<u32>,
     /// Whether the forced ask was sent.
     pub forced: bool,
     /// App processes from the folders still running at the end (the FilesInUse dialog's to name).
     pub apps_left: Vec<u32>,
     /// Helper processes ended.
     pub ended: Vec<u32>,
+    /// Other processes from the folders still running at the end (not the app's; see `apps_left`).
+    pub others_left: Vec<u32>,
+    /// Whether nothing from the folders ran any more at the end.
+    pub settled: bool,
+    /// Helpers ended that were started after the sweep began (a client restarting its server).
+    pub came_back: Vec<u32>,
 }
 
 /// Timings, so tests can run in milliseconds.
@@ -79,13 +111,18 @@ pub struct Report {
 pub struct Timing {
     pub timeout: Duration,
     pub poll: Duration,
-    /// How long the helper sweep keeps looking for new or surviving helpers.
+    /// While an app is left running: how long the helper sweep keeps looking for new `csm.exe`.
     pub sweep: Duration,
+    /// Once no app is left: how long to wait for every process from the folders to be gone.
+    pub settle: Duration,
+    /// How long nothing may run from the folders before that counts (a client may start its MCP
+    /// server again right after it was ended).
+    pub quiet: Duration,
 }
 
 impl Timing {
     pub fn with_timeout(timeout: Duration) -> Timing {
-        Timing { timeout, poll: Duration::from_millis(250), sweep: Duration::from_secs(5) }
+        Timing { timeout, poll: Duration::from_millis(250), sweep: Duration::from_secs(5), settle: Duration::from_secs(20), quiet: Duration::from_secs(2) }
     }
 }
 
@@ -133,6 +170,31 @@ fn is_helper(p: &ProcInfo, apps_gone: bool) -> bool {
     }
 }
 
+/// The processes from the folders as last seen, so the log names each one once when it shows up
+/// and once when it is gone.
+#[derive(Default)]
+struct Seen {
+    procs: BTreeMap<u32, String>,
+}
+
+impl Seen {
+    fn note(&mut self, found: &[ProcInfo], start: Instant, log: &mut dyn FnMut(String)) {
+        let now: BTreeMap<u32, String> = found.iter().map(|p| (p.pid, p.describe())).collect();
+        let t = start.elapsed().as_secs_f64();
+        for (pid, d) in &now {
+            if !self.procs.contains_key(pid) {
+                log(format!("[{t:.1} s] running from the folder: {d}"));
+            }
+        }
+        for (pid, d) in &self.procs {
+            if !now.contains_key(pid) {
+                log(format!("[{t:.1} s] gone: {d}"));
+            }
+        }
+        self.procs = now;
+    }
+}
+
 /// The whole close. `dirs` must already be normalized ([`normalize`]).
 pub fn close(dirs: &[PathBuf], timing: Timing, procs: &mut dyn Procs, link: &mut dyn AppLink, log: &mut dyn FnMut(String)) -> Report {
     let me = std::process::id();
@@ -142,12 +204,28 @@ pub fn close(dirs: &[PathBuf], timing: Timing, procs: &mut dyn Procs, link: &mut
     }
     let start = Instant::now();
     let force_at = timing.timeout.mul_f64(0.8);
+    let mut seen = Seen::default();
+    let scan = |procs: &mut dyn Procs, seen: &mut Seen, log: &mut dyn FnMut(String)| -> Vec<ProcInfo> {
+        let found: Vec<ProcInfo> = procs.scan(dirs).into_iter().filter(|p| p.pid != me).collect();
+        seen.note(&found, start, log);
+        found
+    };
 
     // 1. This channel's instances whose exe is in the folders.
-    let apps: Vec<u32> = procs.scan(dirs).into_iter().filter(|p| p.pid != me && is_app(p)).map(|p| p.pid).collect();
-    let mut instances: Vec<u32> = link.instances().into_iter().filter(|pid| apps.contains(pid)).collect();
+    let found = scan(procs, &mut seen, log);
+    let apps: Vec<u32> = found.iter().filter(|p| is_app(p)).map(|p| p.pid).collect();
+    let published = link.instances();
+    let mut instances: Vec<u32> = published.iter().copied().filter(|pid| apps.contains(pid)).collect();
     instances.sort_unstable();
     instances.dedup();
+    report.unreached = apps.iter().copied().filter(|pid| !instances.contains(pid)).collect();
+    for pid in &report.unreached {
+        log(format!(
+            "CodeShellManager (pid {pid}) runs from the folder, but no instance record this run can read names it \
+             (published instances of this channel: {published:?}): it cannot be asked to quit. Either it is another \
+             account's app, or this run sees another runtime folder than the app's (see the account above)"
+        ));
+    }
     for &pid in &instances {
         log(format!("asking CodeShellManager (pid {pid}) to quit"));
         link.quit(pid, false);
@@ -157,9 +235,10 @@ pub fn close(dirs: &[PathBuf], timing: Timing, procs: &mut dyn Procs, link: &mut
     // 2. Wait for them, bounded.
     let mut left = instances.clone();
     while !left.is_empty() {
-        let running: Vec<u32> = procs.scan(dirs).into_iter().filter(is_app).map(|p| p.pid).collect();
+        let running: Vec<u32> = scan(procs, &mut seen, log).into_iter().filter(is_app).map(|p| p.pid).collect();
         left.retain(|pid| running.contains(pid));
         if left.is_empty() {
+            log(format!("[{:.1} s] every app asked has exited", start.elapsed().as_secs_f64()));
             break;
         }
         let elapsed = start.elapsed();
@@ -173,26 +252,62 @@ pub fn close(dirs: &[PathBuf], timing: Timing, procs: &mut dyn Procs, link: &mut
             }
         }
         if elapsed >= timing.timeout {
+            log(format!("[{:.1} s] gave up waiting for {left:?}", elapsed.as_secs_f64()));
             break;
         }
         std::thread::sleep(timing.poll.min(timing.timeout.saturating_sub(elapsed)));
     }
 
-    // 3. Helpers, in rounds: a client may start a new `csm mcp` right after one is ended.
+    // 3 and 4. Helpers, in rounds (a client may start a new `csm mcp` right after one is ended),
+    // then, once no app is left, everything from the folders until nothing runs from them.
     let sweep_end = Instant::now() + timing.sweep;
+    let settle_end = Instant::now() + timing.settle;
+    let mut kill_failed: BTreeSet<u32> = BTreeSet::new();
+    let mut empty_since: Option<Instant> = None;
+    // The processes there when the sweep began: a helper ended later that was not among them was
+    // started meanwhile (an MCP client restarting its server).
+    let mut at_start: Option<BTreeSet<u32>> = None;
     loop {
-        let found = procs.scan(dirs);
-        let apps_left: Vec<u32> = found.iter().filter(|p| p.pid != me && is_app(p)).map(|p| p.pid).collect();
+        let found = scan(procs, &mut seen, log);
+        let first = at_start.get_or_insert_with(|| found.iter().map(|p| p.pid).collect());
+        let apps_left: Vec<u32> = found.iter().filter(|p| is_app(p)).map(|p| p.pid).collect();
         let apps_gone = apps_left.is_empty();
         report.apps_left = apps_left;
-        let helpers: Vec<&ProcInfo> = found.iter().filter(|p| p.pid != me && is_helper(p, apps_gone)).collect();
-        if helpers.is_empty() || Instant::now() >= sweep_end {
+        let helpers: Vec<&ProcInfo> = found.iter().filter(|p| is_helper(p, apps_gone)).collect();
+        let now = Instant::now();
+        if apps_gone {
+            if found.is_empty() {
+                report.others_left.clear();
+                let since = *empty_since.get_or_insert(now);
+                if now.duration_since(since) >= timing.quiet || now >= settle_end {
+                    report.settled = true;
+                    break;
+                }
+                std::thread::sleep(timing.poll);
+                continue;
+            }
+            empty_since = None;
+            report.others_left = found.iter().map(|p| p.pid).collect();
+            if now >= settle_end {
+                for p in &found {
+                    log(format!("still running from the folder after {:.1} s: {}", timing.settle.as_secs_f64(), p.describe()));
+                }
+                break;
+            }
+        } else if helpers.is_empty() || now >= sweep_end {
             break;
         }
         for p in helpers {
-            if procs.kill(p.pid) && !report.ended.contains(&p.pid) {
-                log(format!("ended {} (pid {})", p.exe.as_deref().map(Path::display).map(|d| d.to_string()).unwrap_or_default(), p.pid));
-                report.ended.push(p.pid);
+            if procs.kill(p.pid) {
+                if !report.ended.contains(&p.pid) {
+                    log(format!("[{:.1} s] ended {}", start.elapsed().as_secs_f64(), p.describe()));
+                    report.ended.push(p.pid);
+                    if !first.contains(&p.pid) {
+                        report.came_back.push(p.pid);
+                    }
+                }
+            } else if kill_failed.insert(p.pid) {
+                log(format!("[{:.1} s] could not end {} (no access, or exiting already)", start.elapsed().as_secs_f64(), p.describe()));
             }
         }
         std::thread::sleep(timing.poll);
@@ -200,6 +315,19 @@ pub fn close(dirs: &[PathBuf], timing: Timing, procs: &mut dyn Procs, link: &mut
     for pid in &report.apps_left {
         log(format!("CodeShellManager (pid {pid}) is still running; the installer will ask about it"));
     }
+    if !report.came_back.is_empty() {
+        log(format!(
+            "{} helper(s) were started again while this ran ({:?}): a client (an MCP client restarting `csm mcp`) may start \
+             one again after this returns, and the installer would then find it holding a file",
+            report.came_back.len(),
+            report.came_back
+        ));
+    }
+    log(format!(
+        "[{:.1} s] {}",
+        start.elapsed().as_secs_f64(),
+        if report.settled { "nothing runs from the folders any more" } else { "processes still run from the folders (above)" }
+    ));
     report
 }
 
@@ -211,6 +339,13 @@ pub struct SysProcs {
 impl SysProcs {
     pub fn new() -> Option<SysProcs> {
         sysinfo::System::new_with_specifics(sysinfo::RefreshKind::nothing()).ok().map(|sys| SysProcs { sys })
+    }
+
+    /// How many processes of the last scan had an image path this run cannot read (another
+    /// account's or protected processes when it is not elevated): those are never touched, and
+    /// may include the app's.
+    pub fn unreadable(&self) -> usize {
+        self.sys.processes().values().filter(|p| p.exe().is_none()).count()
     }
 }
 
@@ -246,42 +381,219 @@ impl Procs for SysProcs {
 }
 
 /// The real link: the instance records in the person's runtime folder, and `app_quit` over IPC.
+/// It writes what it finds, and every answer, to the log.
 pub struct IpcLink {
     runtime: Option<csm_mcp::RuntimeDir>,
+    log: Logger,
 }
 
 impl IpcLink {
     /// `override_dir` is `CSM_RUNTIME_DIR` (tests). Otherwise the runtime folder comes from the
     /// known-folder API for this process's user, not from `%LOCALAPPDATA%`: an installer's custom
     /// action may run with the installer service's environment, where that names the system profile.
-    pub fn new(override_dir: Option<&Path>) -> IpcLink {
+    pub fn new(override_dir: Option<&Path>, log: Logger) -> IpcLink {
         let dir = match override_dir {
             Some(d) => Some(d.to_path_buf()),
             None if cfg!(windows) => dirs::data_local_dir().map(|d| d.join("Craft").join("run")),
             None => None,
         };
-        let runtime = match dir {
-            Some(d) => csm_mcp::RuntimeDir::at(d).ok(),
-            None => csm_mcp::RuntimeDir::resolve().ok(),
+        let runtime = match &dir {
+            Some(d) => csm_mcp::RuntimeDir::at(d.clone()).map_err(|e| format!("{}: {e}", d.display())),
+            None => csm_mcp::RuntimeDir::resolve().map_err(|e| format!("(default): {e}")),
         };
-        IpcLink { runtime }
+        let runtime = match runtime {
+            Ok(rt) => {
+                log.line(&format!("runtime folder: {}", rt.path().display()));
+                Some(rt)
+            }
+            Err(e) => {
+                log.line(&format!("runtime folder unusable, no app can be asked to quit: {e}"));
+                None
+            }
+        };
+        IpcLink { runtime, log }
     }
 }
 
 impl AppLink for IpcLink {
     fn instances(&mut self) -> Vec<u32> {
         let Some(rt) = &self.runtime else { return Vec::new() };
-        csm_mcp::published_apps(Some(rt)).unwrap_or_default().into_iter().filter(|(app, _)| app == csm_mcp::APP_ID).map(|(_, pid)| pid).collect()
+        match csm_mcp::published_apps(Some(rt)) {
+            Ok(all) => {
+                self.log.line(&format!("instance records: {all:?} (this channel's app id: {})", csm_mcp::APP_ID));
+                all.into_iter().filter(|(app, _)| app == csm_mcp::APP_ID).map(|(_, pid)| pid).collect()
+            }
+            Err(e) => {
+                self.log.line(&format!("cannot read the instance records: {e}"));
+                Vec::new()
+            }
+        }
     }
 
     fn quit(&mut self, pid: u32, force: bool) {
         let options = csm_mcp::RemoteOptions { runtime: self.runtime.clone(), instance: Some(pid.to_string()), ..Default::default() };
-        let _ = std::thread::Builder::new().name("csm-installer-quit".into()).spawn(move || {
+        let log = self.log.clone();
+        let spawned = std::thread::Builder::new().name("csm-installer-quit".into()).spawn(move || {
             use csm_mcp::Backend;
+            let t = Instant::now();
             let mut backend = csm_mcp::RemoteBackend::new(options);
-            let _ = backend.call(&csm_engine::Caller::Cli, "app_quit", serde_json::json!({"force": force}));
+            let answer = match backend.call(&csm_engine::Caller::Cli, "app_quit", serde_json::json!({"force": force})) {
+                Ok(_) => "ok".to_string(),
+                Err(e) => format!("error: {e}"),
+            };
+            log.line(&format!("app_quit (pid {pid}, force {force}) answered after {:.1} s: {answer}", t.elapsed().as_secs_f64()));
         });
+        if let Err(e) = spawned {
+            self.log.line(&format!("app_quit (pid {pid}) not sent, no thread: {e}"));
+        }
     }
+}
+
+/// Where the log goes, in order: `%ProgramData%\umage.ai\CodeShellManager\installer-close.log`
+/// (one place for every account and token the installer runs this as), else the temp folder of
+/// the account it runs as (`%TEMP%`; `C:\Windows\Temp` for the installer service).
+pub fn log_candidates(program_data: Option<&Path>, temp: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(pd) = program_data.filter(|p| p.is_absolute()) {
+        out.push(pd.join("umage.ai").join("CodeShellManager").join("installer-close.log"));
+    }
+    if temp.is_absolute() {
+        out.push(temp.join("csm-installer-close.log"));
+    }
+    out
+}
+
+fn is_link(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+/// Opens `path` for appending, making its folder. Refuses a link (a symlink or junction) as the
+/// file or as any of the folders it makes or passes below the base (`ProgramData` lets any user
+/// create a folder there, and this may run elevated). Past [`LOG_CAP`] the file is moved to
+/// `.old.log` first.
+fn open_log(path: &Path) -> std::io::Result<std::fs::File> {
+    let refuse = |p: &Path| std::io::Error::other(format!("{} is a link", p.display()));
+    let Some(dir) = path.parent() else { return Err(std::io::Error::other("no folder")) };
+    // The two levels this creates (umage.ai\CodeShellManager), or the temp folder itself.
+    for d in [dir.parent(), Some(dir)].into_iter().flatten() {
+        if is_link(d) {
+            return Err(refuse(d));
+        }
+    }
+    std::fs::create_dir_all(dir)?;
+    for d in [dir.parent(), Some(dir)].into_iter().flatten() {
+        if is_link(d) {
+            return Err(refuse(d));
+        }
+    }
+    if is_link(path) {
+        return Err(refuse(path));
+    }
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > LOG_CAP) {
+        let _ = std::fs::rename(path, path.with_extension("old.log"));
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.append(true).create(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT: a link put there since the check is not followed.
+        options.custom_flags(0x0020_0000);
+    }
+    options.open(path)
+}
+
+/// `secs` since the Unix epoch as `YYYY-MM-DD HH:MM:SS.mmmZ` (UTC), without a date crate.
+pub fn utc_stamp(since_epoch: Duration) -> String {
+    let secs = since_epoch.as_secs();
+    let ms = since_epoch.subsec_millis();
+    let days = i64::try_from(secs / 86_400).unwrap_or(0);
+    let rem = secs % 86_400;
+    // Howard Hinnant's civil_from_days.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}.{ms:03}Z", rem / 3600, rem % 3600 / 60, rem % 60)
+}
+
+/// The run's log: the first of [`log_candidates`] that opens, shared with the quit threads.
+/// Lines also go to stdout. A log that cannot be written is never an error.
+#[derive(Clone)]
+pub struct Logger {
+    inner: Arc<Mutex<(Option<std::fs::File>, Option<PathBuf>)>>,
+}
+
+impl Logger {
+    pub fn open(candidates: &[PathBuf]) -> (Logger, Vec<String>) {
+        let mut problems = Vec::new();
+        for c in candidates {
+            match open_log(c) {
+                Ok(f) => return (Logger { inner: Arc::new(Mutex::new((Some(f), Some(c.clone())))) }, problems),
+                Err(e) => problems.push(format!("cannot write {}: {e}", c.display())),
+            }
+        }
+        (Logger { inner: Arc::new(Mutex::new((None, None))) }, problems)
+    }
+
+    pub fn path(&self) -> Option<PathBuf> {
+        self.inner.lock().ok().and_then(|g| g.1.clone())
+    }
+
+    pub fn line(&self, text: &str) {
+        let stamp = utc_stamp(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default());
+        let line = format!("{stamp} [{}] {text}", std::process::id());
+        println!("{line}");
+        if let Ok(mut g) = self.inner.lock()
+            && let Some(f) = g.0.as_mut()
+        {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+}
+
+/// Who this runs as: account, integrity level, whether the Administrators group is active, and
+/// the environment the installer gave it. Read with `whoami.exe` (System32, full path, fixed
+/// arguments) rather than token calls, which would need `unsafe` here.
+#[cfg(windows)]
+fn identity() -> Vec<String> {
+    let mut out = Vec::new();
+    let root = std::env::var_os("SystemRoot").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let whoami = root.join("System32").join("whoami.exe");
+    // No console window (this has none of its own when the installer starts it), and bounded.
+    let run = |args: &[&str]| -> String {
+        csm_engine::proc::capture(&whoami, args, Duration::from_secs(10)).map_or_else(|| "(whoami did not run)".to_string(), |c| c.text())
+    };
+    out.push(format!("account: {}", run(&["/user", "/fo", "csv", "/nh"]).trim()));
+    let groups = run(&["/groups", "/fo", "csv", "/nh"]);
+    let label = groups.lines().find(|l| l.contains("S-1-16-")).map(|l| l.split(',').next().unwrap_or("").trim_matches('"').to_string());
+    out.push(format!("integrity: {}", label.unwrap_or_else(|| "unknown".into())));
+    let admins = groups.lines().find(|l| l.contains("S-1-5-32-544"));
+    out.push(format!(
+        "administrators group: {}",
+        match admins {
+            Some(l) if l.contains("Deny only") || l.contains("deny only") => "member, not active (not elevated)",
+            Some(_) => "active (elevated)",
+            None => "not a member",
+        }
+    ));
+    let env = ["USERNAME", "USERDOMAIN", "USERPROFILE", "LOCALAPPDATA", "TEMP", "SESSIONNAME"]
+        .iter()
+        .map(|k| format!("{k}={}", std::env::var_os(k).map(|v| v.to_string_lossy().into_owned()).unwrap_or_default()))
+        .collect::<Vec<_>>()
+        .join(" ");
+    out.push(format!("environment: {env}"));
+    out
+}
+
+#[cfg(not(windows))]
+fn identity() -> Vec<String> {
+    vec![format!("environment: USER={}", std::env::var("USER").unwrap_or_default())]
 }
 
 /// The subcommand. Hidden from `csm --help`: it is the installer's, not the person's.
@@ -297,6 +609,12 @@ pub fn command() -> Command {
                 .value_parser(clap::value_parser!(u64).range(1..=3600))
                 .help("The longest wait for the app to quit (default 240). Never an error: whatever still runs is left to the installer"),
         )
+        .arg(
+            Arg::new("log")
+                .long("log")
+                .value_name("FILE")
+                .help("Write the log here instead of %ProgramData%\\umage.ai\\CodeShellManager\\installer-close.log"),
+        )
 }
 
 pub(crate) fn run(m: &ArgMatches, env: &Env) -> i32 {
@@ -306,20 +624,50 @@ pub(crate) fn run(m: &ArgMatches, env: &Env) -> i32 {
         eprintln!("error: installer-close needs --dir");
         return EXIT_USAGE;
     }
+    let candidates = match m.get_one::<String>("log") {
+        Some(f) => vec![PathBuf::from(f)],
+        None => {
+            let pd = std::env::var_os("ProgramData").filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| cfg!(windows).then(|| PathBuf::from(r"C:\ProgramData")));
+            log_candidates(pd.as_deref(), &std::env::temp_dir())
+        }
+    };
+    let (log, problems) = Logger::open(&candidates);
+    let started = Instant::now();
+    log.line(&format!(
+        "installer-close {} (app id {}) from {} starts; folders {dirs:?}",
+        env!("CARGO_PKG_VERSION"),
+        csm_mcp::APP_ID,
+        std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default()
+    ));
+    for p in problems {
+        log.line(&p);
+    }
+    for l in identity() {
+        log.line(&l);
+    }
+    log.line(&format!("known-folder local app data: {:?}", dirs::data_local_dir()));
     let secs = m.get_one::<u64>("timeout").copied().unwrap_or(DEFAULT_TIMEOUT_SECS);
     let Some(mut procs) = SysProcs::new() else {
-        eprintln!("installer-close: cannot list processes; nothing closed");
+        log.line("cannot list processes; nothing closed");
         return EXIT_OK;
     };
-    let mut link = IpcLink::new(env.runtime_dir.as_deref());
-    let report = close(&dirs, Timing::with_timeout(Duration::from_secs(secs)), &mut procs, &mut link, &mut |line| println!("{line}"));
-    println!(
-        "installer-close: asked {} app(s) to quit{}, ended {} helper(s), {} app(s) still running",
+    let mut link = IpcLink::new(env.runtime_dir.as_deref(), log.clone());
+    let report = close(&dirs, Timing::with_timeout(Duration::from_secs(secs)), &mut procs, &mut link, &mut |line| log.line(&line));
+    let unreadable = procs.unreadable();
+    if unreadable > 0 {
+        log.line(&format!("{unreadable} process(es) on this machine have an image path this run cannot read; any of them is left alone"));
+    }
+    log.line(&format!(
+        "installer-close: asked {} app(s) to quit{}, {} app(s) not reachable, ended {} helper(s) ({} started again meanwhile), {} app(s) and {} other process(es) still running from the folders; {:.1} s",
         report.asked.len(),
         if report.forced { " (forced)" } else { "" },
+        report.unreached.len(),
         report.ended.len(),
-        report.apps_left.len()
-    );
+        report.came_back.len(),
+        report.apps_left.len(),
+        report.others_left.len(),
+        started.elapsed().as_secs_f64()
+    ));
     EXIT_OK
 }
 
@@ -332,11 +680,17 @@ mod tests {
         ProcInfo { pid, exe: Some(PathBuf::from(exe)), remote_window: false }
     }
 
-    /// Processes that exit after a number of scans (None: never), and are killable.
+    /// Processes that exit after a number of scans (None: never), and are killable. A killed
+    /// process can stay listed for some scans (`linger`), as an exiting process does on Windows.
     #[derive(Default)]
     struct Fake {
         procs: BTreeMap<u32, (ProcInfo, Option<u32>)>,
         killed: Vec<u32>,
+        unkillable: Vec<u32>,
+        linger: u32,
+        /// A process that appears after this many scans (a client restarting its MCP server).
+        later: Vec<(u32, ProcInfo, Option<u32>)>,
+        scans: u32,
     }
 
     impl Fake {
@@ -347,6 +701,13 @@ mod tests {
 
     impl Procs for Fake {
         fn scan(&mut self, dirs: &[PathBuf]) -> Vec<ProcInfo> {
+            self.scans += 1;
+            let scans = self.scans;
+            let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.later).into_iter().partition(|(at, _, _)| *at <= scans);
+            self.later = rest;
+            for (_, info, exits) in due {
+                self.add(info, exits);
+            }
             let mut out = Vec::new();
             self.procs.retain(|_, (_, left)| !matches!(left, Some(0)));
             for (info, left) in self.procs.values_mut() {
@@ -361,6 +722,20 @@ mod tests {
         }
         fn kill(&mut self, pid: u32) -> bool {
             self.killed.push(pid);
+            if self.unkillable.contains(&pid) {
+                return false;
+            }
+            if self.linger > 0 {
+                return match self.procs.get_mut(&pid) {
+                    Some((_, left)) => {
+                        if left.is_none() {
+                            *left = Some(self.linger);
+                        }
+                        true
+                    }
+                    None => false,
+                };
+            }
             self.procs.remove(&pid).is_some()
         }
     }
@@ -388,7 +763,7 @@ mod tests {
     }
 
     fn fast(timeout_ms: u64) -> Timing {
-        Timing { timeout: Duration::from_millis(timeout_ms), poll: Duration::from_millis(5), sweep: Duration::from_millis(200) }
+        Timing { timeout: Duration::from_millis(timeout_ms), poll: Duration::from_millis(5), sweep: Duration::from_millis(200), settle: Duration::from_millis(400), quiet: Duration::from_millis(50) }
     }
 
     fn dirs(d: &[&str]) -> Vec<PathBuf> {
@@ -419,6 +794,7 @@ mod tests {
         assert_eq!(r.asked, vec![10]);
         assert!(!r.forced);
         assert!(r.apps_left.is_empty());
+        assert!(r.settled);
         let mut ended = r.ended.clone();
         ended.sort_unstable();
         assert_eq!(ended, vec![11, 12, 13]);
@@ -440,6 +816,7 @@ mod tests {
         assert!(link.quits.is_empty());
         assert_eq!(r.ended, vec![30]);
         assert_eq!(f.killed, vec![30]);
+        assert!(r.settled);
         for pid in [20, 21, 22, 23] {
             assert!(f.procs.contains_key(&pid), "pid {pid} was touched");
         }
@@ -460,22 +837,86 @@ mod tests {
         assert_eq!(link.quits, vec![(10, false), (10, true)]);
         assert!(r.forced);
         assert_eq!(r.apps_left, vec![10]);
+        assert!(!r.settled);
         // The app is never killed; its console hosts and add-ons stay with it. The MCP server goes.
         assert_eq!(f.killed, vec![11]);
     }
 
     #[test]
-    fn an_app_that_ipc_cannot_reach_is_not_waited_for() {
+    fn an_app_that_ipc_cannot_reach_is_named_not_waited_for_and_never_ended() {
         let mut f = Fake::default();
         // Running from the folder, but no record (another user's app, or an unreachable one).
         f.add(p(10, &exe(STABLE, "codeshell.exe")), None);
+        f.add(p(12, &exe(STABLE, "OpenConsole.exe")), None);
         let mut link = Link::default();
+        let mut lines = Vec::new();
         let t0 = Instant::now();
-        let r = close(&dirs(&[STABLE]), fast(10_000), &mut f, &mut link, &mut |_| {});
+        let r = close(&dirs(&[STABLE]), fast(10_000), &mut f, &mut link, &mut |l| lines.push(l));
         assert!(t0.elapsed() < Duration::from_secs(2));
         assert!(r.asked.is_empty());
+        assert_eq!(r.unreached, vec![10]);
         assert_eq!(r.apps_left, vec![10]);
         assert!(f.killed.is_empty());
+        assert!(lines.iter().any(|l| l.contains("pid 10") && l.contains("cannot be asked to quit")), "{lines:#?}");
+    }
+
+    #[test]
+    fn once_the_app_is_gone_it_waits_until_nothing_runs_from_the_folder() {
+        let mut f = Fake::default();
+        // The app exits after a few scans; a console host and an unknown program from the folder
+        // take a while longer to go on their own.
+        f.add(p(10, &exe(STABLE, "codeshell.exe")), Some(3));
+        f.add(p(15, &exe(STABLE, "something-new.exe")), Some(12));
+        f.add(p(12, &exe(STABLE, "OpenConsole.exe")), None);
+        // Ended processes stay listed for a few scans, as exiting ones do.
+        f.linger = 4;
+        let mut link = Link { instances: vec![10], ..Default::default() };
+        let r = close(&dirs(&[STABLE]), fast(5_000), &mut f, &mut link, &mut |_| {});
+        assert!(r.settled, "{r:?}");
+        assert!(r.others_left.is_empty());
+        assert!(f.procs.is_empty() || f.scan(&dirs(&[STABLE])).is_empty());
+        // Unknown programs are waited for, never ended.
+        assert!(!f.killed.contains(&15));
+        assert!(f.killed.contains(&12));
+    }
+
+    #[test]
+    fn a_helper_that_comes_back_after_the_app_is_gone_is_ended_again() {
+        let mut f = Fake::default();
+        f.add(p(10, &exe(STABLE, "codeshell.exe")), Some(2));
+        f.add(p(11, &exe(STABLE, "csm.exe")), None);
+        // A client starts its MCP server again, twice.
+        f.later = vec![(6, p(21, &exe(STABLE, "csm.exe")), None), (9, p(31, &exe(STABLE, "csm.exe")), None)];
+        let mut link = Link { instances: vec![10], ..Default::default() };
+        let r = close(&dirs(&[STABLE]), Timing { quiet: Duration::from_millis(600), settle: Duration::from_secs(3), ..fast(5_000) }, &mut f, &mut link, &mut |_| {});
+        assert!(r.settled);
+        for pid in [11, 21, 31] {
+            assert!(r.ended.contains(&pid), "{pid} not ended: {r:?}");
+        }
+        // The two restarted ones are named as such; the one there from the start is not.
+        assert_eq!(r.came_back, vec![21, 31]);
+    }
+
+    #[test]
+    fn something_that_never_goes_is_reported_after_the_settle_time() {
+        let mut f = Fake::default();
+        f.add(p(10, &exe(STABLE, "codeshell.exe")), Some(1));
+        f.add(p(15, &exe(STABLE, "something-new.exe")), None);
+        f.add(p(12, &exe(STABLE, "OpenConsole.exe")), None);
+        f.unkillable = vec![12];
+        let mut link = Link { instances: vec![10], ..Default::default() };
+        let mut lines = Vec::new();
+        let t0 = Instant::now();
+        let r = close(&dirs(&[STABLE]), fast(5_000), &mut f, &mut link, &mut |l| lines.push(l));
+        let took = t0.elapsed();
+        assert!(took >= Duration::from_millis(400) && took < Duration::from_secs(3), "{took:?}");
+        assert!(!r.settled);
+        let mut left = r.others_left.clone();
+        left.sort_unstable();
+        assert_eq!(left, vec![12, 15]);
+        assert!(!f.killed.contains(&15));
+        assert_eq!(lines.iter().filter(|l| l.contains("could not end")).count(), 1, "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("still running from the folder") && l.contains("something-new.exe")));
     }
 
     #[test]
@@ -487,6 +928,7 @@ mod tests {
         let mut link = Link::default();
         let r = close(&dirs(&[STABLE, old]), fast(100), &mut f, &mut link, &mut |_| {});
         assert_eq!(r.ended, vec![40]);
+        assert!(r.settled);
         assert!(!f.killed.contains(&std::process::id()));
     }
 
@@ -497,5 +939,54 @@ mod tests {
         let r = close(&[], fast(100), &mut f, &mut Link::default(), &mut |_| {});
         assert_eq!(r, Report::default());
         assert!(f.killed.is_empty());
+    }
+
+    #[test]
+    fn the_log_goes_to_program_data_then_temp() {
+        let c = log_candidates(Some(Path::new(r"C:\ProgramData")), Path::new(r"C:\Windows\Temp"));
+        if cfg!(windows) {
+            assert_eq!(
+                c,
+                vec![PathBuf::from(r"C:\ProgramData\umage.ai\CodeShellManager\installer-close.log"), PathBuf::from(r"C:\Windows\Temp\csm-installer-close.log")]
+            );
+        }
+        // A relative value (a broken environment) is skipped.
+        let c = log_candidates(Some(Path::new("ProgramData")), Path::new("tmp"));
+        assert!(c.is_empty());
+    }
+
+    #[test]
+    fn the_log_appends_falls_back_and_is_capped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let first = tmp.path().join("pd").join("umage.ai").join("CodeShellManager").join("installer-close.log");
+        // The first candidate cannot be made (a file where its folder should be).
+        let blocked = tmp.path().join("blocked");
+        std::fs::write(&blocked, b"x").unwrap();
+        let bad = blocked.join("installer-close.log");
+        let (log, problems) = Logger::open(&[bad, first.clone()]);
+        assert_eq!(problems.len(), 1);
+        assert_eq!(log.path(), Some(first.clone()));
+        log.line("one");
+        drop(log);
+        let (log, _) = Logger::open(std::slice::from_ref(&first));
+        log.line("two");
+        drop(log);
+        let text = std::fs::read_to_string(&first).unwrap();
+        assert!(text.contains("] one") && text.contains("] two"), "{text}");
+        // Past the cap the file starts again, the old one kept beside it.
+        std::fs::write(&first, vec![b'x'; usize::try_from(LOG_CAP).unwrap() + 1]).unwrap();
+        let (log, _) = Logger::open(std::slice::from_ref(&first));
+        log.line("three");
+        drop(log);
+        assert!(std::fs::read_to_string(&first).unwrap().contains("] three"));
+        assert!(first.with_extension("old.log").exists());
+    }
+
+    #[test]
+    fn utc_stamps() {
+        assert_eq!(utc_stamp(Duration::from_millis(0)), "1970-01-01 00:00:00.000Z");
+        // 2026-12-07 16:41:15.250 UTC
+        assert_eq!(utc_stamp(Duration::from_millis(1_796_661_675_250)), "2026-12-07 16:41:15.250Z");
+        assert_eq!(utc_stamp(Duration::from_secs(951_782_400)), "2000-02-29 00:00:00.000Z");
     }
 }
