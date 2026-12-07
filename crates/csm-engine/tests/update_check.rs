@@ -95,8 +95,44 @@ fn garbage_from_github_is_an_error_and_no_badge() {
     let e = h.ui("update_check", json!({})).unwrap_err();
     assert!(matches!(&e, ToolError::Failed(m) if m.starts_with("could not check for updates")), "{e:?}");
     assert!(h.engine.view().update.is_none());
+    // A hostile tag offers nothing, and leaves no release to compare with: not "up to date".
     let (h, _) = engine("2.0.0", r#"{"tag_name": "v2.1.0\" & calc"}"#, |_| {});
-    assert_eq!(h.ok("update_check", json!({})).data["update_available"], false);
+    let e = h.ui("update_check", json!({})).unwrap_err();
+    assert_eq!(e, ToolError::Failed("could not check for updates: the answer names no release to compare with".into()));
+    assert!(h.engine.view().update.is_none());
+}
+
+#[test]
+fn an_answer_without_a_release_says_it_could_not_check_never_up_to_date() {
+    for body in ["null", "", "[]", "{}", "[null, 1, {}]", r#"[{"tag_name": "v2.1.0", "draft": true}]"#] {
+        let (h, _) = engine("2.1.0", body, |_| {});
+        let e = h.ui("update_check", json!({})).unwrap_err();
+        let ToolError::Failed(m) = &e else { panic!("{body:?}: {e:?}") };
+        assert!(m.starts_with("could not check for updates: "), "{body:?}: {m}");
+        assert!(!m.contains("up to date"), "{body:?}: {m}");
+        assert!(h.engine.view().update.is_none());
+    }
+    // GitHub's error object: its message is the reason.
+    let (h, _) = engine("2.1.0", r#"{"message": "API rate limit exceeded for 1.2.3.4."}"#, |_| {});
+    let e = h.ui("update_check", json!({})).unwrap_err();
+    assert_eq!(e, ToolError::Failed("could not check for updates: GitHub answered: API rate limit exceeded for 1.2.3.4.".into()));
+    // The same for a pre-release build reading the list.
+    let (h, _) = engine("2.1.0-beta.3", "[]", |_| {});
+    assert!(h.ui("update_check", json!({})).is_err());
+}
+
+#[test]
+fn a_failed_check_keeps_an_earlier_badge() {
+    // Found once, then GitHub answers nothing usable: the badge found earlier stays.
+    let answers = Arc::new(Mutex::new(vec![LATEST_210, "null"]));
+    let fetch: csm_engine::UpdateFetch = Arc::new(move |_: &str| {
+        let mut a = answers.lock().unwrap();
+        Ok(if a.len() > 1 { a.remove(0) } else { a[0] }.to_owned())
+    });
+    let h = H::start(test_app(), |o| o.update = UpdateOptions { fetch: Some(fetch), current: "2.0.0".into(), ..UpdateOptions::default() });
+    assert_eq!(h.ok("update_check", json!({})).data["update_available"], true);
+    assert!(h.ui("update_check", json!({})).is_err());
+    assert_eq!(h.engine.view().update.as_ref().map(|u| u.version.clone()), Some("2.1.0".into()));
 }
 
 #[test]

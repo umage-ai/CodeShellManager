@@ -116,20 +116,45 @@ pub enum ParseError {
     NotJson(String),
     #[error("the answer is not a release or a release list")]
     NotReleases,
+    /// The answer has the right shape but names no release to compare with (an empty list, an
+    /// object without a usable tag, a list of drafts or junk). The check cannot tell whether the
+    /// app is current, so this is never read as "up to date".
+    #[error("the answer names no release to compare with")]
+    NoRelease,
+    /// GitHub answered with its own error object (`{"message": "API rate limit exceeded"}`).
+    #[error("GitHub answered: {0}")]
+    GitHub(String),
 }
 
+/// A GitHub error message shown to the person: one line, at most this many characters.
+const MAX_MESSAGE_CHARS: usize = 200;
+
 /// The releases in a `releases/latest` object or a release list. Entries that are drafts, have
-/// no usable tag, or are not semver are left out; a payload of the wrong shape is an error.
+/// no usable tag, or are not semver are left out. A payload of the wrong shape, or one that
+/// leaves no release at all (`null`, `[]`, GitHub's error object), is an error: with nothing to
+/// compare with, the check cannot say the app is up to date.
 pub fn parse_releases(body: &str) -> Result<Vec<Release>, ParseError> {
     if body.len() > MAX_BODY_BYTES {
         return Err(ParseError::TooLarge);
     }
     let v: Value = serde_json::from_str(body.trim_start_matches('\u{feff}')).map_err(|e| ParseError::NotJson(e.to_string()))?;
-    match &v {
-        Value::Object(_) => Ok(release_of(&v).into_iter().collect()),
-        Value::Array(list) => Ok(list.iter().take(MAX_RELEASES).filter_map(release_of).collect()),
-        _ => Err(ParseError::NotReleases),
+    let releases: Vec<Release> = match &v {
+        Value::Object(_) => release_of(&v).into_iter().collect(),
+        Value::Array(list) => list.iter().take(MAX_RELEASES).filter_map(release_of).collect(),
+        _ => return Err(ParseError::NotReleases),
+    };
+    if releases.is_empty() {
+        return Err(github_message(&v).map_or(ParseError::NoRelease, ParseError::GitHub));
     }
+    Ok(releases)
+}
+
+/// The `message` of GitHub's error object, made safe to show (untrusted text).
+fn github_message(v: &Value) -> Option<String> {
+    let m = v.as_object()?.get("message")?.as_str()?;
+    let clean: String = m.chars().map(|c| if c.is_control() { ' ' } else { c }).take(MAX_MESSAGE_CHARS).collect();
+    let clean = clean.trim();
+    (!clean.is_empty()).then(|| clean.to_owned())
 }
 
 /// A tag we can link to: `v` and a semver version made of ASCII letters, digits, dots and dashes.
@@ -174,7 +199,8 @@ pub fn pick(current: &Version, releases: &[Release]) -> Option<Offer> {
         })
 }
 
-/// A whole check's verdict from the payload: the offer (`None`: up to date).
+/// A whole check's verdict from the payload: the offer (`None`: up to date). "Up to date" needs
+/// at least one release to compare with; a payload without one is an error.
 pub fn evaluate(current: &str, body: &str) -> Result<Option<Offer>, String> {
     let cur = parse_version(current).ok_or_else(|| format!("the running version `{current}` is not a version number"))?;
     let releases = parse_releases(body).map_err(|e| e.to_string())?;
@@ -310,12 +336,13 @@ mod tests {
             r#"{"x": "v2.1.0"}"#,
         ] {
             let body = format!(r#"{{"tag_name": {tag}}}"#);
-            assert_eq!(evaluate("2.0.0", &body).unwrap(), None, "{tag}");
+            // No usable release: nothing offered, and not "up to date" either.
+            assert_eq!(evaluate("2.0.0", &body), Err(ParseError::NoRelease.to_string()), "{tag}");
         }
         let long = format!(r#"{{"tag_name": "v2.1.0-{}"}}"#, "a".repeat(200));
-        assert_eq!(evaluate("2.0.0", &long).unwrap(), None, "an over-long tag");
+        assert!(evaluate("2.0.0", &long).is_err(), "an over-long tag");
         // A huge version number does not overflow.
-        assert_eq!(evaluate("2.0.0", r#"{"tag_name": "v99999999999999999999.0.0"}"#).unwrap(), None);
+        assert!(evaluate("2.0.0", r#"{"tag_name": "v99999999999999999999.0.0"}"#).is_err());
         // Wrong types for the flags are read as absent.
         assert!(evaluate("2.0.0", r#"{"tag_name": "v2.1.0", "draft": "yes", "prerelease": 1}"#).unwrap().is_some());
     }
@@ -325,10 +352,30 @@ mod tests {
         for body in ["", "   ", "<html>rate limited</html>", "{", "[1, 2", "42", "\"v2.1.0\"", "null", "true"] {
             assert!(evaluate("2.0.0", body).is_err(), "{body:?}");
         }
-        // GitHub's own error object (rate limit, not found) is an object without a tag: nothing offered.
-        assert_eq!(evaluate("2.0.0", r#"{"message": "API rate limit exceeded", "documentation_url": "https://docs.github.com"}"#).unwrap(), None);
-        assert_eq!(evaluate("2.0.0", "[]").unwrap(), None);
-        assert_eq!(evaluate("2.0.0", "[1, \"x\", null, [], {}]").unwrap(), None);
+    }
+
+    #[test]
+    fn an_answer_without_a_release_is_an_error_never_up_to_date() {
+        // GitHub's own error object (rate limit, not found): its message is the reason.
+        let limited = r#"{"message": "API rate limit exceeded", "documentation_url": "https://docs.github.com"}"#;
+        assert_eq!(evaluate("2.0.0", limited), Err("GitHub answered: API rate limit exceeded".into()));
+        // The message is untrusted: one line, capped.
+        let hostile = format!(r#"{{"message": "a\r\nb\u0007{}"}}"#, "x".repeat(1000));
+        let e = parse_releases(&hostile).unwrap_err();
+        let ParseError::GitHub(m) = &e else { panic!("{e:?}") };
+        assert!(m.starts_with("a  b ") && !m.chars().any(char::is_control) && m.chars().count() <= MAX_MESSAGE_CHARS, "{m:?}");
+        // Nothing usable: null, an empty list, a list of junk or drafts, an empty object.
+        for body in ["null", "[]", "[1, \"x\", null, [], {}]", r#"[{"tag_name": "v2.1.0", "draft": true}]"#, "{}", r#"{"message": ""}"#] {
+            assert!(evaluate("2.0.0", body).is_err(), "{body:?}");
+        }
+        assert_eq!(parse_releases("[]"), Err(ParseError::NoRelease));
+        assert_eq!(evaluate("2.0.0", "[]"), Err("the answer names no release to compare with".into()));
+        // One usable release is enough to say "up to date" (here the WPF app's 0.x latest).
+        assert_eq!(evaluate("2.0.0", r#"{"tag_name": "v0.11.0"}"#), Ok(None));
+    }
+
+    #[test]
+    fn oversized_and_deep_payloads_are_errors_and_a_bom_is_not() {
         let big = format!("[{}]", "{},".repeat(MAX_BODY_BYTES / 3) + "{}");
         assert_eq!(parse_releases(&big), Err(ParseError::TooLarge));
         // Deep nesting is refused by serde_json's recursion limit, as an error.

@@ -467,3 +467,75 @@ fn the_explorer_handoff_goes_through_the_dialog_tool_and_starts_nothing() {
     handle.shutdown().unwrap();
     drop(engine);
 }
+
+fn next_resolved(events: &mpsc::Receiver<Event>, within: Duration) -> Option<u64> {
+    let deadline = Instant::now() + within;
+    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+        match events.recv_timeout(left) {
+            Ok(Event::ConsentResolved { request_id }) => return Some(request_id),
+            Ok(_) => {}
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+fn waiting(b: &Bridge) -> usize {
+    b.engine.call(Caller::Ui, "consent_list", json!({})).unwrap().data.as_array().unwrap().len()
+}
+
+/// The reported bug: an MCP client asked for consent and went away; its card stayed up.
+#[test]
+fn a_client_that_goes_away_takes_its_consent_card_with_it() {
+    let b = Bridge::start();
+    let events = b.engine.subscribe();
+    let mut raw = b.raw();
+    let t = raw.call(wire::METHOD_SUBMIT, json!({"caller": {"kind": "external", "client": "c"}, "tool": "fake_send", "params": {"text": "x"}})).unwrap();
+    let ticket = t["ticket"].as_u64().unwrap();
+    let request = next_consent(&events);
+    // A client that keeps waiting keeps its card, well past the abandon time: each wait is
+    // answered within the slice, whatever it asked for.
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(7) {
+        let asked = Instant::now();
+        let r = raw.call(wire::METHOD_WAIT, json!({"ticket": ticket, "timeout_ms": wire::MAX_WAIT_MS})).unwrap();
+        assert_eq!(r["status"], "pending");
+        assert!(asked.elapsed() < Duration::from_secs(5), "a wait is answered within the slice");
+    }
+    assert_eq!(waiting(&b), 1, "the card stays while its client waits");
+    // The client goes away (`csm mcp` exits when its MCP client closes).
+    drop(raw);
+    let gone_at = Instant::now();
+    let resolved = next_resolved(&events, Duration::from_secs(15)).expect("the card is taken down");
+    assert_eq!(json!(resolved), request["request_id"]);
+    assert!(gone_at.elapsed() < Duration::from_secs(12), "taken down in seconds, not at the 120 s timeout: {:?}", gone_at.elapsed());
+    assert_eq!(waiting(&b), 0);
+    // Nothing ran: answering now finds no request.
+    let late = b.engine.call(Caller::Ui, "consent_answer", json!({"request_id": request["request_id"], "answer": "allow_once"}));
+    assert!(matches!(late, Err(ToolError::NotFound(_))), "{late:?}");
+}
+
+/// The real `csm mcp` path while its client is there: the card stays past the abandon time (the
+/// bridge keeps waiting) and the answer still reaches it.
+#[test]
+fn a_waiting_bridge_keeps_its_card_and_gets_the_answer() {
+    let b = Bridge::start();
+    let events = b.engine.subscribe();
+    let remote = b.remote();
+    let (tx, rx) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        let mut remote = remote;
+        let _ = tx.send(remote.call(&ext("claude-code"), "fake_send", json!({"text": "x"})));
+    });
+    let request = next_consent(&events);
+    assert_eq!(waiting(&b), 1);
+    // While the bridge waits, the card stays; nothing came back yet.
+    thread::sleep(Duration::from_secs(6));
+    assert!(rx.try_recv().is_err());
+    assert_eq!(waiting(&b), 1);
+    // The person answers: the waiting bridge gets the result as before.
+    b.engine.call(Caller::Ui, "consent_answer", json!({"request_id": request["request_id"], "answer": "allow_once"})).unwrap();
+    let out = rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+    assert_eq!(out.message, "Sent.");
+    worker.join().unwrap();
+}

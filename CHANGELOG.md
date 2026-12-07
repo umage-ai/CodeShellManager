@@ -11,6 +11,24 @@ with a native, GPU-rendered terminal (egui + wgpu over Windows ConPTY) in place 
 xterm.js, and a redesigned UI. Version numbers jump from 0.11 to 2.0 to mark the new app. It
 replaces 0.x: winget and Chocolatey upgrade it like any other release.
 
+### Starts on a clean Windows; honest update checks; no stale approval cards
+
+- **The app and `csm` no longer need the Visual C++ Redistributable.** On a Windows without it
+  (a fresh install, Windows Sandbox) `codeshell.exe` and `csm.exe` failed to start with
+  0xC0000135 (`VCRUNTIME140.dll` missing), and the installer's "close the running app" step,
+  which runs the new `csm.exe`, failed silently. Every exe we ship (the app, `csm`, the Session
+  summary and Review add-ons) now carries the C runtime inside it. The release build fails if one
+  does not. See docs/release.md, "C runtime".
+- **"Check now" no longer says "up to date" when it learned nothing.** An answer from GitHub that
+  names no release (empty, `null`, a rate-limit or other error message, no published release)
+  now says "could not check for updates" and why, in the app, over the CLI and over MCP, instead
+  of claiming the app is current. A badge found by an earlier check stays.
+- **An approval card goes away when the program that asked for it does.** When an MCP client
+  (Claude Code through `csm mcp`, or a `csm` command) asked for approval and then closed, its card
+  stayed up until the two-minute timeout, and allowing it still ran the call for nobody. The app
+  now notices within a few seconds that nobody is waiting for the answer any more, takes the card
+  down and never runs the call.
+
 ### Saving fails loudly, never silently
 
 - **A read-only `state.json` no longer stops every save.** Windows carries the read-only mark
