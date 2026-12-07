@@ -207,7 +207,7 @@ pub fn name(path: &str) -> String {
     }
 }
 
-/// `wt-feature  ⎇ feature ● ↑1 ↓2`, `wt-old — folder missing`, `... 🔒`. The status is optional:
+/// `wt-feature · feature ● ↑1 ↓2`, `wt-old — folder missing`, `... 🔒`. The status is optional:
 /// it is fetched lazily and may not be there (or may have failed).
 #[must_use]
 pub fn label(w: &WorktreeInfo, status: Option<&GitRepoStatus>) -> String {
@@ -219,7 +219,7 @@ pub fn label(w: &WorktreeInfo, status: Option<&GitRepoStatus>) -> String {
         Some(b) if !w.is_detached && !b.is_empty() => b,
         _ => "detached",
     };
-    let mut label = format!("{n}  ⎇ {branch}");
+    let mut label = format!("{n} · {branch}");
     if status.is_some_and(GitRepoStatus::is_dirty) {
         label.push_str(" ●");
     }
@@ -399,13 +399,13 @@ mod tests {
             behind: Some(2),
             changes: vec![GitFileChange { code: ".M".into(), path: "a.txt".into() }],
         };
-        assert_eq!(label(&wt("C:/x/wt-feat", Some("feat")), Some(&dirty_ahead)), "wt-feat  ⎇ feat ● ↑1 ↓2");
+        assert_eq!(label(&wt("C:/x/wt-feat", Some("feat")), Some(&dirty_ahead)), "wt-feat · feat ● ↑1 ↓2");
         let mut detached = wt("C:/wt", None);
         detached.is_detached = true;
-        assert_eq!(label(&detached, None), "wt  ⎇ detached");
+        assert_eq!(label(&detached, None), "wt · detached");
         let mut locked = wt("C:/wt", Some("feat"));
         locked.is_locked = true;
-        assert_eq!(label(&locked, None), "wt  ⎇ feat 🔒");
+        assert_eq!(label(&locked, None), "wt · feat 🔒");
         let mut gone = wt("C:/gone", Some("feat"));
         gone.is_prunable = true;
         assert_eq!(label(&gone, None), "gone — folder missing");

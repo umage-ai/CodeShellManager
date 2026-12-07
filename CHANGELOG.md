@@ -29,6 +29,23 @@ replaces 0.x: winget and Chocolatey upgrade it like any other release.
   now notices within a few seconds that nobody is waiting for the answer any more, takes the card
   down and never runs the call.
 
+### Narrow panes stay inside themselves; no more tofu boxes
+
+- **A pane draws only inside itself and the panes area.** In the Free layout and a narrow Grid,
+  header controls and status dots could spill into the next pane or onto the sidebar, and a
+  floating pane partly off the canvas was drawn over the sidebar. Every pane is now clipped to its
+  own rect within the panes area. A narrow header keeps Close, Actions (⋯) and the status dot;
+  Maximize and Minimize move to the Actions menu, and the kind badge (`SSH`, `pwsh`) and then the
+  name give way before anything overlaps.
+- **The Git tab has no missing glyphs.** "Switch branch ▸" and the ⎇ before branch names drew as
+  boxes, because the bundled fonts lack them. Switch branch now has a chevron icon, an SSH
+  session's branch the branch icon, and worktree labels and new worktree sessions read
+  `name · branch` (sessions named before keep their old name). Symbols the UI fonts lack fall back
+  to the bundled JetBrains Mono (▸ ▾ ● ⋯ ❯ ➜ and box drawing in session and git text), and a test
+  checks every symbol in the UI's own text against the fonts.
+- **The title bar's theme switch has its own icon.** It showed the moon in dark mode, the same
+  icon as Sleep on pane headers and in menus. It is now a half-filled circle in both themes.
+
 ### Saving fails loudly, never silently
 
 - **A read-only `state.json` no longer stops every save.** Windows carries the read-only mark

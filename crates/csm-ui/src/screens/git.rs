@@ -1,4 +1,4 @@
-//! Git in the window: the branch chip in the pane header (`⎇ main ● ↑2 ↓5`) and the Inspector's
+//! Git in the window: the branch chip in the pane header (branch icon, `main ● ↑2 ↓5`) and the Inspector's
 //! Git tab. Every action is a git tool (`git_fetch`, `git_pull`, `git_switch_branch`,
 //! `git_branches`, `worktree_list`, `worktree_new`, `worktree_remove`, `worktree_prune`); the
 //! tab reads the snapshot's git fields and the details the backend kept from tool replies
@@ -67,7 +67,7 @@ pub fn branch_chip(ui: &mut Ui, s: &SessionView, max_w: f32, clickable: bool) ->
     }
     let label = format!("Git: {branch}");
     resp.widget_info(|| egui::WidgetInfo::labeled(if clickable { WidgetType::Button } else { WidgetType::Label }, true, &label));
-    let tip = s.git_summary.clone().unwrap_or_else(|| format!("⎇ {branch}"));
+    let tip = s.git_summary.clone().unwrap_or_else(|| format!("Branch {branch}"));
     resp.on_hover_text(if s.git_busy { format!("{tip}\nA git operation is running.") } else { tip })
 }
 
@@ -122,11 +122,18 @@ pub fn tab(ui: &mut Ui, app: &mut CsmApp, s: &SessionView, actions: &mut Vec<Act
     if s.kind == Kind::Ssh {
         widgets::card_frame(&t).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let head = match &s.branch {
-                Some(b) => format!("⎇ {b}{}", if s.dirty { " ●" } else { "" }),
-                None => "No git info for this session".into(),
-            };
-            ui.label(egui::RichText::new(head).font(semibold(text::BODY)).color(t.fg));
+            match &s.branch {
+                // The branch icon, not ⎇: no bundled UI font has that glyph.
+                Some(b) => {
+                    ui.horizontal(|ui| {
+                        icons::show(ui, "branch", icon::SM, t.fg2);
+                        ui.label(egui::RichText::new(format!("{b}{}", if s.dirty { " ●" } else { "" })).font(semibold(text::BODY)).color(t.fg));
+                    });
+                }
+                None => {
+                    ui.label(egui::RichText::new("No git info for this session").font(semibold(text::BODY)).color(t.fg));
+                }
+            }
             caption(ui, &t, "An SSH session's branch is what it pushes with OSC 9001; git actions need a local or WSL folder.");
         });
         return;
@@ -240,8 +247,9 @@ fn actions_row(ui: &mut Ui, s: &SessionView, d: &GitDetail, mem: &mut TabMem, ac
         {
             actions.push(Action::Tool("git_pull", sid.clone()));
         }
-        let label = if mem.switch_open { "Switch branch ▾" } else { "Switch branch ▸" };
-        if widgets::button(ui, ButtonKind::Secondary, Some("branch"), label, None).clicked() {
+        // A disclosure chevron (icons, not ▸ / ▾: the UI fonts lack those).
+        let chev = if mem.switch_open { "chevD" } else { "chevR" };
+        if widgets::button(ui, ButtonKind::Secondary, Some(chev), "Switch branch", None).clicked() {
             mem.switch_open = !mem.switch_open;
             if mem.switch_open {
                 // The list is loaded when it opens.

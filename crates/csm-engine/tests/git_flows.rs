@@ -294,7 +294,7 @@ fn worktree_remove_refusals_then_close_wait_remove_and_keep_an_unmerged_branch()
 
     // Open sessions without force: refused, naming them.
     let e = err_text(h.ui("worktree_remove", json!({"session_id": wid})));
-    assert!(e.contains("force: true") && e.contains("a ⎇ wt"), "{e}");
+    assert!(e.contains("force: true") && e.contains("a · wt"), "{e}");
     assert!(h.engine.view().session(&wid).is_some());
 
     // With force: the live session is closed (and waited for), the folder removed, the sleeping

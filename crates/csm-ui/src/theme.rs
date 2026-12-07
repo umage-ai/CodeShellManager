@@ -1110,6 +1110,15 @@ fn install_ui_font(ctx: &egui::Context, ui_font: &UiFont, scale_percent: u16) {
             (custom("Figtree"), custom("Figtree-Medium"), custom("Figtree-SemiBold"))
         }
     };
+    // JetBrains Mono last: symbols Figtree and egui's fonts lack (▸ ▾ ● ⋯ ❯ ➜ and the box drawing
+    // in text from sessions and git) draw from it rather than as tofu.
+    let last_resort = |mut v: Vec<String>| {
+        if !v.iter().any(|f| f == "JetBrainsMono") {
+            v.push("JetBrainsMono".to_owned());
+        }
+        v
+    };
+    let (regular_f, medium_f, semibold_f) = (last_resort(regular_f), last_resort(medium_f), last_resort(semibold_f));
     fonts.families.insert(FontFamily::Proportional, regular_f);
     fonts.families.insert(medium_family(), medium_f);
     fonts.families.insert(semibold_family(), semibold_f);

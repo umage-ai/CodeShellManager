@@ -1040,7 +1040,7 @@ fn checked_siblings(app: &CsmApp, folder: &str) -> Vec<String> {
 }
 
 /// "Also start in sibling worktrees": one checkbox per other worktree of the chosen folder's
-/// repository (`name  ⎇ branch`, and how many sessions are already there).
+/// repository (`name · branch`, and how many sessions are already there).
 fn siblings_list(ui: &mut Ui, sibs: &[WorktreeRow], checked: &mut Vec<String>) {
     let t = Tokens::get(ui.ctx());
     let inset = 0.0;
@@ -1055,7 +1055,7 @@ fn siblings_list(ui: &mut Ui, sibs: &[WorktreeRow], checked: &mut Vec<String>) {
             ui.add_space(inset);
             let mut on = checked.contains(&w.path);
             let shown = match &w.branch {
-                Some(b) => format!("{}  ⎇ {b}", w.name),
+                Some(b) => format!("{} · {b}", w.name),
                 None => w.name.clone(),
             };
             let r = ui.checkbox(&mut on, egui::RichText::new(shown).font(theme::regular(text::BODY)).color(t.fg));
@@ -2051,7 +2051,7 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
                             ui.painter().text(pos2(nx, rect.max.y - space::SM + space::XXS), Align2::LEFT_BOTTOM, shown, mono, t.muted);
                             r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Folder: {}", f.name)));
                             let tip = match &f.branch {
-                                Some(b) => format!("{}\n⎇ {b}", f.path),
+                                Some(b) => format!("{}\nBranch {b}", f.path),
                                 None => f.path.clone(),
                             };
                             let r = r.on_hover_text(tip);
