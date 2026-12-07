@@ -80,6 +80,22 @@ replaces 0.x: winget and Chocolatey upgrade it like any other release.
   still running after the wait, the installer's own "files in use" dialog names it. Silent
   installs (`msiexec /qn`, winget, Chocolatey) do the same. The helper is `csm installer-close`
   (hidden; for the installer).
+- **The installer waits until nothing runs from the install folder any more.** Before, it
+  returned as soon as it had ended the helpers it saw. A program from the folder that was still
+  exiting, or a `csm mcp` server that an MCP client started again a moment later, then held a file
+  while the old version was removed: Windows Installer said "The setup must update files or
+  services that cannot be updated while the system is running ... a reboot will be required" (a
+  windowless program cannot be closed for you), and moved the file to `C:\Config.Msi` to be
+  deleted at the next boot. The helper now waits (up to 20 seconds) until the folder has been free
+  of running programs for 2 seconds, ending `csm` MCP servers again each time a client starts one;
+  programs it does not know are waited for, never ended. A client that keeps starting its server
+  for longer than that can still cause it, and the log now says so.
+- **Every close is logged** to `%ProgramData%\umage.ai\CodeShellManager\installer-close.log`: the
+  account and elevation the installer ran it as, the instances it found, each quit request and
+  the app's answer, every process seen in the install folder and when it went, and what was left.
+  An app it cannot ask to quit (another account's, or one the installer's context cannot reach)
+  is named there instead of being skipped silently. See docs/release.md, "The installer-close
+  log".
 
 ### Pane layouts: one order, and nothing moves by itself
 

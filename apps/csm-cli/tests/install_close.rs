@@ -63,7 +63,7 @@ fn ends_this_folders_helpers_and_never_the_other_channels() {
     assert!(!found.iter().any(|p| p.pid == b.id()));
 
     let mut link = Link { instances: Vec::new(), quits: Vec::new() };
-    let timing = Timing { timeout: Duration::from_secs(5), poll: Duration::from_millis(50), sweep: Duration::from_secs(3) };
+    let timing = Timing { timeout: Duration::from_secs(5), poll: Duration::from_millis(50), sweep: Duration::from_secs(3), settle: Duration::from_secs(5), quiet: Duration::from_millis(200) };
     let report = close(&dirs, timing, &mut procs, &mut link, &mut |_| {});
     assert_eq!(report.ended, vec![a.id()]);
     let t0 = Instant::now();
@@ -91,7 +91,7 @@ fn waits_for_the_app_to_exit_and_gives_up_at_the_timeout_without_killing_it() {
     let mut quick = run_for(&app, 3);
     std::thread::sleep(Duration::from_millis(300));
     let mut link = Link { instances: vec![quick.id()], quits: Vec::new() };
-    let timing = Timing { timeout: Duration::from_secs(30), poll: Duration::from_millis(100), sweep: Duration::from_secs(1) };
+    let timing = Timing { timeout: Duration::from_secs(30), poll: Duration::from_millis(100), sweep: Duration::from_secs(1), settle: Duration::from_secs(5), quiet: Duration::from_millis(200) };
     let t0 = Instant::now();
     let report = close(&dirs, timing, &mut procs, &mut link, &mut |_| {});
     let took = t0.elapsed();
@@ -105,7 +105,7 @@ fn waits_for_the_app_to_exit_and_gives_up_at_the_timeout_without_killing_it() {
     let mut stuck = run_for(&app, 120);
     std::thread::sleep(Duration::from_millis(300));
     let mut link = Link { instances: vec![stuck.id()], quits: Vec::new() };
-    let timing = Timing { timeout: Duration::from_secs(3), poll: Duration::from_millis(100), sweep: Duration::from_millis(500) };
+    let timing = Timing { timeout: Duration::from_secs(3), poll: Duration::from_millis(100), sweep: Duration::from_millis(500), settle: Duration::from_secs(5), quiet: Duration::from_millis(200) };
     let t0 = Instant::now();
     let report = close(&dirs, timing, &mut procs, &mut link, &mut |_| {});
     let took = t0.elapsed();
@@ -116,4 +116,37 @@ fn waits_for_the_app_to_exit_and_gives_up_at_the_timeout_without_killing_it() {
     assert!(alive(&mut stuck), "the app itself is never killed");
     let _ = stuck.kill();
     let _ = stuck.wait();
+}
+
+#[test]
+fn once_the_app_has_exited_it_waits_for_everything_else_from_the_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("CodeShellManager");
+    let (Some(app), Some(other)) = (dummy(&dir, "codeshell.exe"), dummy(&dir, "something-else.exe")) else {
+        eprintln!("no ping.exe to copy; skipped");
+        return;
+    };
+    let dirs = vec![normalize(&dir)];
+    let mut procs = SysProcs::new().unwrap();
+    // The "app" quits in about 1 s; a program from the folder that is not a known helper (like an
+    // exiting console host) goes on its own about 2 s later. It is waited for, never ended.
+    let mut quick = run_for(&app, 2);
+    let mut late = run_for(&other, 4);
+    std::thread::sleep(Duration::from_millis(300));
+    let mut link = Link { instances: vec![quick.id()], quits: Vec::new() };
+    let timing = Timing {
+        timeout: Duration::from_secs(30),
+        poll: Duration::from_millis(100),
+        sweep: Duration::from_secs(1),
+        settle: Duration::from_secs(20),
+        quiet: Duration::from_millis(300),
+    };
+    let t0 = Instant::now();
+    let report = close(&dirs, timing, &mut procs, &mut link, &mut |_| {});
+    let took = t0.elapsed();
+    assert!(report.settled, "{report:?}");
+    assert!(report.ended.is_empty(), "{report:?}");
+    assert!(took >= Duration::from_secs(2) && took < Duration::from_secs(15), "{took:?}");
+    assert!(!alive(&mut quick));
+    assert!(!alive(&mut late), "returned only after the other program had exited");
 }
