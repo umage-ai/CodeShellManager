@@ -23,7 +23,7 @@ fn set(list: &[SlashCommand]) -> Action {
 pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     let t = Tokens::get(ui.ctx());
     section(ui, "Claude commands");
-    caption(ui, "Typed into a Claude session from its ⋯ menu (Claude commands) or the palette, then Enter.");
+    caption(ui, "Typed into a Claude session from its Actions menu (Claude commands) or the palette, then Enter.");
     let list = super::menus::claude_commands(app);
     widgets::card_frame(&t).inner_margin(egui::Margin::symmetric(space::SM as i8, space::XS as i8)).show(ui, |ui| {
         ui.set_width(ui.available_width());

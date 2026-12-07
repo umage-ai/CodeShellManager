@@ -33,7 +33,7 @@ pub struct WorktreeSession {
 pub struct WorktreeRow {
     pub path: String,
     pub name: String,
-    /// `wt-feature  ⎇ feature ● ↑1 ↓2`, `wt-old — folder missing`.
+    /// `wt-feature · feature ● ↑1 ↓2`, `wt-old — folder missing`.
     pub label: String,
     pub branch: Option<String>,
     pub main: bool,
@@ -318,7 +318,7 @@ pub fn demo_worktrees(current: &str) -> Option<Vec<WorktreeRow>> {
         (
             DEMO_REPO,
             "Odulodo.Web",
-            "Odulodo.Web  ⎇ feat/brand-facet ● ↑2",
+            "Odulodo.Web · feat/brand-facet ● ↑2",
             "feat/brand-facet",
             true,
             vec![("web", "Odulodo.Web"), ("webps", "Odulodo.Web (PS)")],
@@ -326,12 +326,12 @@ pub fn demo_worktrees(current: &str) -> Option<Vec<WorktreeRow>> {
         (
             "C:\\GitHub\\Odulodo.Web\\.worktrees\\search-sort",
             "search-sort",
-            "search-sort  ⎇ feat/search-sort",
+            "search-sort · feat/search-sort",
             "feat/search-sort",
             false,
             vec![("wt", "search-sort")],
         ),
-        ("C:\\GitHub\\Odulodo.Web\\.worktrees\\perf-budget", "perf-budget", "perf-budget  ⎇ perf/budget", "perf/budget", false, vec![]),
+        ("C:\\GitHub\\Odulodo.Web\\.worktrees\\perf-budget", "perf-budget", "perf-budget · perf/budget", "perf/budget", false, vec![]),
     ];
     // The deepest worktree containing `current` is its own.
     let here = rows.iter().filter(|r| inside(&key, r.0)).map(|r| r.0).max_by_key(|p| p.len());

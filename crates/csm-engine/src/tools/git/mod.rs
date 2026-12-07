@@ -684,7 +684,7 @@ fn open_worktree_session(ctx: &mut Ctx<'_>, source_id: &str, path: &str, repo: &
     let now = Timestamp::from_epoch_ms(now_ms());
     let mut s = src.clone();
     s.id = new_id();
-    s.name = format!("{repo} ⎇ {branch}");
+    s.name = format!("{repo} · {branch}");
     s.is_dormant = false;
     s.status = SessionStatus::Running;
     s.created_at = now.clone();

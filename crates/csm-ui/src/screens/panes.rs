@@ -305,6 +305,8 @@ pub fn layout_tree(node: &SplitNode, rect: Rect, gap: f32, path: &mut Vec<usize>
 pub fn workspace(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     let t = Tokens::get(ui.ctx());
     let rect = ui.max_rect();
+    // Nothing here draws outside the work area (over the sidebar or the inspector).
+    ui.set_clip_rect(rect.intersect(ui.clip_rect()));
     let bar = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.min.y + size::GROUP_BAR));
     ui.scope_builder(UiBuilder::new().max_rect(bar), |ui| group_bar(ui, app, actions));
     // Add-on screens add a strip of views above the pane area (`Sessions | <screen> ...`); the
@@ -508,6 +510,9 @@ pub fn workspace(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                 let mut drag = None;
                 let mut resized = None;
                 egui::Area::new(area_id).order(egui::Order::Middle).fixed_pos(r.min).show(ui.ctx(), |ui| {
+                    // An Area draws on its own layer, unclipped: a float partly off the canvas
+                    // (a window made smaller) is cut at the panes area, never drawn over the sidebar.
+                    ui.set_clip_rect(area);
                     let rr = Rect::from_min_size(r.min, r.size());
                     ui.painter().rect_filled(rr.expand(size::HAIRLINE), CornerRadius::same(radius::md()), t.surface2);
                     let shadow = egui::Shadow { offset: [0, 10], blur: 28, spread: 0, color: t.shadow };
@@ -1138,6 +1143,20 @@ pub fn close_action(s: &SessionView, quiet: bool) -> Action {
     }
 }
 
+/// Where a pane may draw: its own rect, within the clip it is drawn in (the panes area).
+pub fn pane_clip(rect: Rect, outer: Rect) -> Rect {
+    rect.intersect(outer)
+}
+
+/// Whether a header of width `head_w` is too narrow for the whole window bar (`bar_n` buttons
+/// of `icon_w`) beside the status dot: then Maximize and Minimize leave it for the ⋯ menu, so
+/// the dot and the name keep a place inside the pane.
+pub fn narrow_header(head_w: f32, bar_n: usize, icon_w: f32) -> bool {
+    let left = size::STRIPE + space::SM;
+    let need = space::XS + icon_w * bar_n as f32 + space::XS + space::XS + size::CHIP + space::SM + space::XXL;
+    head_w - left < need
+}
+
 /// One pane: slim header and the terminal (or a preview of it).
 #[allow(clippy::too_many_arguments)]
 pub fn pane(
@@ -1151,6 +1170,12 @@ pub fn pane(
     scope: &Scope,
     actions: &mut Vec<Action>,
 ) -> egui::Response {
+    // Everything the pane draws (and every click it takes) stays inside it, and inside the
+    // caller's clip (the panes area): a header too narrow for its controls cuts them off rather
+    // than painting over its neighbour or the sidebar.
+    let mut clipped = ui.new_child(UiBuilder::new().max_rect(rect));
+    clipped.set_clip_rect(pane_clip(rect, ui.clip_rect()));
+    let ui = &mut clipped;
     let t = Tokens::get(ui.ctx());
     let accent = t.accent(s.accent);
     let r = CornerRadius::same(radius::md());
@@ -1281,6 +1306,10 @@ pub fn pane(
     let icon_w = size::CONTROL_SM + space::XXS;
     // Maximize means nothing in Focus (one pane already fills the canvas) or in its own window.
     let can_max = !o.torn && (o.maximized || o.mode != Some(LayoutMode::Focus));
+    // A narrow header keeps Close and ⋯ (Maximize and Minimize are in that menu too).
+    let narrow = narrow_header(head.width(), 1 + usize::from(can_max) + usize::from(!o.torn) + usize::from(!o.mini), icon_w);
+    let can_min = !o.torn && !narrow;
+    let max_btn = can_max && !narrow;
     let run = if o.mini { None } else { s.default_run() };
     let run_running = run.is_some_and(|r| r.state == crate::model::RunState::Running);
     let run_label = run.map(|r| r.label.clone()).unwrap_or_default();
@@ -1289,7 +1318,7 @@ pub fn pane(
     // No editor for an SSH (or NEXUS) session: its folder is on another machine.
     let editor = if o.mini || s.kind == Kind::Ssh { None } else { s.open_with.iter().find(|e| e.is_default).or(s.open_with.first()) };
     let free_ctls = !o.mini && !o.maximized && (o.mode == Some(LayoutMode::Free) || o.torn);
-    let bar_n = 1 + usize::from(can_max) + usize::from(!o.torn) + usize::from(!o.mini);
+    let bar_n = 1 + usize::from(max_btn) + usize::from(can_min) + usize::from(!o.mini);
     // The name keeps its minimum, and the branch chip its room, before optional controls.
     let chip_reserve = if s.branch.is_some() && !o.mini { size::BRANCH_MAX_W + space::SM } else { 0.0 };
     let name_reserve = widgets::text_width(ui, &s.name, semibold(text::BODY)).min(size::PANE_NAME_MIN_W + space::XXL) + space::SM;
@@ -1315,10 +1344,10 @@ pub fn pane(
         let id = if o.maximized { "pane_restore" } else { "pane_maximize" };
         Action::Tool(id, json!({"session_id": s.id, "group": scope.key()}))
     };
-    if can_max && ctl(ui, if o.maximized { "unmax" } else { "max" }, false, if o.maximized { "Restore" } else { "Maximize" }, &mut x) {
+    if max_btn && ctl(ui, if o.maximized { "unmax" } else { "max" }, false, if o.maximized { "Restore" } else { "Maximize" }, &mut x) {
         actions.push(toggle_max());
     }
-    if !o.torn && ctl(ui, "min", false, "Minimize", &mut x) {
+    if can_min && ctl(ui, "min", false, "Minimize", &mut x) {
         actions.push(Action::Tool("pane_minimize", json!({"session_id": s.id, "group": scope.key()})));
     }
     if sleep_on && ctl(ui, "moon", false, "Sleep — end the process, keep it in the sidebar", &mut x) {
@@ -1427,15 +1456,20 @@ pub fn pane(
         x - space::XS - pill_w - (head.min.x + size::STRIPE + space::SM) < (size::PANE_NAME_MIN_W + space::XXL).max(name_reserve + chip_reserve);
     let pill_w = if compact { size::CHIP } else { pill_w };
     let pill = Rect::from_min_size(pos2(x - space::XS - pill_w, cy - size::CHIP / 2.0), vec2(pill_w, size::CHIP));
-    if compact {
+    // Narrower still (a pane squeezed below its controls' width): no dot rather than one over
+    // the stripe or outside the pane.
+    let pill_fits = pill.min.x >= head.min.x + size::STRIPE;
+    if !pill_fits {
+        // Nothing: the window bar has the room.
+    } else if compact {
         let r = ui.scope_builder(UiBuilder::new().max_rect(pill), |ui| icons::status(ui, status, icon::SM)).inner;
         let _ = r.on_hover_text(label.clone());
     } else {
         ui.scope_builder(UiBuilder::new().max_rect(pill), |ui| widgets::status_pill(ui, status, &label));
     }
-    let mut right_limit = pill.min.x - space::SM;
+    let mut right_limit = if pill_fits { pill.min.x - space::SM } else { x - space::SM };
     // Claude Code Remote Control is on: a quiet phone mark before the pill (opens its link).
-    if s.remote_control && !o.mini {
+    if s.remote_control && !o.mini && right_limit - size::CHIP >= head.min.x + size::STRIPE + space::SM {
         let side = icon::SM;
         let mr = Rect::from_min_size(pos2(right_limit - size::CHIP, cy - size::CHIP / 2.0), Vec2::splat(size::CHIP));
         let mark = widgets::remote_control_mark(ui, mr, Id::new(("pane-rc", s.id.clone(), o.torn)), side, s.remote_control_url.as_deref());
@@ -1455,14 +1489,21 @@ pub fn pane(
         Kind::Local if !s.is_claude() => s.command.split_whitespace().next().map(str::to_string),
         Kind::Local => None,
     };
-    if let Some(b) = &badge {
+    // The badge only where it ends before the pill: a narrow header drops it rather than draw it
+    // over the status dot (as `kind_badge` measures it).
+    let badge_w = |b: &str| widgets::text_width(ui, b, semibold(text::CAPS)) + space::SM;
+    if let Some(b) = badge.as_deref().filter(|b| lx + badge_w(b) <= right_limit) {
         let br = kind_badge(ui, pos2(lx, cy), b);
         lx = br.max.x + space::XS + space::XXS;
     }
     let chip_room = if s.branch.is_some() && !o.mini { size::BRANCH_MAX_W + space::XXL } else { 0.0 };
-    let name_max = (right_limit - lx - chip_room).max(size::PANE_NAME_MIN_W);
-    let nr = widgets::paint_text(ui, pos2(lx, cy), Align2::LEFT_CENTER, &s.name, semibold(text::BODY), t.fg, name_max);
-    lx = nr.max.x + space::SM;
+    // The name never runs under the pill or the controls: it keeps its minimum before the
+    // branch chip, and is cut at the controls when even that does not fit.
+    let name_max = (right_limit - lx - chip_room).max(size::PANE_NAME_MIN_W).min(right_limit - lx);
+    if name_max > space::SM {
+        let nr = widgets::paint_text(ui, pos2(lx, cy), Align2::LEFT_CENTER, &s.name, semibold(text::BODY), t.fg, name_max);
+        lx = nr.max.x + space::SM;
+    }
     if o.mini {
         if let Some(g) = s.group.as_deref().and_then(|g| model.group(g)) {
             widgets::paint_text(ui, pos2(lx, cy), Align2::LEFT_CENTER, &g.name, theme::medium(text::TINY), t.faint, (right_limit - lx).max(0.0));

@@ -55,7 +55,7 @@ fn long_names(b: &mut DemoBackend, tab: InspectorTab, ssh: bool) {
         Some(GitFailure { seq: 1, tool: "git_pull".into(), text: format!("fatal: Not possible to fast-forward, aborting. ({FOLDER}\\{FILE})") });
     if let Some(wts) = &mut g.worktrees {
         for w in wts.iter_mut() {
-            w.label = format!("{}  ⎇ {BRANCH} ● ↑1 ↓2", w.name);
+            w.label = format!("{} · {BRANCH} ● ↑1 ↓2", w.name);
             w.path = format!(r"{FOLDER}\{}", w.name);
         }
     }
@@ -133,7 +133,7 @@ fn every_inspector_tab_fits_at_the_minimum_width() {
     check("narrow-runs", InspectorTab::Runs, false, |_| {});
     check("narrow-git", InspectorTab::Git, false, |h| {
         // The branch list and the New worktree input too.
-        h.get_by_label("Switch branch ▸").click();
+        h.get_by_label("Switch branch").click();
         settle(h);
         h.get_by_label("New worktree…").click();
     });
