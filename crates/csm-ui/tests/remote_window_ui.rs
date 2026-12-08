@@ -351,6 +351,21 @@ fn every_frame_reports_the_panes_it_drew_and_the_focused_one() {
 }
 
 #[test]
+fn overview_previews_are_subscribed_so_a_remote_window_can_draw_them() {
+    let b = backend(ThemeKind::Mocha);
+    let log = b.panes_log();
+    let mut h = harness(app_with(b));
+    settle(&mut h);
+    run(&mut h, Action::Tool("layout_set", json!({"mode": "overview"})));
+    let (shown, _) = log.lock().unwrap().clone().expect("the overview frame reported");
+    // Every preview is a live session of the scope; before the fix none was reported.
+    assert!(shown.len() > 1, "overview previews are subscribed: {shown:?}");
+    for id in &shown {
+        assert!(h.state().model.session(id).is_some_and(|s| s.status.is_live()), "only live sessions: {id}");
+    }
+}
+
+#[test]
 fn an_office_out_of_reach_marks_its_snapshot_stale() {
     assert!(remote(RemoteLink::Offline).state().model.stale, "reconnecting is stale");
     assert!(!remote(RemoteLink::Connected).state().model.stale, "a live window is not");

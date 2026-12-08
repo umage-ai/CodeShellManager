@@ -313,6 +313,15 @@ impl RemoteBackend {
                 if matches!(s, LinkState::Refused { .. } | LinkState::Stopped) {
                     self.fail_awaiting(replies);
                 }
+                // Connected: the strip and the title say the name the office gives itself. The
+                // stored label can be wrong: pairings made before the laptop's name and the
+                // office's were separated stored the laptop's own name ("Connected to <laptop>").
+                // It is kept for the rest of the window's life (offline, reconnecting).
+                if let LinkState::Live { host_name, .. } = &s
+                    && !host_name.trim().is_empty()
+                {
+                    self.host_name.clone_from(host_name);
+                }
                 self.link = s;
                 // The model's stale mark follows the link.
                 self.dirty = true;

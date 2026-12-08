@@ -413,7 +413,9 @@ pub fn workspace(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     let planned = plan(&model, &scope, &layout, inner, tiled.as_deref());
     let maxed = planned.iter().any(|(_, _, o)| o.maximized);
     // The panes drawn this frame, for the backend (a remote window subscribes their terminals).
-    app.ui.shown_panes.extend(planned.iter().filter(|(id, _, o)| !o.mini && model.session(id).is_some_and(|s| s.status.is_live())).map(|(id, _, _)| id.clone()));
+    // Overview's previews count too: without a subscription a remote window has nothing to draw
+    // in them ("No terminal."). A preview never sets the grid, so it never resizes the host's PTY.
+    app.ui.shown_panes.extend(planned.iter().filter(|(id, _, _)| model.session(id).is_some_and(|s| s.status.is_live())).map(|(id, _, _)| id.clone()));
     if planned.is_empty() {
         let msg = if model.scope_sessions(&scope).is_empty() {
             "No sessions here yet. Ctrl+T starts one."

@@ -291,7 +291,9 @@ fn a_consent_card_from_an_office_agent_shows_on_the_laptop_and_the_first_answer_
 fn a_window_shares_one_connection_between_its_port_and_its_view() {
     let office = Office::new();
     let (id, _pty, _handle) = office.session();
-    let (b, _me) = connect(&office, None, "Laptop");
+    let (mut b, _me) = connect(&office, None, "Laptop");
+    // A pairing from before the names were separated stored this laptop's own name as the label.
+    b.describe("Laptop", "tcp://127.0.0.1:1");
     let (mut port, view, handle) = csm_remote::shared(b);
 
     // The port's calls go to the office and come back; the view sees the same link and mirror.
@@ -304,6 +306,8 @@ fn a_window_shares_one_connection_between_its_port_and_its_view() {
     });
     let status = view.remote().expect("a remote window always has a status");
     assert_eq!(status.link, csm_ui::remote_window::RemoteLink::Connected);
+    // The strip names the office as it names itself, never this laptop ("Laptop").
+    assert_ne!(status.host_name, "Laptop", "{status:?}");
     port.submit("session_rename", json!({"session_id": id, "name": "Shared"}));
     wait_for("the rename's reply", || {
         let (done, _) = port.poll();

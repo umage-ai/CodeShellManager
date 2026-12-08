@@ -11,6 +11,15 @@ with a native, GPU-rendered terminal (egui + wgpu over Windows ConPTY) in place 
 xterm.js, and a redesigned UI. Version numbers jump from 0.11 to 2.0 to mark the new app. It
 replaces 0.x: winget and Chocolatey upgrade it like any other release.
 
+### Remote windows: Overview shows the terminals; the strip names the office
+
+- **Overview in a remote window shows the terminals.** Its previews said "No terminal." because
+  a remote window only streamed the terminals of full-size panes. Previews are streamed too; they
+  never resize the office's terminals.
+- **"Connected to" names the office, not this laptop.** A pairing made before the laptop's name
+  and the office's were separated stored the laptop's own name, so the strip and the window title
+  said "Connected to <this laptop>". Once connected they use the name the office gives itself.
+
 ### Starts on a clean Windows; honest update checks; no stale approval cards
 
 - **The app and `csm` no longer need the Visual C++ Redistributable.** On a Windows without it
