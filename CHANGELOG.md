@@ -11,6 +11,25 @@ with a native, GPU-rendered terminal (egui + wgpu over Windows ConPTY) in place 
 xterm.js, and a redesigned UI. Version numbers jump from 0.11 to 2.0 to mark the new app. It
 replaces 0.x: winget and Chocolatey upgrade it like any other release.
 
+### Remote Control comes back after a restore; restores say what they are waiting for
+
+- **Remote Control comes back on.** A Claude session that had Remote Control on (so you could go
+  on from claude.ai or the Claude app) now gets it back when the app restores, wakes or restarts
+  it: the session remembers it was on and starts Claude with `--remote-control`. Until now the
+  app relied on Claude reconnecting a resumed conversation (`--resume`) by itself, which stopped
+  happening with Claude Code 2.1.339. Turning Remote Control off inside a session is
+  remembered (it stays off next time); Claude exiting, sleep, restart and quitting the app are
+  not taken as turning it off. Local Claude sessions only. Setting: Settings → MCP → Claude sessions, "Turn
+  Remote Control back on when a session resumes" (`ResumeRemoteControl`, on by default); the
+  per-session memory shows as `remote_control_was_on` in `session_get`.
+- **A restore no longer says "done" while sessions are still waiting.** Claude sessions start one
+  at a time (`ClaudeLaunchStaggerMs`, 2 s by default, so ~60 sessions take about 2 minutes). The
+  title bar's "Restoring 12 of 60" counts sessions whose process started and now says "48
+  waiting, the last in 96 s" instead of "· done"; it stays until the last one has started. A
+  session waiting for its slot says "Starting in N s" on its sidebar row and "claude in repo
+  starts in N s" in its pane (it used to guess from sidebar order and could mark the wrong
+  sessions "Queued"). The Settings help for the launch stagger says what it costs on a restore.
+
 ### Starts on a clean Windows; honest update checks; no stale approval cards
 
 - **The app and `csm` no longer need the Visual C++ Redistributable.** On a Windows without it

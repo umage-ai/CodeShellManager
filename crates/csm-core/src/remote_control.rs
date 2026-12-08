@@ -20,6 +20,11 @@
 //! transcript alone misses it. Claude also keeps a live per-process file,
 //! `<config dir>/sessions/<pid>.json`, whose `bridgeSessionId` is present exactly while Remote
 //! Control is on; [`parse_session_file`] reads it and [`resolve`] lets a fresh one decide.
+//!
+//! Claude Code 2.1.337 reconnected a `--resume`d conversation that had a `bridge-session` record
+//! in its transcript by itself; 2.1.339 did not (the app's ~60 restored sessions all came back
+//! without it). So the app remembers per session that it was on ([`OffWatch`]) and starts the
+//! next run with `--remote-control` (`csm_engine::launch::with_remote_control`).
 
 /// Longest session link kept, in bytes.
 const MAX_URL: usize = 512;
@@ -169,9 +174,130 @@ pub fn resolve(transcript: Option<RemoteControl>, record: Option<&SessionRecord>
     }
 }
 
+/// How long Remote Control has to stay off, with the Claude process still running, before the app
+/// takes it as the person's choice (`/remote-control` → Disconnect) and stops turning it back on.
+/// Claude drops its connection a moment before it exits (`/exit`, Ctrl+C), and that is not a
+/// choice: the exit lands within this time and cancels it.
+pub const FORGET_AFTER_MS: i64 = 10_000;
+
+/// What a change of a session's Remote Control means for the remembered "it was on" flag
+/// (`ShellSession::remote_control_was_on`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Remember {
+    /// Nothing to change.
+    Keep,
+    /// It is on: remember that.
+    Set,
+    /// It went off while the process ran and stayed off: forget it.
+    Forget,
+}
+
+/// Watches one run of a Claude session for Remote Control going off. Pure (times are passed in).
+///
+/// The flag is set the moment Remote Control is seen on. It is cleared only when Remote Control
+/// went off while the process was running and stayed off for [`FORGET_AFTER_MS`] with the process
+/// still running. A process that ends (by itself, or because the app closed, slept, restarted or
+/// quit it) keeps the flag: Remote Control ends with the process, not by choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct OffWatch {
+    /// When it was seen going off (epoch ms), while that is still pending.
+    off_since_ms: Option<i64>,
+}
+
+impl OffWatch {
+    /// The live state changed from `was_on` to `is_on` at `now_ms` while the process runs.
+    pub fn observe(&mut self, was_on: bool, is_on: bool, now_ms: i64) -> Remember {
+        if is_on {
+            self.off_since_ms = None;
+            return Remember::Set;
+        }
+        if was_on && self.off_since_ms.is_none() {
+            self.off_since_ms = Some(now_ms);
+        }
+        Remember::Keep
+    }
+
+    /// A later look at `now_ms`; `alive` says the process still runs. A process that ended
+    /// cancels the pending "off"; one that stayed off for `forget_after_ms`
+    /// ([`FORGET_AFTER_MS`] in the app) is forgotten.
+    pub fn poll(&mut self, alive: bool, now_ms: i64, forget_after_ms: i64) -> Remember {
+        match self.off_since_ms {
+            Some(_) if !alive => {
+                self.off_since_ms = None;
+                Remember::Keep
+            }
+            Some(t) if now_ms.saturating_sub(t) >= forget_after_ms => {
+                self.off_since_ms = None;
+                Remember::Forget
+            }
+            _ => Remember::Keep,
+        }
+    }
+
+    /// The process ended: whatever was pending was the exit, not a choice.
+    pub fn process_ended(&mut self) {
+        self.off_since_ms = None;
+    }
+
+    /// An "off" is waiting to be judged.
+    pub fn pending(&self) -> bool {
+        self.off_since_ms.is_some()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn on_is_remembered_at_once() {
+        let mut w = OffWatch::default();
+        assert_eq!(w.observe(false, true, 1_000), Remember::Set);
+        assert!(!w.pending());
+        assert_eq!(w.poll(true, 1_000_000, FORGET_AFTER_MS), Remember::Keep);
+    }
+
+    #[test]
+    fn off_while_running_is_forgotten_only_after_it_stays_off() {
+        let mut w = OffWatch::default();
+        assert_eq!(w.observe(true, false, 1_000), Remember::Keep);
+        assert!(w.pending());
+        assert_eq!(w.poll(true, 1_000 + FORGET_AFTER_MS - 1, FORGET_AFTER_MS), Remember::Keep);
+        assert_eq!(w.poll(true, 1_000 + FORGET_AFTER_MS, FORGET_AFTER_MS), Remember::Forget);
+        // Judged once.
+        assert!(!w.pending());
+        assert_eq!(w.poll(true, 1_000 + 2 * FORGET_AFTER_MS, FORGET_AFTER_MS), Remember::Keep);
+    }
+
+    #[test]
+    fn an_exit_right_after_going_off_keeps_it() {
+        // `/exit` or Ctrl+C: Claude drops the connection, then the process ends.
+        let mut w = OffWatch::default();
+        w.observe(true, false, 1_000);
+        w.process_ended();
+        assert_eq!(w.poll(true, 1_000 + FORGET_AFTER_MS, FORGET_AFTER_MS), Remember::Keep);
+        // The poll sees the process gone before the engine's exit event did.
+        let mut w = OffWatch::default();
+        w.observe(true, false, 1_000);
+        assert_eq!(w.poll(false, 1_000 + FORGET_AFTER_MS, FORGET_AFTER_MS), Remember::Keep);
+        assert!(!w.pending());
+    }
+
+    #[test]
+    fn back_on_before_the_wait_ends_keeps_it_and_off_counts_from_the_first_sighting() {
+        let mut w = OffWatch::default();
+        w.observe(true, false, 1_000);
+        assert_eq!(w.observe(false, true, 3_000), Remember::Set);
+        assert_eq!(w.poll(true, 1_000 + FORGET_AFTER_MS, FORGET_AFTER_MS), Remember::Keep);
+        // A second "off" report while one is pending does not restart the wait.
+        w.observe(true, false, 20_000);
+        w.observe(true, false, 25_000);
+        assert_eq!(w.poll(true, 20_000 + FORGET_AFTER_MS, FORGET_AFTER_MS), Remember::Forget);
+        // Off that was never on (a process that never had it) says nothing.
+        let mut w = OffWatch::default();
+        assert_eq!(w.observe(false, false, 1), Remember::Keep);
+        assert!(!w.pending());
+    }
 
     const URL: &str = "https://claude.ai/code/session_018joSyLkVsZFtGhjh64f31X";
 

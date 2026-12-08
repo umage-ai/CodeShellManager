@@ -1013,6 +1013,8 @@ pub(crate) fn apply_remote_control(
     records: &HashMap<String, csm_core::remote_control::SessionRecord>,
 ) {
     let ids: Vec<String> = state.rt.sessions.keys().filter(|id| marks.contains_key(*id) || records.contains_key(*id)).cloned().collect();
+    let now = crate::session::now_ms();
+    let mut seen_on = Vec::new();
     for id in ids {
         let Some(rt) = state.rt.sessions.get_mut(&id) else { continue };
         if rt.phase != crate::session::Phase::Live {
@@ -1024,8 +1026,49 @@ pub(crate) fn apply_remote_control(
         };
         let next = csm_core::remote_control::resolve(from_transcript, records.get(&id), rt.started_ms);
         if next != rt.remote_control {
+            // Remembered for the next start (`ShellSession::remote_control_was_on`); an "off" is
+            // judged later (`remember_remote_control`), once it is clear the process stayed up.
+            if rt.rc_off.observe(rt.remote_control.is_some(), next.is_some(), now) == csm_core::remote_control::Remember::Set {
+                seen_on.push(id.clone());
+            }
             rt.remote_control = next;
             state.rt.dirty = true;
         }
+    }
+    let mut changed = false;
+    for id in seen_on {
+        if let Some(s) = state.app.sessions.iter_mut().find(|s| s.id == id && !s.remote_control_was_on) {
+            s.remote_control_was_on = true;
+            changed = true;
+        }
+    }
+    if changed {
+        state.persist();
+    }
+}
+
+/// The tick's half of [`apply_remote_control`]: a session whose Remote Control went off while its
+/// process kept running, and stayed off ([`csm_core::remote_control::FORGET_AFTER_MS`]), was
+/// turned off by the person, so it is not turned back on at its next start. A process that ended
+/// in the meantime keeps the flag (Remote Control ends with the process, not by choice).
+pub(crate) fn remember_remote_control(state: &mut State, now_ms: i64) {
+    let after = i64::try_from(state.options.remote_control_forget_after.as_millis()).unwrap_or(i64::MAX);
+    let mut forget = Vec::new();
+    for (id, rt) in &mut state.rt.sessions {
+        let alive = rt.phase == crate::session::Phase::Live;
+        if rt.rc_off.pending() && rt.rc_off.poll(alive, now_ms, after) == csm_core::remote_control::Remember::Forget {
+            forget.push(id.clone());
+        }
+    }
+    let mut changed = false;
+    for id in forget {
+        if let Some(s) = state.app.sessions.iter_mut().find(|s| s.id == id && s.remote_control_was_on) {
+            log::info!("remote control: turned off in session {id} while it ran; it is not turned back on at its next start");
+            s.remote_control_was_on = false;
+            changed = true;
+        }
+    }
+    if changed {
+        state.persist();
     }
 }

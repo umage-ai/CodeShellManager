@@ -201,3 +201,133 @@ fn a_stale_sessions_file_is_ignored_and_the_transcript_rule_applies() {
     let v = h.wait_until("on from the transcript", |v| v.session(&id).is_some_and(|s| s.remote_control));
     assert_eq!(v.session(&id).unwrap().remote_control_url.as_deref(), Some(URL));
 }
+
+// ── Remembered across runs: Settings "Turn Remote Control back on when a session resumes" ──
+
+fn harness_forgetting_after(root: &Path, forget: Duration) -> H {
+    let roots = vec![root.to_path_buf()];
+    H::start(test_app(), move |o| {
+        o.index = IndexSetting::Handle(Index::start(IndexOptions::memory()).unwrap());
+        o.claude_roots = ClaudeRoots::Dirs(roots);
+        o.usage_poll = Duration::from_millis(40);
+        o.remote_control_forget_after = forget;
+    })
+}
+
+fn was_on(h: &H, id: &str) -> bool {
+    h.ok("session_get", json!({"session_id": id})).data["config"]["remote_control_was_on"].as_bool().unwrap()
+}
+
+fn wait_was_on(h: &H, id: &str, want: bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while was_on(h, id) != want {
+        assert!(std::time::Instant::now() < deadline, "remote_control_was_on never became {want}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The command line the session's newest process got (on Windows the last argv element is the
+/// whole `pwsh -Command` payload; elsewhere the `sh -c` one).
+fn launched_line(h: &H, id: &str) -> String {
+    h.pty_of(id).argv.last().cloned().unwrap_or_default()
+}
+
+/// Restarts a session and waits for its new process.
+fn restart(h: &H, id: &str) {
+    let before = h.pty_count();
+    h.ok("session_restart", json!({"session_id": id}));
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while h.pty_count() == before {
+        assert!(std::time::Instant::now() < deadline, "the session did not start again");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    h.wait_until("live again", |v| v.session(id).is_some_and(|s| s.live && s.status != csm_engine::Status::Starting));
+}
+
+#[test]
+fn remote_control_that_was_on_comes_back_with_the_next_start_and_the_setting_turns_that_off() {
+    let root = tempfile::tempdir().unwrap();
+    let h = harness_forgetting_after(root.path(), Duration::from_millis(200));
+    let id = h.session("claude");
+    let v = h.wait_until("an id", |v| v.session(&id).is_some_and(|s| s.claude_session_id.is_some() && s.live));
+    let cid = v.session(&id).unwrap().claude_session_id.clone().unwrap();
+    assert!(!was_on(&h, &id));
+    assert!(!launched_line(&h, &id).contains("--remote-control"), "{}", launched_line(&h, &id));
+    assert_eq!(h.ok("settings_get", json!({"key": "ResumeRemoteControl"})).data["value"], true, "on by default");
+
+    // Seen on: remembered at once.
+    sessions_file(root.path(), 4343, &cid, now_ms(), Some("session_01REMEMBERabc"));
+    h.wait_until("on", |v| v.session(&id).is_some_and(|s| s.remote_control));
+    wait_was_on(&h, &id, true);
+
+    // The process ends by itself: Remote Control goes with it, the memory stays.
+    h.pty_of(&id).exit(Some(0));
+    h.wait_until("off with the process", |v| v.session(&id).is_some_and(|s| !s.remote_control));
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(was_on(&h, &id), "an exit is not the person turning it off");
+
+    // Its next start asks Claude for Remote Control, last on the line.
+    restart(&h, &id);
+    let line = launched_line(&h, &id);
+    assert!(line.ends_with(" --remote-control"), "{line}");
+    assert!(was_on(&h, &id), "a restart keeps it");
+
+    // With the setting off, a start does not ask (and the memory is kept for when it is on again).
+    h.ok("settings_set", json!({"key": "ResumeRemoteControl", "value": false}));
+    restart(&h, &id);
+    assert!(!launched_line(&h, &id).contains("--remote-control"), "{}", launched_line(&h, &id));
+    assert!(was_on(&h, &id));
+    h.ok("settings_set", json!({"key": "ResumeRemoteControl", "value": true}));
+    restart(&h, &id);
+    assert!(launched_line(&h, &id).ends_with(" --remote-control"), "{}", launched_line(&h, &id));
+}
+
+#[test]
+fn remote_control_turned_off_while_claude_runs_is_not_turned_back_on() {
+    let root = tempfile::tempdir().unwrap();
+    let h = harness_forgetting_after(root.path(), Duration::from_millis(200));
+    let id = h.session("claude");
+    let v = h.wait_until("an id", |v| v.session(&id).is_some_and(|s| s.claude_session_id.is_some() && s.live));
+    let cid = v.session(&id).unwrap().claude_session_id.clone().unwrap();
+    sessions_file(root.path(), 4444, &cid, now_ms(), Some("session_01TURNEDOFFabc"));
+    h.wait_until("on", |v| v.session(&id).is_some_and(|s| s.remote_control));
+    wait_was_on(&h, &id, true);
+
+    // The person disconnects (`/remote-control`): the process runs on without it.
+    sessions_file(root.path(), 4444, &cid, now_ms(), None);
+    h.wait_until("off", |v| v.session(&id).is_some_and(|s| !s.remote_control));
+    wait_was_on(&h, &id, false);
+    restart(&h, &id);
+    assert!(!launched_line(&h, &id).contains("--remote-control"), "{}", launched_line(&h, &id));
+}
+
+#[test]
+fn remote_control_dropping_just_before_the_process_exits_is_kept() {
+    let root = tempfile::tempdir().unwrap();
+    // Long enough that the exit always lands inside the wait.
+    let h = harness_forgetting_after(root.path(), Duration::from_secs(3));
+    let id = h.session("claude");
+    let v = h.wait_until("an id", |v| v.session(&id).is_some_and(|s| s.claude_session_id.is_some() && s.live));
+    let cid = v.session(&id).unwrap().claude_session_id.clone().unwrap();
+    sessions_file(root.path(), 4545, &cid, now_ms(), Some("session_01EXITINGabc"));
+    h.wait_until("on", |v| v.session(&id).is_some_and(|s| s.remote_control));
+    wait_was_on(&h, &id, true);
+
+    // `/exit`: Claude drops the connection, then the process ends.
+    sessions_file(root.path(), 4545, &cid, now_ms(), None);
+    h.wait_until("off", |v| v.session(&id).is_some_and(|s| !s.remote_control));
+    h.pty_of(&id).exit(Some(0));
+    h.wait_until("exited", |v| v.session(&id).is_some_and(|s| s.status == csm_engine::Status::Exited));
+    std::thread::sleep(Duration::from_millis(3_300));
+    assert!(was_on(&h, &id), "the exit, not the person, turned it off");
+}
+
+#[test]
+fn a_shell_session_never_gets_the_remote_control_flag() {
+    let root = tempfile::tempdir().unwrap();
+    let h = harness(root.path());
+    let id = h.session("pwsh");
+    restart(&h, &id);
+    assert!(!was_on(&h, &id));
+    assert!(!launched_line(&h, &id).contains("--remote-control"));
+}

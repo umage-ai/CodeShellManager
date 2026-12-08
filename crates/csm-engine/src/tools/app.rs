@@ -38,7 +38,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         t(
             "settings_set",
             "Change a setting…",
-            "Set one setting by key. MCP clients may change only cosmetic settings (theme, fonts, zoom, sidebar layout); everything else is changed in the app. TerminalFontFamily takes an installed family's name (font_list) or \"\" for the built-in font; TerminalSlashedZero takes true, false or null (follow the font).",
+            "Set one setting by key. MCP clients may change only cosmetic settings (theme, fonts, zoom, sidebar layout); everything else is changed in the app. TerminalFontFamily takes an installed family's name (font_list) or \"\" for the built-in font; TerminalSlashedZero takes true, false or null (follow the font). ResumeRemoteControl (default true): a local Claude session that had Remote Control on when it last ran, and where it was not turned off while it ran, starts again with --remote-control.",
             Toolset::App,
             Effects::MUTATES_STATE,
             schema_of::<SetParams>,
@@ -220,6 +220,7 @@ fn full_settings(s: &AppSettings) -> Result<Value, serde_json::Error> {
         m.entry("CloseAction").or_insert(json!(s.close_action));
         m.entry("TrayNoticeShown").or_insert(json!(s.tray_notice_shown));
         m.entry("PassSessionNameToClaude").or_insert(json!(s.pass_session_name_to_claude));
+        m.entry("ResumeRemoteControl").or_insert(json!(s.resume_remote_control));
         m.entry("ClaudeUsageHistory").or_insert(json!(s.claude_usage_history));
         m.entry("CleanClaudeCopies").or_insert(json!(s.clean_claude_copies));
         m.entry("ShiftEnterNewline").or_insert(json!(s.shift_enter_newline));

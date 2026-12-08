@@ -277,6 +277,10 @@ pub struct SessionView {
     /// and Stop retrying. `None` otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reconnect: Option<ReconnectNote>,
+    /// Waiting for its turn to start (Claude launches are spaced by the launch stagger): when its
+    /// process starts (ms since the epoch). The row and the pane count down "Starting in N s".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starts_at_ms: Option<i64>,
 }
 
 /// A reconnecting session's attempt (`csm_engine::ReconnectView`).
@@ -317,10 +321,29 @@ impl SessionView {
         self.runs.iter().find(|r| r.is_default).or(self.runs.first())
     }
 
+    /// Waiting for its launch slot: seconds until it starts at `now_ms` (at least 1 while
+    /// waiting), or `None` when it is not waiting.
+    pub fn starts_in_s(&self, now_ms: i64) -> Option<u64> {
+        let at = self.starts_at_ms?;
+        let left = at.saturating_sub(now_ms);
+        (left > 0).then(|| u64::try_from(left).unwrap_or(0).div_ceil(1000).max(1))
+    }
+
+    /// Waiting for its turn to start (its launch slot is known).
+    pub fn is_waiting_to_start(&self) -> bool {
+        self.starts_at_ms.is_some()
+    }
+
     /// "Working · 40%" or the status label.
     pub fn status_text(&self) -> String {
         if let Some(r) = &self.reconnect {
             return r.text(now_epoch_ms());
+        }
+        if self.is_waiting_to_start() {
+            return match self.starts_in_s(now_epoch_ms()) {
+                Some(n) => format!("Starting in {n} s"),
+                None => "Starting".to_string(),
+            };
         }
         match (self.status, self.progress) {
             (Status::Working, Some(p)) => format!("Working · {p}%"),

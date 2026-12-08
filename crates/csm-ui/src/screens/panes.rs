@@ -991,11 +991,19 @@ fn group_bar(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
 }
 
 /// What a session waiting its turn to start says. An SSH session connects (its `command` may not
-/// be what runs there at all: a remote command such as `tmux new-session -A` replaces it).
+/// be what runs there at all: a remote command such as `tmux new-session -A` replaces it). One
+/// waiting for its launch slot counts down: Claude sessions start one at a time, the launch
+/// stagger apart.
 fn starting_line(s: &SessionView) -> String {
+    starting_line_at(s, crate::model::now_epoch_ms())
+}
+
+fn starting_line_at(s: &SessionView, now_ms: i64) -> String {
     if s.kind == Kind::Ssh {
         let to = if s.folder.trim().is_empty() { s.name.as_str() } else { s.folder.as_str() };
         format!("Connecting to {to}…")
+    } else if let Some(n) = s.starts_in_s(now_ms) {
+        format!("{} in {} starts in {n} s (Claude sessions start one at a time)", s.command, s.name)
     } else {
         format!("Starting {} in {}…", s.command, s.name)
     }
@@ -1184,10 +1192,12 @@ pub fn pane(
     let head_h = if o.mini { size::PANE_HEADER_MINI } else { size::PANE_HEADER };
     let head = Rect::from_min_size(rect.min, vec2(rect.width(), head_h));
     let body = Rect::from_min_max(pos2(rect.min.x, head.max.y), rect.max).shrink(size::HAIRLINE);
-    let queued = model.restore.as_ref().is_some_and(|rp| {
-        let live: Vec<&SessionView> = model.sessions.iter().filter(|x| x.status.is_live()).collect();
-        live.iter().position(|x| x.id == s.id).is_some_and(|i| i as u32 >= rp.done)
-    });
+    // Waiting for its launch slot (the Claude stagger): the engine says when it starts.
+    let queued = s.is_waiting_to_start();
+    if queued {
+        // The countdown moves once a second.
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+    }
 
     // Terminal (drawn first so the header sits on top of the pane's clip).
     let view_key = format!(
@@ -1264,13 +1274,16 @@ pub fn pane(
                 );
                 icons::request_spinner_repaint(ui);
             }
-            p.text(
+            let tr = p.text(
                 body.center() + vec2(0.0, if starting { space::LG + space::XS } else { 0.0 }),
                 Align2::CENTER_CENTER,
-                text_,
+                &text_,
                 theme::regular(text::SMALL),
                 t.muted,
             );
+            // Screen readers (and tests) read what it says: "claude in repo starts in 12 s …".
+            let said = ui.interact(tr, Id::new(("pane-placeholder", view_key.clone())), Sense::hover());
+            said.widget_info(move || egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text_.clone()));
         }
     } else {
         let msg = if s.status == Status::Asleep { "Asleep. Wake it from the sidebar." } else { "No terminal." };
@@ -1441,7 +1454,7 @@ pub fn pane(
     }
     // Status pill (right-aligned before the controls).
     let status = if queued { Status::Starting } else { s.status };
-    let label = if queued { "Queued".to_string() } else { s.status_text() };
+    let label = s.status_text();
     let pill_w = {
         let quiet = matches!(status, Status::Idle | Status::Asleep);
         icon::SM
@@ -1924,6 +1937,20 @@ mod tests {
         assert_eq!(starting_line(&ssh), "Connecting to me@agent-1:/srv…");
         let bare = SessionView { folder: String::new(), ..ssh };
         assert_eq!(starting_line(&bare), "Connecting to repo…");
+    }
+
+    #[test]
+    fn a_session_waiting_for_its_launch_slot_counts_down() {
+        let s = SessionView { name: "repo".into(), command: "claude".into(), starts_at_ms: Some(20_000), ..SessionView::default() };
+        assert_eq!(starting_line_at(&s, 8_000), "claude in repo starts in 12 s (Claude sessions start one at a time)");
+        // Part of a second left reads as 1 s, never 0 s.
+        assert_eq!(starting_line_at(&s, 19_999), "claude in repo starts in 1 s (Claude sessions start one at a time)");
+        // Its slot came: it is starting now.
+        assert_eq!(starting_line_at(&s, 20_000), "Starting claude in repo…");
+        assert_eq!(s.starts_in_s(8_001), Some(12));
+        assert_eq!(s.starts_in_s(20_001), None);
+        assert!(s.is_waiting_to_start());
+        assert!(s.status_text().starts_with("Starting"));
     }
 
     #[test]

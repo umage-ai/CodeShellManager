@@ -242,7 +242,12 @@ app: they live in the separate, private `umage-ai/csm-relay` repository until th
 - **Sleep and wake.** Park a session: its process stops, it stays in the sidebar with its notes,
   and Claude resumes the conversation when you wake it.
 - **Restore on start.** Sessions come back when the app starts, Claude ones with `--resume`,
-  launched in a stagger so Claude's shared config isn't corrupted.
+  launched in a stagger so Claude's shared config isn't corrupted (2 s apart by default: a waiting
+  session says "Starting in 12 s", and the title bar counts the ones that have started).
+- **Remote Control comes back.** A Claude session that had Remote Control on (continue it from
+  claude.ai or the Claude app) gets it back with `--remote-control` when it is restored, woken or
+  restarted. Turning it off in the session is remembered. Settings → MCP → Claude sessions, "Turn Remote Control
+  back on when a session resumes" (on by default).
 - **Close warning.** Closing a busy session, or the app, lists what's still working and asks first;
   `Ctrl+Shift+T` reopens what you closed. Quitting closes Claude sessions four at a time (Settings
   → General) and keeps a safety copy of `~/.claude.json`: [docs/quit.md](docs/quit.md).

@@ -1038,14 +1038,12 @@ fn row_at(ui: &mut Ui, app: &mut CsmApp, s: &SessionView, nested: bool, actions:
     let model = app.model.clone();
     let model = model.as_ref();
     let selected = model.active.as_deref() == Some(s.id.as_str());
-    let queued = model.restore.as_ref().is_some_and(|r| {
-        let live: Vec<&SessionView> = model.sessions.iter().filter(|x| x.status.is_live()).collect();
-        live.iter().position(|x| x.id == s.id).is_some_and(|i| i as u32 >= r.done)
-    });
+    // Waiting for its launch slot (the Claude stagger): the engine says when it starts.
+    let queued = s.is_waiting_to_start();
     let status = if queued { Status::Starting } else { s.status };
-    // The active row, and a reconnecting one ("Reconnecting… (attempt 2, next in 8 s)"), have a
-    // second line with the status.
-    let two_line = selected || s.reconnect.is_some();
+    // The active row, a reconnecting one ("Reconnecting… (attempt 2, next in 8 s)") and one
+    // waiting to start ("Starting in 12 s") have a second line with the status.
+    let two_line = selected || s.reconnect.is_some() || queued;
     let h = if two_line { size::ROW + space::LG + space::XXS } else { size::ROW };
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
     let asleep = s.status == Status::Asleep;
@@ -1102,7 +1100,7 @@ fn row_at(ui: &mut Ui, app: &mut CsmApp, s: &SessionView, nested: bool, actions:
     if status == Status::Working {
         icons::request_spinner_repaint(&child);
     }
-    if s.reconnect.as_ref().is_some_and(|r| r.next_at_ms.is_some()) {
+    if s.reconnect.as_ref().is_some_and(|r| r.next_at_ms.is_some()) || queued {
         // The countdown moves once a second.
         ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
     }
@@ -1149,7 +1147,7 @@ fn row_at(ui: &mut Ui, app: &mut CsmApp, s: &SessionView, nested: bool, actions:
     }
     if two_line {
         let y2 = rect.max.y - space::SM - space::XXS;
-        let label = if queued { "Queued".to_string() } else { s.status_text() };
+        let label = s.status_text();
         let lr =
             p.text(pos2(stripe.max.x + space::SM, y2), Align2::LEFT_CENTER, &label, theme::medium(text::CAPTION), icons::status_color(&t, status));
         // Claude subagents, unobtrusively: "3 agents" beside the status while any run.

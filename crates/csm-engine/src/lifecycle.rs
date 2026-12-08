@@ -193,6 +193,7 @@ pub(crate) fn tick(ctx: &mut Ctx<'_>) {
     let now = Instant::now();
     let now_ms = now_ms();
     crate::usage_tail::tick(ctx.state);
+    crate::usage_tail::remember_remote_control(ctx.state, now_ms);
     crate::tools::update::tick(ctx);
     crate::tools::storage::tick(ctx);
     crate::reconnect::tick(ctx);
@@ -666,6 +667,8 @@ pub(crate) fn start_spawn(ctx: &mut Ctx<'_>, id: &str, instance: u64) {
     let Some(session) = state.app.sessions.iter().find(|s| s.id == id) else { return };
     // `--name '<session name>'` for Claude (#76, opt-in): on the copy that is launched only.
     let session = if state.app.settings.pass_session_name_to_claude { crate::launch::with_claude_name(session) } else { session.clone() };
+    // Remote Control was on when it last ran (and the person did not turn it off): on again.
+    let session = if state.app.settings.resume_remote_control { crate::launch::with_remote_control(&session) } else { session };
     let size = {
         let mut first = rt.io.first_size.lock().unwrap_or_else(PoisonError::into_inner);
         *first.get_or_insert_with(|| {
@@ -721,7 +724,23 @@ impl SpawnJob {
         let plan = crate::launch::resolve_with(&self.session, self.resume, self.sole_in_folder, self.mcp.as_ref())?;
         let claude_session_id = plan.claude_session_id.clone();
         if plan.is_claude && !self.stagger.is_zero() {
-            wait_for_claude_slot(&self.gate, self.stagger);
+            let slot = reserve_claude_slot(&self.gate, self.stagger);
+            let wait = slot.saturating_duration_since(Instant::now());
+            if !wait.is_zero() {
+                // The pane and the sidebar row say "Starting in N s" meanwhile.
+                let at = now_ms().saturating_add(i64::try_from(wait.as_millis()).unwrap_or(i64::MAX));
+                let (id, instance) = (self.io.id.clone(), self.io.instance);
+                self.engine.post(Box::new(move |ctx: &mut Ctx<'_>| {
+                    if let Some(rt) = ctx.state.rt.sessions.get_mut(&id)
+                        && rt.io.instance == instance
+                        && rt.phase == Phase::Starting
+                    {
+                        rt.starts_at_ms = Some(at);
+                        ctx.state.touch();
+                    }
+                }));
+                thread::sleep(wait);
+            }
         }
         if self.io.closed.load(Ordering::Acquire) {
             return Err("the session was closed before it started".into());
@@ -775,22 +794,17 @@ pub(crate) struct Spawned {
     pub claude_session_id: Option<String>,
 }
 
-/// Flat stagger between Claude launches: reserve the next slot, sleep until it. Never adaptive.
-fn wait_for_claude_slot(gate: &Mutex<Option<Instant>>, stagger: Duration) {
-    let slot = {
-        let mut next = gate.lock().unwrap_or_else(PoisonError::into_inner);
-        let now = Instant::now();
-        let slot = match *next {
-            Some(n) if n > now => n,
-            _ => now,
-        };
-        *next = Some(slot + stagger);
-        slot
+/// Flat stagger between Claude launches: reserves the next slot and returns when it is (the caller
+/// sleeps until then). Never adaptive.
+fn reserve_claude_slot(gate: &Mutex<Option<Instant>>, stagger: Duration) -> Instant {
+    let mut next = gate.lock().unwrap_or_else(PoisonError::into_inner);
+    let now = Instant::now();
+    let slot = match *next {
+        Some(n) if n > now => n,
+        _ => now,
     };
-    let wait = slot.saturating_duration_since(Instant::now());
-    if !wait.is_zero() {
-        thread::sleep(wait);
-    }
+    *next = Some(slot + stagger);
+    slot
 }
 
 pub(crate) fn on_spawned(ctx: &mut Ctx<'_>, id: &str, instance: u64, result: Result<Spawned, String>) {
@@ -868,8 +882,10 @@ pub(crate) fn on_exited(ctx: &mut Ctx<'_>, id: &str, instance: u64, code: Option
     }
     rt.end_usage(index.as_ref());
     rt.phase = Phase::Exited { code };
-    // Remote Control lives in the process.
+    // Remote Control lives in the process. An exit is not the person turning it off: the
+    // session keeps `remote_control_was_on` for its next start.
     rt.remote_control = None;
+    rt.rc_off.process_ended();
     rt.io.detector().dispose();
     // Working, blocked and idle records end with the process; done/error stay until seen.
     if rt.records.drop_transient() && rt.records.count() == 0 && rt.has_program_status {
