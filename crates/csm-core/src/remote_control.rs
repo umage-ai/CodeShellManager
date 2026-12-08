@@ -25,6 +25,7 @@
 //! in its transcript by itself; 2.1.339 did not (the app's ~60 restored sessions all came back
 //! without it). So the app remembers per session that it was on ([`OffWatch`]) and starts the
 //! next run with `--remote-control` (`csm_engine::launch::with_remote_control`).
+//! A session from before that memory is seeded once from its transcript ([`seed_record`]).
 
 /// Longest session link kept, in bytes.
 const MAX_URL: usize = 512;
@@ -245,6 +246,54 @@ impl OffWatch {
     }
 }
 
+/// Longest transcript line [`seed_record`] parses. Remote Control records are a few hundred bytes;
+/// longer lines (tool output, prompts) are skipped unparsed.
+pub const MAX_SEED_LINE: usize = 64 * 1024;
+
+/// What one transcript line says about whether Remote Control was on when the conversation last
+/// ran, for seeding `ShellSession::remote_control_was_on` of a session the app never watched with
+/// Remote Control on (sessions from before the app remembered it). `None`: not about it. Never
+/// fails; anything malformed is `None`.
+///
+/// Checked against the app owner's transcripts written by Claude Code 2.1.220 – 2.1.339 (the record
+/// format is Claude's own, not a documented contract):
+///
+/// - **On:** a `{"type":"bridge-session","bridgeSessionId":"<non-empty>",…}` record. Claude
+///   writes it (again and again) while Remote Control is connected, and Claude Code 2.1.337 itself
+///   reconnected a resumed conversation when the last such record had an id. A `system` line with
+///   `subtype: "bridge_status"` (`/remote-control is active …`) is on too.
+/// - **Off:** a `bridge-session` record whose `bridgeSessionId` is empty or missing (what
+///   `/remote-control` → Disconnect writes; seen from 2.1.318 to 2.1.337), or the disconnect's own
+///   `<local-command-stdout>Remote Control disconnected.</local-command-stdout>` line.
+///
+/// Not off: `Remote Control disconnected — Claude.ai login expired …` and
+/// `Remote Control not started here · another Claude Code … already has Remote Control` (the
+/// person did not turn it off; Claude 2.1.337 still reconnected after them).
+pub fn seed_record(line: &str) -> Option<bool> {
+    let line = line.trim();
+    if line.len() > MAX_SEED_LINE || !(line.contains("bridge") || line.contains("Remote Control")) {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_str(line).ok()?;
+    match v.get("type").and_then(serde_json::Value::as_str)? {
+        "bridge-session" => Some(v.get("bridgeSessionId").and_then(serde_json::Value::as_str).is_some_and(|id| !id.trim().is_empty())),
+        "system" => {
+            if v.get("subtype").and_then(serde_json::Value::as_str) == Some("bridge_status") {
+                return Some(true);
+            }
+            let content = v.get("content").and_then(serde_json::Value::as_str)?;
+            (unwrap_local(content) == "Remote Control disconnected.").then_some(false)
+        }
+        _ => None,
+    }
+}
+
+/// Whether Remote Control was on when the conversation last ran, from its transcript's lines
+/// **newest first**: the first line [`seed_record`] decides; no such line is off.
+pub fn seed_from_newest<'a>(lines: impl IntoIterator<Item = &'a str>) -> bool {
+    lines.into_iter().find_map(seed_record).unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -432,5 +481,41 @@ mod tests {
         assert_eq!(resolve(None, Some(&rec(true, 10_000 - RECORD_SLACK_MS - 1)), 10_000), None);
         assert_eq!(resolve(from_transcript.clone(), Some(&rec(false, 1)), 10_000), from_transcript);
         assert_eq!(resolve(from_transcript.clone(), None, 10_000), from_transcript);
+    }
+    const BRIDGE_ON: &str = r#"{"type":"bridge-session","sessionId":"0b1c-22","bridgeSessionId":"session_01abcDEF","lastSequenceNum":0}"#;
+    const BRIDGE_OFF: &str = r#"{"type":"bridge-session","sessionId":"0b1c-22","bridgeSessionId":"","lastSequenceNum":0}"#;
+
+    fn json_line(subtype: &str, content: &str) -> String {
+        serde_json::json!({"type": "system", "subtype": subtype, "content": content}).to_string()
+    }
+
+    #[test]
+    fn seed_records_are_the_bridge_session_record_and_the_disconnect() {
+        assert_eq!(seed_record(BRIDGE_ON), Some(true));
+        assert_eq!(seed_record(BRIDGE_OFF), Some(false));
+        assert_eq!(seed_record(r#"{"type":"bridge-session","sessionId":"x"}"#), Some(false), "no id is off");
+        assert_eq!(seed_record(r#"{"type":"bridge-session","bridgeSessionId":42}"#), Some(false));
+        let system = |subtype: &str, content: &str| json_line(subtype, content);
+        assert_eq!(seed_record(&system("bridge_status", "/remote-control is active · Continue here")), Some(true));
+        assert_eq!(seed_record(&system("local_command", "<local-command-stdout>Remote Control disconnected.</local-command-stdout>")), Some(false));
+        // Not the person's choice: ignored.
+        assert_eq!(seed_record(&system("informational", "Remote Control disconnected — Claude.ai login expired — run /login")), None);
+        assert_eq!(seed_record(&system("informational", "Remote Control not started here · another Claude Code")), None);
+        // Not about it, or not JSON.
+        assert_eq!(seed_record(r#"{"type":"user","message":"build the bridge"}"#), None);
+        assert_eq!(seed_record(r#"{"type":"bridge-session","#), None);
+        assert_eq!(seed_record("bridge \u{1b}]8;;\u{7}"), None);
+        assert_eq!(seed_record(""), None);
+        let huge = format!(r#"{{"type":"bridge-session","bridgeSessionId":"s","pad":"{}"}}"#, "x".repeat(MAX_SEED_LINE));
+        assert_eq!(seed_record(&huge), None, "over-long lines are not parsed");
+    }
+
+    #[test]
+    fn the_newest_record_decides_the_seed() {
+        let user = r#"{"type":"user","message":"hi"}"#;
+        assert!(seed_from_newest([user, BRIDGE_ON, BRIDGE_OFF]), "on, newest");
+        assert!(!seed_from_newest([user, BRIDGE_OFF, BRIDGE_ON]), "on, then turned off");
+        assert!(!seed_from_newest([user, "{broken"]), "none is off");
+        assert!(!seed_from_newest(std::iter::empty::<&str>()));
     }
 }

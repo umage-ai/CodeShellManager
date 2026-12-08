@@ -304,6 +304,7 @@ fn session_get(ctx: &mut Ctx<'_>, params: Value) -> Reply {
             "look": csm_core::look::Look::from_session(s),
             "created_at": s.created_at.as_str(),
             "remote_control_was_on": s.remote_control_was_on,
+            "remote_control_seeded": s.remote_control_seeded,
         },
         "program_status": program,
         "busy": busy,
@@ -789,6 +790,7 @@ fn session_edit(ctx: &mut Ctx<'_>, params: Value) -> Reply {
     {
         s.claude_session_id = None;
         s.remote_control_was_on = false;
+        s.remote_control_seeded = false;
     }
     let any = s != old;
     let name = s.name.clone();

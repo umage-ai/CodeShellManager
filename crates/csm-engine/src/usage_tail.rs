@@ -309,7 +309,7 @@ fn load_prices(override_path: Option<&Path>) -> (PriceTable, PriceSource) {
     (table, PriceSource { override_path: override_path.map(|p| p.display().to_string()), status })
 }
 
-fn resolve_roots(roots: &ClaudeRoots) -> Vec<PathBuf> {
+pub(crate) fn resolve_roots(roots: &ClaudeRoots) -> Vec<PathBuf> {
     match roots {
         ClaudeRoots::None => Vec::new(),
         ClaudeRoots::Auto => discover::claude_roots(),
@@ -1037,8 +1037,10 @@ pub(crate) fn apply_remote_control(
     }
     let mut changed = false;
     for id in seen_on {
-        if let Some(s) = state.app.sessions.iter_mut().find(|s| s.id == id && !s.remote_control_was_on) {
+        // Seen on: decided, so the transcript is never read for it (`crate::rc_seed`).
+        if let Some(s) = state.app.sessions.iter_mut().find(|s| s.id == id && !(s.remote_control_was_on && s.remote_control_seeded)) {
             s.remote_control_was_on = true;
+            s.remote_control_seeded = true;
             changed = true;
         }
     }
@@ -1062,7 +1064,8 @@ pub(crate) fn remember_remote_control(state: &mut State, now_ms: i64) {
     }
     let mut changed = false;
     for id in forget {
-        if let Some(s) = state.app.sessions.iter_mut().find(|s| s.id == id && s.remote_control_was_on) {
+        if let Some(s) = state.app.sessions.iter_mut().find(|s| s.id == id && (s.remote_control_was_on || !s.remote_control_seeded)) {
+            s.remote_control_seeded = true;
             log::info!("remote control: turned off in session {id} while it ran; it is not turned back on at its next start");
             s.remote_control_was_on = false;
             changed = true;

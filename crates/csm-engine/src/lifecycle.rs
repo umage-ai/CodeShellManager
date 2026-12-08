@@ -678,6 +678,16 @@ pub(crate) fn start_spawn(ctx: &mut Ctx<'_>, id: &str, instance: u64) {
     };
     // Another Claude session in this folder: a resume never adopts the folder's newest transcript.
     let sole_in_folder = crate::usage_tail::sole_claude_in_folder(&state.app.sessions, &session);
+    // Never decided whether its Remote Control was on (a session from before the app remembered
+    // it): the worker reads that from the conversation's transcript before it builds the argv.
+    let seed = (state.app.settings.resume_remote_control
+        && !session.remote_control_seeded
+        && !session.remote_control_was_on
+        && !matches!(state.options.claude_roots, crate::usage_tail::ClaudeRoots::None)
+        && crate::launch::remote_control_applies(&session))
+    .then(|| session.claude_session_id.clone())
+    .flatten()
+    .map(|cid| SeedJob { roots: state.options.claude_roots.clone(), cid, folder: session.working_folder.clone() });
     let job = SpawnJob {
         io: rt.io.clone(),
         session,
@@ -687,6 +697,7 @@ pub(crate) fn start_spawn(ctx: &mut Ctx<'_>, id: &str, instance: u64) {
         stagger: Duration::from_millis(u64::try_from(state.app.settings.claude_launch_stagger_ms).unwrap_or(0)),
         resume: rt.restoring && state.app.settings.auto_resume_claude,
         sole_in_folder,
+        seed,
         probe: state.app.settings.program_status_probe,
         mcp: state.app.settings.offer_mcp_to_claude.then(|| mcp_offer_dir(state)).flatten().and_then(crate::launch::McpOffer::beside_app),
         engine: ctx.engine.clone(),
@@ -701,6 +712,24 @@ pub(crate) fn start_spawn(ctx: &mut Ctx<'_>, id: &str, instance: u64) {
     }
 }
 
+/// The spawn worker read the transcript (`SpawnJob::run`): the session's Remote Control flag is
+/// decided now, unless it could not be read in time, or the session changed meanwhile (another
+/// conversation, or Remote Control seen while it ran).
+fn on_seeded(ctx: &mut Ctx<'_>, id: &str, cid: &str, found: Option<bool>) {
+    let Some(on) = found else {
+        log::info!("remote control: could not read in time whether it was on in session {id}; starting without it");
+        return;
+    };
+    let undecided = |s: &&mut csm_core::models::ShellSession| s.id == id && !s.remote_control_seeded && s.claude_session_id.as_deref() == Some(cid);
+    let Some(s) = ctx.state.app.sessions.iter_mut().find(undecided) else {
+        return;
+    };
+    s.remote_control_seeded = true;
+    s.remote_control_was_on |= on;
+    log::info!("remote control: session {id} {} from its transcript", if on { "had it on" } else { "had it off" });
+    ctx.state.persist();
+}
+
 struct SpawnJob {
     io: Arc<SessionIo>,
     session: csm_core::models::ShellSession,
@@ -712,15 +741,38 @@ struct SpawnJob {
     /// No other CSM Claude session works in this folder (a resume may adopt a newer transcript
     /// of the folder: a `/clear` in Claude).
     sole_in_folder: bool,
+    /// Read whether Remote Control was on from the transcript first ([`crate::rc_seed`]).
+    seed: Option<SeedJob>,
     probe: ProgramStatusProbeMode,
     /// Set when Settings → MCP offers our tools to Claude sessions.
     mcp: Option<crate::launch::McpOffer>,
     engine: Engine,
 }
 
+/// Which transcript a launch seeds `remote_control_was_on` from.
+struct SeedJob {
+    roots: crate::usage_tail::ClaudeRoots,
+    /// The stored conversation id (the one `--resume` names, unless a `/clear` moved it on).
+    cid: String,
+    folder: String,
+}
+
 impl SpawnJob {
     /// On a worker: resolve argv, wait for the Claude slot, spawn, wire the reader and exit.
-    fn run(self) -> Result<Spawned, String> {
+    fn run(mut self) -> Result<Spawned, String> {
+        // Seed first, so the argv below has `--remote-control` when it was on. Bounded
+        // (`rc_seed::SEED_BUDGET`): undecided in time, the session starts without it.
+        if let Some(seed) = self.seed.take() {
+            let deadline = Instant::now() + crate::rc_seed::SEED_BUDGET;
+            let roots = crate::usage_tail::resolve_roots(&seed.roots);
+            let found = crate::rc_seed::seed(&roots, &seed.cid, &seed.folder, crate::rc_seed::MAX_SEED_BYTES, deadline);
+            if found == Some(true) {
+                self.session.remote_control_was_on = true;
+                self.session = crate::launch::with_remote_control(&self.session);
+            }
+            let id = self.io.id.clone();
+            self.engine.post(Box::new(move |ctx: &mut Ctx<'_>| on_seeded(ctx, &id, &seed.cid, found)));
+        }
         let plan = crate::launch::resolve_with(&self.session, self.resume, self.sole_in_folder, self.mcp.as_ref())?;
         let claude_session_id = plan.claude_session_id.clone();
         if plan.is_claude && !self.stagger.is_zero() {

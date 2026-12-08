@@ -387,6 +387,7 @@ fn session_duplicate(ctx: &mut Ctx<'_>, params: Value) -> Reply {
     // A copy starts its own conversation, without the original's Remote Control.
     s.claude_session_id = None;
     s.remote_control_was_on = false;
+    s.remote_control_seeded = false;
     s.is_dormant = false;
     s.run_commands = parent.run_commands.iter().map(|r| RunCommandItem { id: new_id(), ..r.clone() }).collect();
     let id = s.id.clone();

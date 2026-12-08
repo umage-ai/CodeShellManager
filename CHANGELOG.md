@@ -22,6 +22,13 @@ replaces 0.x: winget and Chocolatey upgrade it like any other release.
   not taken as turning it off. Local Claude sessions only. Setting: Settings → MCP → Claude sessions, "Turn
   Remote Control back on when a session resumes" (`ResumeRemoteControl`, on by default); the
   per-session memory shows as `remote_control_was_on` in `session_get`.
+- **Sessions from before this version are covered too.** The first time such a session starts,
+  CSM reads the end of its Claude transcript (on a background thread, at most the last 4 MB and
+  under a second; if it can't finish in time, the session just starts without Remote Control).
+  It looks for the last Remote Control record: a `bridge-session` record with an id means it was
+  on; one without an id, or a "Remote Control disconnected." line, means it was off. This
+  happens once per session (`remote_control_seeded` in `session_get`), so a session where you
+  later turn Remote Control off is not switched back on from its old transcript.
 - **A restore no longer says "done" while sessions are still waiting.** Claude sessions start one
   at a time (`ClaudeLaunchStaggerMs`, 2 s by default, so ~60 sessions take about 2 minutes). The
   title bar's "Restoring 12 of 60" counts sessions whose process started and now says "48

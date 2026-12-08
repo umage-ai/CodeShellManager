@@ -246,7 +246,8 @@ app: they live in the separate, private `umage-ai/csm-relay` repository until th
   session says "Starting in 12 s", and the title bar counts the ones that have started).
 - **Remote Control comes back.** A Claude session that had Remote Control on (continue it from
   claude.ai or the Claude app) gets it back with `--remote-control` when it is restored, woken or
-  restarted. Turning it off in the session is remembered. Settings → MCP → Claude sessions, "Turn Remote Control
+  restarted. Turning it off in the session is remembered. Sessions from older versions are
+  checked once against the end of their transcript. Settings → MCP → Claude sessions, "Turn Remote Control
   back on when a session resumes" (on by default).
 - **Close warning.** Closing a busy session, or the app, lists what's still working and asks first;
   `Ctrl+Shift+T` reopens what you closed. Quitting closes Claude sessions four at a time (Settings

@@ -331,3 +331,86 @@ fn a_shell_session_never_gets_the_remote_control_flag() {
     assert!(!was_on(&h, &id));
     assert!(!launched_line(&h, &id).contains("--remote-control"));
 }
+
+fn bridge_session(cid: &str, bridge_id: &str) -> String {
+    json!({"type": "bridge-session", "sessionId": cid, "bridgeSessionId": bridge_id, "lastSequenceNum": 0}).to_string() + "\n"
+}
+
+/// The newest process started for session `id` (by the `CSM_SESSION_ID` it was given).
+fn pty_for(h: &H, id: &str) -> Option<std::sync::Arc<common::FakePty>> {
+    (0..h.pty_count()).rev().map(|n| h.pty(n)).find(|p| p.env.iter().any(|(k, v)| k == "CSM_SESSION_ID" && v.as_deref() == Some(id)))
+}
+
+fn started(h: &H, id: &str) -> bool {
+    pty_for(h, id).is_some()
+}
+
+fn line_of(h: &H, id: &str) -> String {
+    pty_for(h, id).and_then(|p| p.argv.last().cloned()).unwrap_or_default()
+}
+
+fn seeded(h: &H, id: &str) -> bool {
+    h.ok("session_get", json!({"session_id": id})).data["config"]["remote_control_seeded"].as_bool().unwrap()
+}
+
+#[test]
+fn a_restore_seeds_remote_control_from_each_transcript_once() {
+    // Sessions from before the app remembered Remote Control: their transcripts say whether it was
+    // on, and the restore launches the ones where it was with `--remote-control`.
+    let root = tempfile::tempdir().unwrap();
+    let mut app = test_app();
+    let claude = |id: &str, cid: &str| csm_core::models::ShellSession {
+        id: id.into(),
+        command: "claude".into(),
+        working_folder: r"C:\work\shop".into(),
+        claude_session_id: Some(cid.into()),
+        ..Default::default()
+    };
+    app.sessions.push(claude("on", "c0ffee-0001"));
+    app.sessions.push(claude("on-then-off", "c0ffee-0002"));
+    app.sessions.push(claude("none", "c0ffee-0003"));
+    app.sessions.push(claude("no-transcript", "c0ffee-0004"));
+    // Decided already (the person turned it off while it ran): its transcript is not read again.
+    app.sessions.push(csm_core::models::ShellSession { remote_control_seeded: true, ..claude("decided-off", "c0ffee-0005") });
+    let user = marker(now_ms(), "m1");
+    append(&transcript_for(root.path(), "c0ffee-0001"), &(user.clone() + &bridge_session("c0ffee-0001", "session_01ONabc") + &user));
+    append(
+        &transcript_for(root.path(), "c0ffee-0002"),
+        &(bridge_session("c0ffee-0002", "session_01ONabc") + &user + &bridge_session("c0ffee-0002", "") + &user),
+    );
+    append(&transcript_for(root.path(), "c0ffee-0003"), &(user.clone() + "{broken\n" + &user));
+    append(&transcript_for(root.path(), "c0ffee-0005"), &bridge_session("c0ffee-0005", "session_01ONabc"));
+
+    let roots = vec![root.path().to_path_buf()];
+    let h = H::start(app, move |o| {
+        o.index = IndexSetting::Handle(Index::start(IndexOptions::memory()).unwrap());
+        o.claude_roots = ClaudeRoots::Dirs(roots);
+        o.usage_poll = Duration::from_millis(40);
+    });
+    let ids = ["on", "on-then-off", "none", "no-transcript", "decided-off"];
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !ids.iter().all(|id| started(&h, id)) {
+        assert!(std::time::Instant::now() < deadline, "not all restored");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(line_of(&h, "on").ends_with(" --remote-control"), "{}", line_of(&h, "on"));
+    for id in ["on-then-off", "none", "no-transcript", "decided-off"] {
+        assert!(!line_of(&h, id).contains("--remote-control"), "{id}: {}", line_of(&h, id));
+    }
+    // Decided and saved, so a later start does not read the transcript again.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !ids.iter().all(|id| seeded(&h, id)) {
+        assert!(std::time::Instant::now() < deadline, "not all decided");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(was_on(&h, "on"));
+    for id in ["on-then-off", "none", "no-transcript", "decided-off"] {
+        assert!(!was_on(&h, id), "{id}");
+    }
+    // The next start uses the decision (the transcript of "on-then-off" now says on: not re-read).
+    append(&transcript_for(root.path(), "c0ffee-0002"), &bridge_session("c0ffee-0002", "session_01AGAINabc"));
+    restart(&h, "on-then-off");
+    assert!(!line_of(&h, "on-then-off").contains("--remote-control"));
+    restart(&h, "on");
+    assert!(line_of(&h, "on").ends_with(" --remote-control"));
+}

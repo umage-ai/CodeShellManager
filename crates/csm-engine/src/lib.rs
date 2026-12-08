@@ -20,6 +20,7 @@ mod index;
 mod launch;
 mod lifecycle;
 mod quit_pool;
+mod rc_seed;
 mod reconnect;
 pub mod warnings;
 pub mod claude_config;

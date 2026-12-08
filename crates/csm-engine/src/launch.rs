@@ -161,19 +161,23 @@ fn has_remote_control_flag(text: &str) -> bool {
 /// value is interpolated.
 pub fn with_remote_control(s: &ShellSession) -> ShellSession {
     let mut c = s.clone();
-    if !s.remote_control_was_on
-        || s.kind != SessionKind::Local
-        || s.resume_rerun
-        || !is_claude_command(&s.command)
-        || has_remote_control_flag(&s.args)
-        || has_remote_control_flag(&s.command)
-        || s.args.split_whitespace().any(|w| w == "--")
-    {
+    if !s.remote_control_was_on || !remote_control_applies(s) {
         return c;
     }
     let args = s.args.trim();
     c.args = if args.is_empty() { REMOTE_CONTROL_FLAG.to_owned() } else { format!("{args} {REMOTE_CONTROL_FLAG}") };
     c
+}
+
+/// [`with_remote_control`] would add the flag to this session if its Remote Control had been on
+/// (whether it was on aside).
+pub(crate) fn remote_control_applies(s: &ShellSession) -> bool {
+    s.kind == SessionKind::Local
+        && !s.resume_rerun
+        && is_claude_command(&s.command)
+        && !has_remote_control_flag(&s.args)
+        && !has_remote_control_flag(&s.command)
+        && !s.args.split_whitespace().any(|w| w == "--")
 }
 
 const PASSTHROUGH_SHELLS: [&str; 10] = ["cmd", "powershell", "pwsh", "wsl", "bash", "zsh", "sh", "ssh", "nu", "fish"];
