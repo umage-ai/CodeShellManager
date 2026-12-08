@@ -151,6 +151,21 @@ pub struct ShellSession {
     /// against a strict alphabet before it goes on a command line. Not in the WPF format.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub claude_session_id: Option<String>,
+
+    /// Claude Code Remote Control was on when this session's Claude last ran, and the person did
+    /// not turn it off while it ran (`csm_core::remote_control::OffWatch`). With Settings →
+    /// "Turn Remote Control back on when a session resumes", the next start of the session passes
+    /// `--remote-control`. Process exits, sleep, restart and quitting keep it. Not in the WPF
+    /// format; written only when set.
+    #[serde(default, deserialize_with = "nd", skip_serializing_if = "std::ops::Not::not")]
+    pub remote_control_was_on: bool,
+
+    /// [`Self::remote_control_was_on`] has been decided: read once from the conversation's
+    /// transcript (sessions from before the app remembered it), or seen while Claude ran. A decided
+    /// session is never read from its transcript again, so turning Remote Control off sticks. Not
+    /// in the WPF format; written only when set.
+    #[serde(default, deserialize_with = "nd", skip_serializing_if = "std::ops::Not::not")]
+    pub remote_control_seeded: bool,
 }
 
 impl Default for ShellSession {
@@ -196,6 +211,8 @@ impl Default for ShellSession {
             profile_color_scheme_json: None,
             run_commands: Vec::new(),
             claude_session_id: None,
+            remote_control_was_on: false,
+            remote_control_seeded: false,
             resume_rerun: false,
             owner_addon: String::new(),
         }
@@ -523,6 +540,26 @@ mod tests {
         assert!(!plain.contains("ClaudeSessionId"), "the WPF format is unchanged for sessions without one");
         let legacy: ShellSession = serde_json::from_str(r#"{"Id":"x","Command":"claude"}"#).unwrap();
         assert_eq!(legacy.claude_session_id, None);
+    }
+
+    #[test]
+    fn remote_control_was_on_round_trips_and_old_files_read_as_off() {
+        let s = ShellSession { id: "a".into(), remote_control_was_on: true, ..Default::default() };
+        let json = s.to_json().unwrap();
+        assert!(json.contains("\"RemoteControlWasOn\":true"), "{json}");
+        let back: ShellSession = serde_json::from_str(&json).unwrap();
+        assert!(back.remote_control_was_on);
+        // Off is not written: a file without it (older versions, the WPF app) reads as off.
+        let plain = ShellSession { id: "a".into(), ..Default::default() }.to_json().unwrap();
+        assert!(!plain.contains("RemoteControlWasOn"), "{plain}");
+        let legacy: ShellSession = serde_json::from_str(r#"{"Id":"x","Command":"claude"}"#).unwrap();
+        assert!(!legacy.remote_control_was_on);
+        assert!(!legacy.remote_control_seeded, "an old file was never seeded");
+        let seeded = ShellSession { id: "a".into(), remote_control_seeded: true, ..Default::default() }.to_json().unwrap();
+        assert!(seeded.contains("\"RemoteControlSeeded\":true"), "{seeded}");
+        assert!(serde_json::from_str::<ShellSession>(&seeded).unwrap().remote_control_seeded);
+        let null: ShellSession = serde_json::from_str(r#"{"Id":"x","RemoteControlWasOn":null}"#).unwrap();
+        assert!(!null.remote_control_was_on);
     }
 
     #[test]

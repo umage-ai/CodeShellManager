@@ -91,6 +91,10 @@ pub struct SessionView {
     pub remote_control: bool,
     /// The session's claude.ai link while Remote Control is on, when known (http/https only).
     pub remote_control_url: Option<String>,
+    /// Waiting for its turn to start (Claude launches are `ClaudeLaunchStaggerMs` apart): when
+    /// its process starts (epoch ms). `None` once it started, or before its turn is known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub starts_at_ms: Option<i64>,
     /// Epoch ms of the last focus (the Recent menu).
     pub last_activity_ms: Option<i64>,
     /// Epoch ms when it entered the inbox.
@@ -342,6 +346,7 @@ pub(crate) fn session_view(state: &State, s: &csm_core::models::ShellSession) ->
         reports_status: rt.is_some_and(|r| r.has_program_status),
         remote_control: rt.is_some_and(|r| r.remote_control.is_some()),
         remote_control_url: rt.and_then(|r| r.remote_control.as_ref()).and_then(|r| r.url.clone()),
+        starts_at_ms: rt.filter(|r| r.phase == Phase::Starting).and_then(|r| r.starts_at_ms),
         last_activity_ms: s.last_activity_at.epoch_ms(),
         inbox_since_ms: state.rt.inbox_since.get(&s.id).copied(),
         status_since_ms: state.rt.status_since.get(&s.id).map(|(_, t)| *t),

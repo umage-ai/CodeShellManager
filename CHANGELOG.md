@@ -31,6 +31,32 @@ replaces 0.x: winget and Chocolatey upgrade it like any other release.
   `MSI*.LOG` in your `%TEMP%` folder without any `msiexec /l*v`, so a "reboot required" prompt can
   be traced to the process Windows Installer blamed. See docs/release.md, "Install logs".
 
+### Remote Control comes back after a restore; restores say what they are waiting for
+
+- **Remote Control comes back on.** A Claude session that had Remote Control on (so you could go
+  on from claude.ai or the Claude app) now gets it back when the app restores, wakes or restarts
+  it: the session remembers it was on and starts Claude with `--remote-control`. Until now the
+  app relied on Claude reconnecting a resumed conversation (`--resume`) by itself, which stopped
+  happening with Claude Code 2.1.339. Turning Remote Control off inside a session is
+  remembered (it stays off next time); Claude exiting, sleep, restart and quitting the app are
+  not taken as turning it off. Local Claude sessions only. Setting: Settings → MCP → Claude sessions, "Turn
+  Remote Control back on when a session resumes" (`ResumeRemoteControl`, on by default); the
+  per-session memory shows as `remote_control_was_on` in `session_get`.
+- **Sessions from before this version are covered too.** The first time such a session starts,
+  CSM reads the end of its Claude transcript (on a background thread, at most the last 4 MB and
+  under a second; if it can't finish in time, the session just starts without Remote Control).
+  It looks for the last Remote Control record: a `bridge-session` record with an id means it was
+  on; one without an id, or a "Remote Control disconnected." line, means it was off. This
+  happens once per session (`remote_control_seeded` in `session_get`), so a session where you
+  later turn Remote Control off is not switched back on from its old transcript.
+- **A restore no longer says "done" while sessions are still waiting.** Claude sessions start one
+  at a time (`ClaudeLaunchStaggerMs`, 2 s by default, so ~60 sessions take about 2 minutes). The
+  title bar's "Restoring 12 of 60" counts sessions whose process started and now says "48
+  waiting, the last in 96 s" instead of "· done"; it stays until the last one has started. A
+  session waiting for its slot says "Starting in N s" on its sidebar row and "claude in repo
+  starts in N s" in its pane (it used to guess from sidebar order and could mark the wrong
+  sessions "Queued"). The Settings help for the launch stagger says what it costs on a restore.
+
 ### Starts on a clean Windows; honest update checks; no stale approval cards
 
 - **The app and `csm` no longer need the Visual C++ Redistributable.** On a Windows without it

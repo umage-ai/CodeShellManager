@@ -20,6 +20,12 @@
 //! transcript alone misses it. Claude also keeps a live per-process file,
 //! `<config dir>/sessions/<pid>.json`, whose `bridgeSessionId` is present exactly while Remote
 //! Control is on; [`parse_session_file`] reads it and [`resolve`] lets a fresh one decide.
+//!
+//! Claude Code 2.1.337 reconnected a `--resume`d conversation that had a `bridge-session` record
+//! in its transcript by itself; 2.1.339 did not (the app's ~60 restored sessions all came back
+//! without it). So the app remembers per session that it was on ([`OffWatch`]) and starts the
+//! next run with `--remote-control` (`csm_engine::launch::with_remote_control`).
+//! A session from before that memory is seeded once from its transcript ([`seed_record`]).
 
 /// Longest session link kept, in bytes.
 const MAX_URL: usize = 512;
@@ -169,9 +175,178 @@ pub fn resolve(transcript: Option<RemoteControl>, record: Option<&SessionRecord>
     }
 }
 
+/// How long Remote Control has to stay off, with the Claude process still running, before the app
+/// takes it as the person's choice (`/remote-control` → Disconnect) and stops turning it back on.
+/// Claude drops its connection a moment before it exits (`/exit`, Ctrl+C), and that is not a
+/// choice: the exit lands within this time and cancels it.
+pub const FORGET_AFTER_MS: i64 = 10_000;
+
+/// What a change of a session's Remote Control means for the remembered "it was on" flag
+/// (`ShellSession::remote_control_was_on`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Remember {
+    /// Nothing to change.
+    Keep,
+    /// It is on: remember that.
+    Set,
+    /// It went off while the process ran and stayed off: forget it.
+    Forget,
+}
+
+/// Watches one run of a Claude session for Remote Control going off. Pure (times are passed in).
+///
+/// The flag is set the moment Remote Control is seen on. It is cleared only when Remote Control
+/// went off while the process was running and stayed off for [`FORGET_AFTER_MS`] with the process
+/// still running. A process that ends (by itself, or because the app closed, slept, restarted or
+/// quit it) keeps the flag: Remote Control ends with the process, not by choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct OffWatch {
+    /// When it was seen going off (epoch ms), while that is still pending.
+    off_since_ms: Option<i64>,
+}
+
+impl OffWatch {
+    /// The live state changed from `was_on` to `is_on` at `now_ms` while the process runs.
+    pub fn observe(&mut self, was_on: bool, is_on: bool, now_ms: i64) -> Remember {
+        if is_on {
+            self.off_since_ms = None;
+            return Remember::Set;
+        }
+        if was_on && self.off_since_ms.is_none() {
+            self.off_since_ms = Some(now_ms);
+        }
+        Remember::Keep
+    }
+
+    /// A later look at `now_ms`; `alive` says the process still runs. A process that ended
+    /// cancels the pending "off"; one that stayed off for `forget_after_ms`
+    /// ([`FORGET_AFTER_MS`] in the app) is forgotten.
+    pub fn poll(&mut self, alive: bool, now_ms: i64, forget_after_ms: i64) -> Remember {
+        match self.off_since_ms {
+            Some(_) if !alive => {
+                self.off_since_ms = None;
+                Remember::Keep
+            }
+            Some(t) if now_ms.saturating_sub(t) >= forget_after_ms => {
+                self.off_since_ms = None;
+                Remember::Forget
+            }
+            _ => Remember::Keep,
+        }
+    }
+
+    /// The process ended: whatever was pending was the exit, not a choice.
+    pub fn process_ended(&mut self) {
+        self.off_since_ms = None;
+    }
+
+    /// An "off" is waiting to be judged.
+    pub fn pending(&self) -> bool {
+        self.off_since_ms.is_some()
+    }
+}
+
+/// Longest transcript line [`seed_record`] parses. Remote Control records are a few hundred bytes;
+/// longer lines (tool output, prompts) are skipped unparsed.
+pub const MAX_SEED_LINE: usize = 64 * 1024;
+
+/// What one transcript line says about whether Remote Control was on when the conversation last
+/// ran, for seeding `ShellSession::remote_control_was_on` of a session the app never watched with
+/// Remote Control on (sessions from before the app remembered it). `None`: not about it. Never
+/// fails; anything malformed is `None`.
+///
+/// Checked against the app owner's transcripts written by Claude Code 2.1.220 – 2.1.339 (the record
+/// format is Claude's own, not a documented contract):
+///
+/// - **On:** a `{"type":"bridge-session","bridgeSessionId":"<non-empty>",…}` record. Claude
+///   writes it (again and again) while Remote Control is connected, and Claude Code 2.1.337 itself
+///   reconnected a resumed conversation when the last such record had an id. A `system` line with
+///   `subtype: "bridge_status"` (`/remote-control is active …`) is on too.
+/// - **Off:** a `bridge-session` record whose `bridgeSessionId` is empty or missing (what
+///   `/remote-control` → Disconnect writes; seen from 2.1.318 to 2.1.337), or the disconnect's own
+///   `<local-command-stdout>Remote Control disconnected.</local-command-stdout>` line.
+///
+/// Not off: `Remote Control disconnected — Claude.ai login expired …` and
+/// `Remote Control not started here · another Claude Code … already has Remote Control` (the
+/// person did not turn it off; Claude 2.1.337 still reconnected after them).
+pub fn seed_record(line: &str) -> Option<bool> {
+    let line = line.trim();
+    if line.len() > MAX_SEED_LINE || !(line.contains("bridge") || line.contains("Remote Control")) {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_str(line).ok()?;
+    match v.get("type").and_then(serde_json::Value::as_str)? {
+        "bridge-session" => Some(v.get("bridgeSessionId").and_then(serde_json::Value::as_str).is_some_and(|id| !id.trim().is_empty())),
+        "system" => {
+            if v.get("subtype").and_then(serde_json::Value::as_str) == Some("bridge_status") {
+                return Some(true);
+            }
+            let content = v.get("content").and_then(serde_json::Value::as_str)?;
+            (unwrap_local(content) == "Remote Control disconnected.").then_some(false)
+        }
+        _ => None,
+    }
+}
+
+/// Whether Remote Control was on when the conversation last ran, from its transcript's lines
+/// **newest first**: the first line [`seed_record`] decides; no such line is off.
+pub fn seed_from_newest<'a>(lines: impl IntoIterator<Item = &'a str>) -> bool {
+    lines.into_iter().find_map(seed_record).unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn on_is_remembered_at_once() {
+        let mut w = OffWatch::default();
+        assert_eq!(w.observe(false, true, 1_000), Remember::Set);
+        assert!(!w.pending());
+        assert_eq!(w.poll(true, 1_000_000, FORGET_AFTER_MS), Remember::Keep);
+    }
+
+    #[test]
+    fn off_while_running_is_forgotten_only_after_it_stays_off() {
+        let mut w = OffWatch::default();
+        assert_eq!(w.observe(true, false, 1_000), Remember::Keep);
+        assert!(w.pending());
+        assert_eq!(w.poll(true, 1_000 + FORGET_AFTER_MS - 1, FORGET_AFTER_MS), Remember::Keep);
+        assert_eq!(w.poll(true, 1_000 + FORGET_AFTER_MS, FORGET_AFTER_MS), Remember::Forget);
+        // Judged once.
+        assert!(!w.pending());
+        assert_eq!(w.poll(true, 1_000 + 2 * FORGET_AFTER_MS, FORGET_AFTER_MS), Remember::Keep);
+    }
+
+    #[test]
+    fn an_exit_right_after_going_off_keeps_it() {
+        // `/exit` or Ctrl+C: Claude drops the connection, then the process ends.
+        let mut w = OffWatch::default();
+        w.observe(true, false, 1_000);
+        w.process_ended();
+        assert_eq!(w.poll(true, 1_000 + FORGET_AFTER_MS, FORGET_AFTER_MS), Remember::Keep);
+        // The poll sees the process gone before the engine's exit event did.
+        let mut w = OffWatch::default();
+        w.observe(true, false, 1_000);
+        assert_eq!(w.poll(false, 1_000 + FORGET_AFTER_MS, FORGET_AFTER_MS), Remember::Keep);
+        assert!(!w.pending());
+    }
+
+    #[test]
+    fn back_on_before_the_wait_ends_keeps_it_and_off_counts_from_the_first_sighting() {
+        let mut w = OffWatch::default();
+        w.observe(true, false, 1_000);
+        assert_eq!(w.observe(false, true, 3_000), Remember::Set);
+        assert_eq!(w.poll(true, 1_000 + FORGET_AFTER_MS, FORGET_AFTER_MS), Remember::Keep);
+        // A second "off" report while one is pending does not restart the wait.
+        w.observe(true, false, 20_000);
+        w.observe(true, false, 25_000);
+        assert_eq!(w.poll(true, 20_000 + FORGET_AFTER_MS, FORGET_AFTER_MS), Remember::Forget);
+        // Off that was never on (a process that never had it) says nothing.
+        let mut w = OffWatch::default();
+        assert_eq!(w.observe(false, false, 1), Remember::Keep);
+        assert!(!w.pending());
+    }
 
     const URL: &str = "https://claude.ai/code/session_018joSyLkVsZFtGhjh64f31X";
 
@@ -306,5 +481,41 @@ mod tests {
         assert_eq!(resolve(None, Some(&rec(true, 10_000 - RECORD_SLACK_MS - 1)), 10_000), None);
         assert_eq!(resolve(from_transcript.clone(), Some(&rec(false, 1)), 10_000), from_transcript);
         assert_eq!(resolve(from_transcript.clone(), None, 10_000), from_transcript);
+    }
+    const BRIDGE_ON: &str = r#"{"type":"bridge-session","sessionId":"0b1c-22","bridgeSessionId":"session_01abcDEF","lastSequenceNum":0}"#;
+    const BRIDGE_OFF: &str = r#"{"type":"bridge-session","sessionId":"0b1c-22","bridgeSessionId":"","lastSequenceNum":0}"#;
+
+    fn json_line(subtype: &str, content: &str) -> String {
+        serde_json::json!({"type": "system", "subtype": subtype, "content": content}).to_string()
+    }
+
+    #[test]
+    fn seed_records_are_the_bridge_session_record_and_the_disconnect() {
+        assert_eq!(seed_record(BRIDGE_ON), Some(true));
+        assert_eq!(seed_record(BRIDGE_OFF), Some(false));
+        assert_eq!(seed_record(r#"{"type":"bridge-session","sessionId":"x"}"#), Some(false), "no id is off");
+        assert_eq!(seed_record(r#"{"type":"bridge-session","bridgeSessionId":42}"#), Some(false));
+        let system = |subtype: &str, content: &str| json_line(subtype, content);
+        assert_eq!(seed_record(&system("bridge_status", "/remote-control is active · Continue here")), Some(true));
+        assert_eq!(seed_record(&system("local_command", "<local-command-stdout>Remote Control disconnected.</local-command-stdout>")), Some(false));
+        // Not the person's choice: ignored.
+        assert_eq!(seed_record(&system("informational", "Remote Control disconnected — Claude.ai login expired — run /login")), None);
+        assert_eq!(seed_record(&system("informational", "Remote Control not started here · another Claude Code")), None);
+        // Not about it, or not JSON.
+        assert_eq!(seed_record(r#"{"type":"user","message":"build the bridge"}"#), None);
+        assert_eq!(seed_record(r#"{"type":"bridge-session","#), None);
+        assert_eq!(seed_record("bridge \u{1b}]8;;\u{7}"), None);
+        assert_eq!(seed_record(""), None);
+        let huge = format!(r#"{{"type":"bridge-session","bridgeSessionId":"s","pad":"{}"}}"#, "x".repeat(MAX_SEED_LINE));
+        assert_eq!(seed_record(&huge), None, "over-long lines are not parsed");
+    }
+
+    #[test]
+    fn the_newest_record_decides_the_seed() {
+        let user = r#"{"type":"user","message":"hi"}"#;
+        assert!(seed_from_newest([user, BRIDGE_ON, BRIDGE_OFF]), "on, newest");
+        assert!(!seed_from_newest([user, BRIDGE_OFF, BRIDGE_ON]), "on, then turned off");
+        assert!(!seed_from_newest([user, "{broken"]), "none is off");
+        assert!(!seed_from_newest(std::iter::empty::<&str>()));
     }
 }

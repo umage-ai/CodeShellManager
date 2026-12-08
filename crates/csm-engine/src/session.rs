@@ -84,6 +84,12 @@ pub(crate) struct SessionRt {
     pub started_ms: i64,
     /// Claude Code Remote Control is on (`csm_core::remote_control`), from its transcript.
     pub remote_control: Option<csm_core::remote_control::RemoteControl>,
+    /// Remote Control went off during this run: judged later (`OffWatch`), so an exit right after
+    /// is not taken for the person turning it off.
+    pub rc_off: csm_core::remote_control::OffWatch,
+    /// Waiting for its Claude launch slot (the stagger): when it starts (epoch ms). `None` once it
+    /// started, or while its slot is not known yet.
+    pub starts_at_ms: Option<i64>,
     /// The process failed within seconds of starting: why (`csm_core::exit_explain`), read from
     /// its last lines on a worker after it exited.
     pub exit_explanation: Option<csm_core::exit_explain::Explanation>,
@@ -113,6 +119,8 @@ impl SessionRt {
             usage: None,
             started_ms: 0,
             remote_control: None,
+            rc_off: csm_core::remote_control::OffWatch::default(),
+            starts_at_ms: None,
             exit_explanation: None,
         }
     }

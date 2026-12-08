@@ -1326,3 +1326,49 @@ fn consent_list_shows_a_client_only_its_own_requests() {
     let cli = h.engine.call(Caller::Cli, "consent_list", json!({})).unwrap().data;
     assert!(cli.as_array().unwrap().is_empty(), "the CLI, which a bridge can arrive as, sees none");
 }
+
+#[test]
+fn a_restore_shows_when_each_waiting_claude_starts_and_counts_only_started_ones() {
+    // ~60 Claude sessions take ~2 minutes at the 2 s stagger: the ones waiting for their slot say
+    // when they start, and "Restoring X of Y" counts processes that started, until the last.
+    let mut app = test_app();
+    app.settings.claude_launch_stagger_ms = 400;
+    for id in ["a", "b", "c"] {
+        app.sessions.push(ShellSession { id: id.into(), command: "claude".into(), working_folder: ".".into(), ..Default::default() });
+    }
+    let h = H::start(app, |_| {});
+    let v = h.wait_until("two waiting for their slots", |v| v.sessions.iter().filter(|s| s.starts_at_ms.is_some()).count() == 2);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let mut at: Vec<i64> = v.sessions.iter().filter_map(|s| s.starts_at_ms).collect();
+    at.sort_unstable();
+    assert!(at[0] > now - 50 && at[0] <= now + 450, "the next slot is one stagger away: {at:?} at {now}");
+    assert!(at[1] - at[0] >= 350, "slots are a stagger apart: {at:?}");
+    for s in v.sessions.iter().filter(|s| s.starts_at_ms.is_some()) {
+        assert_eq!(s.status, Status::Starting);
+    }
+    // The count is of started processes, and the restore stays until the last one started.
+    let r = v.restore.unwrap();
+    assert_eq!(r.total, 3);
+    assert!(r.done <= h.pty_count(), "{} counted, {} started", r.done, h.pty_count());
+    let mut seen_partial = false;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let v = h.engine.view();
+        let started = h.pty_count();
+        match v.restore {
+            Some(r) => {
+                assert!(r.done <= started, "{} counted, {started} started", r.done);
+                seen_partial |= r.done > 0 && r.done < r.total;
+            }
+            None => {
+                assert_eq!(started, 3, "the restore ended before the last session started");
+                break;
+            }
+        }
+        assert!(Instant::now() < deadline, "the restore never ended");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(seen_partial, "the count moves as each one starts");
+    let v = h.wait_until("all started", |v| v.sessions.iter().all(|s| s.live && s.starts_at_ms.is_none()));
+    assert!(v.sessions.iter().all(|s| s.status != Status::Starting || s.starts_at_ms.is_none()));
+}

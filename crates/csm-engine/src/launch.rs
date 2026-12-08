@@ -140,6 +140,46 @@ pub fn with_claude_name(s: &ShellSession) -> ShellSession {
     c
 }
 
+/// The flag that turns Claude Code's Remote Control on at start (`claude --help`: "Start an
+/// interactive session with Remote Control enabled (optionally named)").
+pub const REMOTE_CONTROL_FLAG: &str = "--remote-control";
+
+/// The user's own words already ask for Remote Control (`--remote-control [name]`, `--rc`).
+fn has_remote_control_flag(text: &str) -> bool {
+    text.split_whitespace().any(|w| {
+        let w = w.trim_matches(['"', '\'']);
+        w == "--rc" || w == REMOTE_CONTROL_FLAG || w.starts_with("--rc=") || w.starts_with("--remote-control=")
+    })
+}
+
+/// Settings › Claude "Turn Remote Control back on when a session resumes": a local Claude session
+/// whose Remote Control was on when it last ran (`ShellSession::remote_control_was_on`) gets
+/// [`REMOTE_CONTROL_FLAG`] at the **end** of its arguments. The flag takes an optional name, so
+/// nothing may follow it that Claude would read as one. Only for local Claude sessions (the only
+/// ones whose Remote Control is detected), not for re-run sessions, not when the arguments already
+/// ask for it, and not after a bare `--` (what follows that is the prompt). A fixed literal: no
+/// value is interpolated.
+pub fn with_remote_control(s: &ShellSession) -> ShellSession {
+    let mut c = s.clone();
+    if !s.remote_control_was_on || !remote_control_applies(s) {
+        return c;
+    }
+    let args = s.args.trim();
+    c.args = if args.is_empty() { REMOTE_CONTROL_FLAG.to_owned() } else { format!("{args} {REMOTE_CONTROL_FLAG}") };
+    c
+}
+
+/// [`with_remote_control`] would add the flag to this session if its Remote Control had been on
+/// (whether it was on aside).
+pub(crate) fn remote_control_applies(s: &ShellSession) -> bool {
+    s.kind == SessionKind::Local
+        && !s.resume_rerun
+        && is_claude_command(&s.command)
+        && !has_remote_control_flag(&s.args)
+        && !has_remote_control_flag(&s.command)
+        && !s.args.split_whitespace().any(|w| w == "--")
+}
+
 const PASSTHROUGH_SHELLS: [&str; 10] = ["cmd", "powershell", "pwsh", "wsl", "bash", "zsh", "sh", "ssh", "nu", "fish"];
 
 fn is_passthrough_shell(command: &str) -> bool {
@@ -990,6 +1030,52 @@ mod claude_name_tests {
         let ssh = ShellSession { kind: SessionKind::Ssh, ..claude("My repo", "") };
         assert_eq!(with_claude_name(&ssh).args, "");
         assert_eq!(with_claude_name(&claude("'''", "")).args, "", "nothing safe left: no flag");
+    }
+
+    fn rc(args: &str) -> ShellSession {
+        ShellSession { remote_control_was_on: true, ..claude("My repo", args) }
+    }
+
+    #[test]
+    fn remote_control_goes_last_only_where_it_was_on() {
+        assert_eq!(with_remote_control(&rc("")).args, "--remote-control");
+        assert_eq!(with_remote_control(&rc("  --model opus ")).args, "--model opus --remote-control");
+        // After a quoted prompt: the prompt keeps its quotes and nothing follows the flag.
+        assert_eq!(with_remote_control(&rc(r#"--model opus "fix the build""#)).args, r#"--model opus "fix the build" --remote-control"#);
+        // Not remembered: nothing added.
+        assert_eq!(with_remote_control(&claude("My repo", "--model opus")).args, "--model opus");
+    }
+
+    #[test]
+    fn remote_control_is_not_added_twice_nor_where_it_cannot_work() {
+        for args in ["--rc", "--remote-control", "--remote-control mine", "--remote-control=mine", "--rc=x", "-- --remote-control later"] {
+            assert_eq!(with_remote_control(&rc(args)).args, args, "{args}");
+        }
+        assert_eq!(with_remote_control(&rc("-- a prompt")).args, "-- a prompt", "after -- it would be part of the prompt");
+        let ssh = ShellSession { kind: SessionKind::Ssh, ..rc("") };
+        assert_eq!(with_remote_control(&ssh).args, "");
+        let wsl = ShellSession { kind: SessionKind::Wsl, ..rc("") };
+        assert_eq!(with_remote_control(&wsl).args, "");
+        let shell = ShellSession { command: "pwsh".into(), ..rc("") };
+        assert_eq!(with_remote_control(&shell).args, "");
+        let rerun = ShellSession { resume_rerun: true, ..rc("") };
+        assert_eq!(with_remote_control(&rerun).args, "");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_resumed_session_with_remote_control_and_its_name_has_the_flag_last() {
+        let s = with_remote_control(&with_claude_name(&ShellSession { working_folder: r"C:src".into(), ..rc("--model opus") }));
+        let p = plan(&s, Some("0b1c-22"), "pwsh.exe", "/bin/sh").unwrap();
+        assert_eq!(p.argv, ["pwsh.exe", "-NoExit", "-Command", "claude --resume 0b1c-22 --name 'My repo' --model opus --remote-control"]);
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn a_resumed_session_with_remote_control_and_its_name_has_the_flag_last() {
+        let s = with_remote_control(&with_claude_name(&ShellSession { working_folder: "/src".into(), ..rc("--model opus") }));
+        let p = plan(&s, Some("0b1c-22"), "pwsh.exe", "/bin/sh").unwrap();
+        assert_eq!(p.argv, ["/bin/sh", "-l", "-i", "-c", "claude --resume 0b1c-22 --name 'My repo' --model opus --remote-control"]);
     }
 
     #[test]

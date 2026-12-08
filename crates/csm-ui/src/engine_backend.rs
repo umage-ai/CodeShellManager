@@ -532,6 +532,7 @@ fn session_from_engine(s: &csm_engine::SessionView) -> SessionView {
         remote_control: s.remote_control,
         remote_control_url: s.remote_control_url.clone(),
         reconnect: s.reconnect.as_ref().map(|r| crate::model::ReconnectNote { attempt: r.attempt, next_at_ms: r.next_at_ms, held: r.held }),
+        starts_at_ms: s.starts_at_ms,
     }
 }
 

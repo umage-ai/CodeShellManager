@@ -338,7 +338,10 @@ fn general(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         actions,
     );
     number_setting(ui, app, "ClaudeLaunchStaggerMs", "Claude launch stagger", 0..=10_000, "ms", actions);
-    caption(ui, "A flat pause between Claude starts, so two never rewrite ~/.claude.json at once.");
+    caption(
+        ui,
+        "A flat pause between Claude starts, so two never rewrite ~/.claude.json at once. Restoring many Claude sessions takes this long per session (60 at 2000 ms: about 2 minutes); each waiting session shows when it starts.",
+    );
     number_setting(ui, app, "QuitClaudeConcurrency", "Claude sessions closed at once when quitting", 1..=8, "", actions);
     caption(
         ui,
@@ -671,6 +674,14 @@ fn mcp(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         actions,
     );
     caption(ui, "Any MCP client can use them by hand: claude mcp add codeshell -- csm mcp");
+    bool_setting(
+        ui,
+        app,
+        "ResumeRemoteControl",
+        "Turn Remote Control back on when a session resumes",
+        "A Claude session that had Remote Control on when it last ran starts again with --remote-control after a restore, wake or restart, so you can go on from claude.ai or the Claude app. Turning it off inside the session (/remote-control) is remembered. Local sessions only.",
+        actions,
+    );
     section(ui, "Always allowed");
     caption(ui, "Clients that answered “Always for this client” on a consent card. Revoke one and it asks again.");
     let grants = app.ui.settings.grants.clone();

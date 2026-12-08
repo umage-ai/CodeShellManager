@@ -98,6 +98,10 @@ pub struct StateOptions {
     pub claude_roots: crate::usage_tail::ClaudeRoots,
     /// How often followed transcripts are checked for new lines.
     pub usage_poll: Duration,
+    /// How long Claude Remote Control has to stay off, with its process running, before the
+    /// session stops turning it back on at its next start
+    /// ([`csm_core::remote_control::FORGET_AFTER_MS`]; tests shrink it).
+    pub remote_control_forget_after: Duration,
     /// The bundled sample add-ons (`<install dir>/samples/addons`), which `addon_install_samples`
     /// copies into the add-ons folder. `None` (tests, unless they say otherwise): no samples.
     pub samples_dir: Option<PathBuf>,
@@ -254,6 +258,7 @@ impl Default for StateOptions {
             terminal_profiles: TerminalProfiles::None,
             claude_roots: crate::usage_tail::ClaudeRoots::None,
             usage_poll: Duration::from_secs(2),
+            remote_control_forget_after: Duration::from_millis(csm_core::remote_control::FORGET_AFTER_MS.unsigned_abs()),
             samples_dir: None,
             secrets: Arc::new(csm_services::secrets::MemoryStore::default()),
             autostart: Autostart::default(),

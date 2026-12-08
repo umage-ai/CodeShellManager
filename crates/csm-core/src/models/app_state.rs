@@ -250,6 +250,12 @@ pub struct AppSettings {
     /// line, and a Claude CLI too old to know `--name` would refuse to start.
     #[serde(skip_serializing_if = "is_false")]
     pub pass_session_name_to_claude: bool,
+    /// A local Claude session that had Remote Control on when it last ran (and where the person
+    /// did not turn it off) starts again with `--remote-control`, so it can still be continued
+    /// from claude.ai or the Claude app after a restore, wake or restart
+    /// (`ShellSession::remote_control_was_on`). On by default; written only when turned off.
+    #[serde(skip_serializing_if = "is_true")]
+    pub resume_remote_control: bool,
     /// With the Claude usage add-on on: also read every past Claude transcript on this machine
     /// (the dashboard's history), not only the sessions CSM runs. On by default; written only
     /// when turned off. Never read under `--clean` or an isolated run.
@@ -440,6 +446,7 @@ impl Default for AppSettings {
             close_to_tray: false,
             tray_notice_shown: false,
             pass_session_name_to_claude: false,
+            resume_remote_control: t(),
             claude_usage_history: t(),
             clean_claude_copies: t(),
             reopen_remote_windows: t(),
@@ -621,6 +628,19 @@ mod tests {
         assert!(json.contains(r#""CheckForUpdates":false"#), "{json}");
         assert!(!serde_json::from_str::<AppSettings>(&json).unwrap().check_for_updates);
         assert!(serde_json::from_str::<AppSettings>("{}").unwrap().check_for_updates);
+    }
+
+    #[test]
+    fn resume_remote_control_is_on_by_default_and_written_only_when_off() {
+        let d = AppSettings::default();
+        assert!(d.resume_remote_control);
+        assert!(!serde_json::to_string(&d).unwrap().contains("ResumeRemoteControl"));
+        let off = AppSettings { resume_remote_control: false, ..Default::default() };
+        let json = serde_json::to_string(&off).unwrap();
+        assert!(json.contains(r#""ResumeRemoteControl":false"#), "{json}");
+        assert!(!serde_json::from_str::<AppSettings>(&json).unwrap().resume_remote_control);
+        // A state file from before the setting existed: on.
+        assert!(serde_json::from_str::<AppSettings>("{}").unwrap().resume_remote_control);
     }
 
     #[test]
