@@ -20,6 +20,17 @@ replaces 0.x: winget and Chocolatey upgrade it like any other release.
   and the office's were separated stored the laptop's own name, so the strip and the window title
   said "Connected to <this laptop>". Once connected they use the name the office gives itself.
 
+### A quiet installer that always leaves a log
+
+- **No console window during install.** The installer's "close the running app" step ran
+  `csm.exe`, a console program, so a black console window stayed open for the seconds it ran. It
+  now runs `csm-installer-close.exe`, the same step built as a windowless program (carried inside
+  the MSI only, never installed). `csm installer-close` still works by hand. The one upgrade from
+  an older build still shows the window once, from the old version's own removal step.
+- **Every install writes a verbose log.** Install, upgrade, repair and uninstall now leave
+  `MSI*.LOG` in your `%TEMP%` folder without any `msiexec /l*v`, so a "reboot required" prompt can
+  be traced to the process Windows Installer blamed. See docs/release.md, "Install logs".
+
 ### Starts on a clean Windows; honest update checks; no stale approval cards
 
 - **The app and `csm` no longer need the Visual C++ Redistributable.** On a Windows without it

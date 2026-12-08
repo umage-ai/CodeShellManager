@@ -95,7 +95,7 @@ for the stable channel.
 | First-run migration | n/a | On a true first run (no v2 `state.json` or `.bak`, default location, not `--clean`), `codeshell` imports the WPF app's sessions and groups (`state_import_wpf`, sessions arrive asleep), the settings that map onto version 2's (table "0.x settings" below), its Open with list **as a pending offer** (a one-time card, see below) and project notes (`notes_import_wpf`), on a background thread | Reads the WPF files only; never writes or deletes them. Not imported: search history (output.db's indexed output) and the settings marked "not carried". The empty screen and the palette still offer the import by hand, which does the same. |
 | Uninstall | removes program files and shortcuts; leaves `%APPDATA%\CodeShellManager` | same; leaves both data folders; removes the PATH entry | OK. |
 | Update check | GitHub `releases/latest` of `umage-ai/CodeShellManager`, compared as `Version` | the same endpoint (a pre-release build reads the release list), a title-bar badge, `update_check`, setting `CheckForUpdates` (see "Update check") | A v2 final published as "latest" makes every running WPF app say "Update available 2.0.0" (pre-releases do not). 0.x's releases (below 2.0.0) are never offered to version 2. |
-| Authenticode signing | Azure Trusted Signing (`azure/trusted-signing-action@v2.0.0`) on `CodeShellManager.exe` and the MSI; secrets `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_SIGNING_ENDPOINT`, `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_PROFILE` | same action and secrets, on `codeshell.exe`, `csm.exe`, `csm-session-summary.exe`, `csm-review.exe` and the MSI (never Microsoft's ConPTY files) | Already ported. Added: signatures verified (and the signer subject checked) before publishing; any tag build (beta, rc, final) refuses to publish unsigned. The Chocolatey workflow checks the signer subject too. |
+| Authenticode signing | Azure Trusted Signing (`azure/trusted-signing-action@v2.0.0`) on `CodeShellManager.exe` and the MSI; secrets `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_SIGNING_ENDPOINT`, `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_PROFILE` | same action and secrets, on `codeshell.exe`, `csm.exe`, `csm-session-summary.exe`, `csm-review.exe`, the MSI's close helper `csm-installer-close.exe` and the MSI (never Microsoft's ConPTY files) | Already ported. Added: signatures verified (and the signer subject checked) before publishing; any tag build (beta, rc, final) refuses to publish unsigned. The Chocolatey workflow checks the signer subject too. |
 | winget | `UmageAI.CodeShellManager`, MSI, `installers-regex '\.msi$'`, komac via `vedantmgoyal9/winget-releaser@v2`, secret `WINGET_TOKEN` (classic PAT, `public_repo` + `workflow`), fork sync of `umage-ai/winget-pkgs` | same workflow, same id and secret; refuses pre-release and pre-2.0 tags | komac reads ProductCode, UpgradeCode, scope and installer type from the new MSI. Same UpgradeCode keeps `winget upgrade` working. |
 | Chocolatey | `codeshellmanager`, wraps the release MSI (`Install-ChocolateyPackage`, `/qn /norestart`), secret `CHOCO_API_KEY`, WebView2 check | same id, secret and MSI name pattern (`CodeShellManager-<ver>-Setup.msi`); WebView2 check dropped; uninstall matches exactly `CodeShellManager` (not a beta); package files taken from the tag; MSI signature checked | `choco upgrade` runs the new MSI, which major-upgrades the WPF app. |
 | Release assets | `CodeShellManager-<ver>-Setup.msi`, `CodeShellManager-<ver>-win-x64.zip` | same names | Matches (Chocolatey and winget depend on the MSI name/extension). |
@@ -345,10 +345,22 @@ install ends asking for a reboot. That is what happened up to this change, for t
    and itself a file of the install folder.
 
 What the MSI does now (`installer/CodeShellManager2.wxs`, action `CloseRunningApp`, before
-`InstallValidate`, on install, upgrade, repair and uninstall alike): it runs the **new** `csm.exe`
-from its Binary table (a temp copy) as `csm installer-close --timeout 240 --dir "<install
-folder>." --dir "<pre-umage.ai folder>."`, synchronously, with the progress text "Closing
-CodeShellManager...". The command (`apps/csm-cli/src/install_close.rs`):
+`InstallValidate`, on install, upgrade, repair and uninstall alike): it runs the **new** build's
+close helper from its Binary table (a temp copy) as `csm-installer-close.exe --timeout 240 --dir
+"<install folder>." --dir "<pre-umage.ai folder>."`, synchronously, with the progress text
+"Closing CodeShellManager...". The helper is `csm installer-close` (same code, same arguments,
+same log; the command stays in `csm`, hidden, for running it by hand) built as a second binary of
+`apps/csm-cli` with the Windows GUI subsystem: `csm.exe` is a console program, and the installer
+gave it a console window of its own that stayed open for the seconds it ran. The helper is carried
+only in the Binary table (never installed, not in the zip; the release workflow stages it in
+`msi-helper\`, signs it, and checks it is a GUI program that links the C runtime statically). It
+is not WiX's `WixQuietExec`: that runs a command line, so it could only start a program already on
+disk (the installed, old `csm.exe`), and it would bring in the Util extension for nothing else.
+The upgrade FROM a build before this change still shows one console window for a few seconds: the
+removal half of a major upgrade runs the old product's own sequence, whose `CloseRunningApp` is
+the old console `csm.exe` (seen in Windows Sandbox, dev.25 to this change); the new product's own
+run shows none, and from then on there is no console window at all.
+The command (`apps/csm-cli/src/install_close.rs`):
 
 - asks each instance of **this channel's** app (the IPC app id compiled into this csm) whose
   `codeshell.exe` is in one of the folders to quit (`app_quit`, the normal quit with the shutdown
@@ -401,10 +413,41 @@ the runtime folder it resolved (or why it could not); the instance records it fo
 `app_quit` it sent and the app's answer (or the error) with how long it took; every process seen
 running from the folders, when it showed up and when it was gone, with timings from the start;
 what it ended and what it could not end; an app it could not reach; and the final state ("nothing
-runs from the folders any more", or what still does). Read it together with a verbose installer
-log (`msiexec ... /l*v install.log`; search for `CloseRunningApp`, `RESTART MANAGER`, `Detected`
-and `Reboot`) and the Application event log (MsiInstaller 1040/1042, RestartManager 10000/10001,
+runs from the folders any more", or what still does). Read it together with the installer's own
+log (below) and the Application event log (MsiInstaller 1040/1042, RestartManager 10000/10001,
 and 10005 "Machine restart is required").
+
+A usage error of the helper (it has no console to show one) is logged too, as `csm-installer-close:
+bad arguments ...`.
+
+### Install logs
+
+The MSI sets the `MsiLogging` property (`voicewarmupx`), so **every** install, upgrade, repair and
+uninstall (double-click, Settings > Apps, `msiexec`, winget, Chocolatey) leaves a verbose log
+without `/l*v`: **`%TEMP%\MSI*.LOG`** (a random name, e.g. `MSI3f2a1.LOG`) in the temp folder of
+the person who ran it (`%LOCALAPPDATA%\Temp`; an install started from an elevated prompt uses that
+account's temp folder; one run by SYSTEM, `C:\Windows\Temp`). Take the newest one whose start
+names `CodeShellManager`. An explicit `/l*v <file>` or the machine's `Logging` policy wins over the
+property (with `DisableLoggingFromPackage` the property is ignored). Only an MSI built from this
+change on logs by itself; the removal half of an upgrade (the old product's own sequence) writes
+into the same log.
+
+What to look for:
+
+- `Doing action: CloseRunningApp` and `Action ended ... CloseRunningApp. Return value 1`: the close
+  helper ran (its own log has the detail).
+- `RESTART MANAGER: Detected that application with id <pid>, friendly name '<name>', of type
+  <n> and status <n> holds file[s] in use.` and `RESTART MANAGER: Did detect that a critical
+  application holds file[s] in use, so a reboot will be necessary.`: which process Restart
+  Manager blamed, at `InstallValidate`. A pid that is not ours (a service, an antivirus or
+  indexer) is the false "reboot required" case; `Session id` and `Shutting down applications`
+  show what it tried.
+- `Info 1603. The file <path> is being held in use by the following process: Name: <exe>, Id: <pid>`
+  (and `Info 1903. Scheduling reboot operation: Deleting file <path>. Must reboot to complete
+  operation.`): a file that really was in use when it was replaced or removed.
+- `Property(S): ReplacedInUseFiles`, `REBOOT` and `MsiSystemRebootPending` (`1` means a reboot was
+  already pending before this install started), and the final `Product: ... -- Installation
+  completed successfully.` with `Windows Installer requires a system restart` / exit status 3010.
 
 Nothing hides a real problem: no `REBOOT=ReallySuppress` in the MSI (Chocolatey's `/norestart`
 only defers a reboot that is still reported as exit code 3010), and `MSIRMSHUTDOWN` is left at
@@ -418,8 +461,9 @@ MSI), so it benefits at once; only the old product's own uninstall sequence stil
 
 Use a VM snapshot with Claude Code installed and `csm setup` done. For each run, note the
 installer's exit code (`echo %ERRORLEVEL%`, 0 expected; 3010 means a reboot was requested), whether
-any dialog or reboot prompt appeared, and keep a verbose log (`msiexec ... /l*v install.log`;
-search it for `CloseRunningApp`, `RESTART MANAGER` and `Reboot`).
+any dialog or reboot prompt appeared, and keep the verbose log (`%TEMP%\MSI*.LOG`, see "Install
+logs", or `msiexec ... /l*v install.log`; search it for `CloseRunningApp`, `RESTART MANAGER` and
+`Reboot`).
 
 1. **Upgrade with the app running, 10+ sessions.** Install build N, start it, open 10+ sessions
    (some Claude, some shells), with 3+ Claude sessions that have used a `csm` MCP tool (check
@@ -450,12 +494,13 @@ search it for `CloseRunningApp`, `RESTART MANAGER` and `Reboot`).
 
 ## C runtime
 
-Every exe we ship (`codeshell.exe`, `csm.exe`, `csm-session-summary.exe`, `csm-review.exe`) links
+Every exe we ship (`codeshell.exe`, `csm.exe`, `csm-session-summary.exe`, `csm-review.exe`, and the
+MSI's close helper `csm-installer-close.exe`) links
 the MSVC C runtime **statically**: `.cargo/config.toml` sets `-C target-feature=+crt-static` for
 `x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc`. Before (up to 2.0.0-dev.24) they imported
 `VCRUNTIME140.dll` and the `api-ms-win-crt-*` DLLs, so on a Windows without the Visual C++
 Redistributable (a clean install, Windows Sandbox) both the app and `csm` failed to start with
-0xC0000135, and the MSI's installer-close custom action (it runs the new `csm.exe` from the Binary
+0xC0000135, and the MSI's installer-close custom action (then the new `csm.exe` from the Binary
 table) failed silently.
 
 - It is in `.cargo/config.toml`, not in the workflow, so local release builds match the shipped

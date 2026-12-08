@@ -6,6 +6,8 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+# `cargo run -p csm-cli` runs the CLI (the other bin is the MSI's close helper).
+default-run = "csm"
 
 [lints]
 workspace = true
@@ -17,6 +19,12 @@ path = "src/lib.rs"
 [[bin]]
 name = "csm"
 path = "src/main.rs"
+
+# The MSI's CloseRunningApp custom action: `csm installer-close` as a GUI-subsystem program, so
+# no console window opens during an install. Carried in the MSI's Binary table only.
+[[bin]]
+name = "csm-installer-close"
+path = "src/bin/csm-installer-close.rs"
 
 [dependencies]
 csm-engine = { path = "../../crates/csm-engine" }

@@ -617,6 +617,21 @@ pub fn command() -> Command {
         )
 }
 
+/// The windowless helper the MSI runs (`csm-installer-close.exe`, a GUI-subsystem program, so no
+/// console window opens): `argv` is the program name followed by exactly what
+/// `csm installer-close` takes. It has no console, so a usage error goes to the log as well.
+pub fn run_standalone(argv: &[String], env: &Env) -> i32 {
+    match command().try_get_matches_from(argv) {
+        Ok(m) => run(&m, env),
+        Err(e) => {
+            let pd = std::env::var_os("ProgramData").filter(|v| !v.is_empty()).map(PathBuf::from);
+            let (log, _) = Logger::open(&log_candidates(pd.as_deref(), &std::env::temp_dir()));
+            log.line(&format!("csm-installer-close: bad arguments {:?}: {}", argv.get(1..).unwrap_or_default(), e.render()));
+            if e.use_stderr() { EXIT_USAGE } else { EXIT_OK }
+        }
+    }
+}
+
 pub(crate) fn run(m: &ArgMatches, env: &Env) -> i32 {
     let dirs: Vec<PathBuf> =
         m.get_many::<String>("dir").map(|v| v.filter(|s| !s.trim().is_empty()).map(|s| normalize(Path::new(s.trim()))).collect()).unwrap_or_default();
