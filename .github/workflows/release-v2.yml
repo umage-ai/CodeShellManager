@@ -205,6 +205,13 @@ jobs:
             if (-not (Test-Path $p)) { throw "missing from the build: $f" }
             Copy-Item $p publish/
           }
+          # The MSI's CloseRunningApp helper (installer/CodeShellManager2.wxs): carried in the MSI's
+          # Binary table only, never installed and not in the zip, so it is staged apart from
+          # publish/. Signed and verified like our other exes.
+          New-Item -ItemType Directory -Force msi-helper | Out-Null
+          $helper = 'csm-installer-close.exe'
+          if (-not (Test-Path "target/release/$helper")) { throw "missing from the build: $helper" }
+          Copy-Item "target/release/$helper" msi-helper/
           # Sample add-ons (disabled until the person installs and enables them). They sit under
           # samples/addons beside the exes: the app copies them on "Install samples".
           $samples = @('codex-cli', 'copilot-cli', 'gemini-cli', 'opencode', 'review', 'session-summary', 'themes', 'theme-fun')
@@ -225,21 +232,24 @@ jobs:
           # The app must be a GUI program (no console window opens with it) and the CLI a console
           # program (its output must reach the terminal). The sample plugin is a console program too
           # (it talks over stdin/stdout pipes); the plugin host starts it with CREATE_NO_WINDOW, so
-          # no window flashes. PE optional header field Subsystem: 2 = Windows GUI, 3 = console.
-          $subsystems = @(@('codeshell.exe', 2), @('csm.exe', 3), @('csm-session-summary.exe', 3), @('csm-review.exe', 3))
+          # no window flashes. The MSI's close helper is a GUI program: a console one flashes a
+          # console window while the installer runs it.
+          # PE optional header field Subsystem: 2 = Windows GUI, 3 = console.
+          $subsystems = @(@('publish/codeshell.exe', 2), @('publish/csm.exe', 3), @('publish/csm-session-summary.exe', 3), @('publish/csm-review.exe', 3), @("msi-helper/$helper", 2))
           foreach ($pair in $subsystems) {
-            $b = [System.IO.File]::ReadAllBytes("publish/$($pair[0])")
+            $b = [System.IO.File]::ReadAllBytes($pair[0])
             $pe = [BitConverter]::ToInt32($b, 0x3C)
             $subsystem = [BitConverter]::ToUInt16($b, $pe + 24 + 68)
             if ($subsystem -ne $pair[1]) { throw "$($pair[0]) has PE subsystem $subsystem, expected $($pair[1])" }
           }
           # Our exes link the C runtime statically (.cargo/config.toml, `crt-static`): a Windows
           # without the Visual C++ Redistributable must start them, and the MSI's installer-close
-          # custom action runs csm.exe before anything is installed. A RUSTFLAGS variable would
-          # silently replace that setting, so the name of a runtime DLL anywhere in an exe (its
-          # import table holds them as plain ASCII) fails the build.
-          foreach ($f in $ours) {
-            $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("publish/$f"))
+          # custom action runs csm-installer-close.exe before anything is installed. A RUSTFLAGS
+          # variable would silently replace that setting, so the name of a runtime DLL anywhere in
+          # an exe (its import table holds them as plain ASCII) fails the build.
+          $signed = @($ours | ForEach-Object { "publish\$_" }) + @("msi-helper\$helper")
+          foreach ($f in $signed) {
+            $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($f))
             if ($text -match '(?i)vcruntime1[0-9]{2}|msvcp1[0-9]{2}|api-ms-win-crt-') {
               throw "$f needs the Visual C++ runtime ($($Matches[0])): it must link it statically (.cargo/config.toml)"
             }
@@ -255,9 +265,11 @@ jobs:
           # And nothing under publish/samples may be missing from the list above.
           $onDisk = Get-ChildItem publish/samples -Recurse -File | ForEach-Object { $_.FullName.Substring((Resolve-Path publish).Path.Length + 1) }
           foreach ($f in $onDisk) { if ($staged -notcontains $f) { throw "staged $f is not in the installer coverage list" } }
-          # What the signing and verifying steps take: our exes only.
-          "sign_files=$(($ours | ForEach-Object { "$env:GITHUB_WORKSPACE\publish\$_" }) -join ',')" | Out-File $env:GITHUB_OUTPUT -Append
-          "sign_names=$($ours -join ',')" | Out-File $env:GITHUB_OUTPUT -Append
+          # The close helper must be what the MSI's Binary table carries (and only there).
+          if ($wxs -notmatch [regex]::Escape("<Binary Id=`"CsmCloseHelper`" SourceFile=`"`$(var.HelperDir)\$helper`"")) { throw "installer/CodeShellManager2.wxs does not carry $helper in its Binary table" }
+          if (@(Get-ChildItem msi-helper -File).Count -ne 1) { throw 'msi-helper/ must hold the close helper only' }
+          # What the signing and verifying steps take: our exes only (full paths).
+          "sign_files=$(($signed | ForEach-Object { Join-Path $env:GITHUB_WORKSPACE $_ }) -join ',')" | Out-File $env:GITHUB_OUTPUT -Append
 
       # OUR exes only, by name: publish/ also holds Microsoft's OpenConsole.exe and conpty.dll.
       - name: Sign executables (Azure Trusted Signing)
@@ -312,6 +324,7 @@ jobs:
             -d BuildOrder=$env:BUILD_ORDER `
             -d BuildOrderGuid=$guid `
             -d PublishDir=publish `
+            -d HelperDir=msi-helper `
             -d Channel=$env:CHANNEL `
             -ext WixToolset.UI.wixext `
             -arch x64 `
@@ -339,9 +352,9 @@ jobs:
         if: env.HAS_SIGNING == 'true'
         shell: pwsh
         env:
-          SIGN_NAMES: ${{ steps.stage.outputs.sign_names }}
+          SIGN_FILES: ${{ steps.stage.outputs.sign_files }}
         run: |
-          $files = @($env:SIGN_NAMES -split ',' | ForEach-Object { "publish/$_" })
+          $files = @($env:SIGN_FILES -split ',')
           $files += @(Get-ChildItem dist/*.msi | ForEach-Object FullName)
           foreach ($f in $files) {
             $sig = Get-AuthenticodeSignature $f

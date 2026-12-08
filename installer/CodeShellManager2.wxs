@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- CodeShellManager (version 2, the Rust app). Built by .github/workflows/release-v2.yml with
-       -d Version=<numeric; docs/release.md, "Version scheme"> -d PublishDir=<dir> -d Channel=stable|beta
+       -d Version=<numeric; docs/release.md, "Version scheme"> -d PublishDir=<dir> -d HelperDir=<dir> -d Channel=stable|beta
      See docs/release.md for every identity below and why it has the value it has.
 
      Channel=stable (rc and final releases): THE CodeShellManager. It carries the WPF app's
@@ -27,6 +27,12 @@
   <?ifndef BuildOrder ?>
     <?define BuildOrder = "0" ?>
   <?endif?>
+  <!-- The folder holding csm-installer-close.exe, the CloseRunningApp helper: -d HelperDir=<dir>.
+       Not PublishDir: the helper is carried in the Binary table only, never installed. -->
+  <?ifndef HelperDir ?>
+    <?error HelperDir must be defined (-d HelperDir=<folder with csm-installer-close.exe>) ?>
+  <?endif?>
+
   <?ifndef BuildOrderGuid ?>
     <?define BuildOrderGuid = "B2F6E0D4-7C1A-4E58-9A3D-5C8E1F40A7B9" ?>
   <?endif?>
@@ -104,6 +110,14 @@
     </Upgrade>
     <?endif?>
 
+    <!-- Every install, upgrade, repair and uninstall writes a verbose log, MSI*.LOG in the %TEMP%
+         of the person running it, without /l*v (docs/release.md, "Install logs"). Restart
+         Manager's "files in use" decisions and the reason for a reboot request are in it. A
+         /l*v on the command line, or the Logging machine policy, wins over this. No "!" (flush
+         each line): it makes an install much slower, and the log is complete once the installer
+         has exited. -->
+    <Property Id="MsiLogging" Value="voicewarmupx" />
+
     <MediaTemplate EmbedCab="yes" />
 
     <Icon Id="AppIcon" SourceFile="apps\codeshell\assets\codeshell.ico" />
@@ -153,9 +167,13 @@
          processes whose image path is in one of those folders are touched, so the beta never
          closes the stable app and the reverse. Every run is logged to
          %ProgramData%\umage.ai\CodeShellManager\installer-close.log (docs/release.md).
-         The helper is the NEW csm.exe, carried in the Binary table and run from a temp copy:
-         the installed csm.exe (FileRef) is the OLD build on an upgrade (without this command),
-         and running it would itself hold a file of the install folder open. Synchronous
+         The helper is the NEW build's csm-installer-close.exe (the same code as `csm
+         installer-close`, built as a GUI-subsystem program so that no console window opens),
+         carried in the Binary table and run from a temp copy: the installed csm.exe (FileRef) is
+         the OLD build on an upgrade (without this command), and running it would itself hold a
+         file of the install folder open. Not WixQuietExec: it runs a command line, so the helper
+         would have to be a file on disk already (the installed, old one), and it would need the
+         Util extension for nothing else. Synchronous
          (Return="ignore": the installer waits, and the result never fails the install; it
          always exits 0). Folders: this product's, and the pre-umage.ai one (0.x and the 2.0
          betas lived there, and a major upgrade removes that product's files). "[DIR]." because
@@ -165,9 +183,9 @@
          helper closes the beta app (stable's never would: other app id, other folder).
          No util:CloseApplication: it matches by exe name only, and both channels' exe is
          codeshell.exe. No REBOOT=ReallySuppress: a real in-use file must still be reported. -->
-    <Binary Id="CsmCloseHelper" SourceFile="$(var.PublishDir)\csm.exe" />
+    <Binary Id="CsmCloseHelper" SourceFile="$(var.HelperDir)\csm-installer-close.exe" />
     <CustomAction Id="CloseRunningApp" BinaryRef="CsmCloseHelper"
-                  ExeCommand="installer-close --timeout 240 --dir &quot;[INSTALLFOLDER].&quot; --dir &quot;[OldInstallFolder].&quot;"
+                  ExeCommand="--timeout 240 --dir &quot;[INSTALLFOLDER].&quot; --dir &quot;[OldInstallFolder].&quot;"
                   Execute="immediate" Return="ignore" />
 
     <!-- The progress dialog's text while it runs (full and basic UI). -->

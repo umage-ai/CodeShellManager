@@ -150,3 +150,49 @@ fn once_the_app_has_exited_it_waits_for_everything_else_from_the_folder() {
     assert!(!alive(&mut quick));
     assert!(!alive(&mut late), "returned only after the other program had exited");
 }
+
+/// The PE optional header's Subsystem field: 2 = Windows GUI, 3 = console.
+fn pe_subsystem(exe: &Path) -> u16 {
+    let b = std::fs::read(exe).unwrap();
+    let pe = u32::from_le_bytes(b[0x3C..0x40].try_into().unwrap()) as usize;
+    u16::from_le_bytes(b[pe + 24 + 68..pe + 24 + 70].try_into().unwrap())
+}
+
+/// The MSI's helper is a GUI program (no console window opens under the installer); `csm` stays a
+/// console program.
+#[test]
+fn the_msi_helper_is_windowless_and_the_cli_is_not() {
+    assert_eq!(pe_subsystem(Path::new(env!("CARGO_BIN_EXE_csm-installer-close"))), 2);
+    assert_eq!(pe_subsystem(Path::new(env!("CARGO_BIN_EXE_csm"))), 3);
+}
+
+/// The helper takes `csm installer-close`'s arguments (no subcommand) and writes the same log;
+/// a usage error, which no console would show, is logged too.
+#[test]
+fn the_msi_helper_runs_installer_close_and_logs_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (install, run, pd) = (tmp.path().join("install"), tmp.path().join("run"), tmp.path().join("pd"));
+    std::fs::create_dir_all(&install).unwrap();
+    std::fs::create_dir_all(&run).unwrap();
+    let helper = env!("CARGO_BIN_EXE_csm-installer-close");
+    let log = tmp.path().join("close.log");
+    let status = Command::new(helper)
+        .args(["--timeout", "1", "--dir"])
+        .arg(format!(r"{}\.", install.display()))
+        .arg("--log")
+        .arg(&log)
+        .env("CSM_RUNTIME_DIR", &run)
+        .env("ProgramData", &pd)
+        .env("TEMP", tmp.path())
+        .env("TMP", tmp.path())
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(0));
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(text.contains("installer-close: asked 0 app(s) to quit"), "{text}");
+
+    let status = Command::new(helper).arg("--timeout").arg("5").env("ProgramData", &pd).env("TEMP", tmp.path()).env("TMP", tmp.path()).status().unwrap();
+    assert_eq!(status.code(), Some(2), "a missing --dir is a usage error");
+    let text = std::fs::read_to_string(pd.join("umage.ai").join("CodeShellManager").join("installer-close.log")).unwrap();
+    assert!(text.contains("csm-installer-close: bad arguments"), "{text}");
+}
