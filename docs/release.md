@@ -216,6 +216,61 @@ and `release-v2-unix.yml` (appimagetool 1.9.0 and the type2 runtime 20251108, ha
 job's `env`). To change one, download the new file in a clean folder, hash it
 (`sha256sum`/`Get-FileHash`), and change version and hash together.
 
+## Release checklist (Linux, macOS and the package managers)
+
+The same tag that builds Windows builds Linux and macOS (`release-v2-unix.yml`) and attaches their
+files to the same GitHub release. `docs/distribution.md` explains every file and secret.
+
+**Once, before the first tag that should ship macOS signed:** the six `APPLE_*` secrets
+(`docs/distribution.md`, section 3). A beta or rc tag without them ships an ad-hoc signed dmg with
+a warning; a final tag fails. Check them without a tag:
+`git push origin <tag>:refs/heads/release-macos/<tag>`, then delete the branch.
+
+**Once, before 2.0.0 final:** the npm organisation and `NPM_TOKEN`, `umage-ai/homebrew-tap` and
+`HOMEBREW_TAP_TOKEN`, the AUR account and `AUR_SSH_PRIVATE_KEY` (`docs/distribution.md`,
+section 6, in that order). Each package job is skipped with a notice while its secret is missing.
+
+On every tag (beta, rc or final):
+
+1. Watch both runs: *Release (Windows)* and *Release (v2, Linux and macOS)*. The second one waits
+   up to 50 minutes for the first to create the release, then adds:
+   - per Linux architecture (x86_64, aarch64): `CodeShellManager-<ver>-linux-<arch>.tar.gz`,
+     `CodeShellManager-<ver>-<arch>.AppImage`, `codeshellmanager_<ver>_<amd64|arm64>.deb`,
+     `codeshellmanager-<ver>-1.<arch>.rpm`, `SHA256SUMS-linux-<arch>.txt`, and on a final release
+     `CodeShellManager-<ver>-<arch>.AppImage.zsync`;
+   - macOS: `CodeShellManager-<ver>-macos-universal.dmg`, `...-macos-universal.zip`,
+     `SHA256SUMS-macos.txt`.
+   If a job failed, *Re-run failed jobs*: the upload replaces files of the same name.
+2. Check the release: one release, the pre-release flag as expected (set for `-beta`/`-rc`), the
+   MSI, the zip and the files above.
+3. **Linux**, on a test machine or VM (not a working machine):
+   - Ubuntu 22.04 or 24.04: `sudo apt install ./codeshellmanager_<ver>_amd64.deb`; the app starts
+     from the menu with its icon; `csm app-info` in a terminal; `sudo apt remove codeshellmanager`.
+   - Fedora: `sudo dnf install ./codeshellmanager-<ver>-1.x86_64.rpm`, the same checks,
+     `sudo dnf remove codeshellmanager`.
+   - The AppImage on any of them: `chmod +x`, start it, `./<AppImage> csm --help`.
+   - The tarball: extract, `./codeshell`.
+4. **macOS**, on a Mac that has not built it: download the dmg with a browser (so it carries the
+   quarantine flag), drag the app to Applications, start it: no Gatekeeper warning for a signed
+   build. `spctl --assess --type execute --verbose /Applications/CodeShellManager.app` says
+   "Notarized Developer ID". **Settings > Add-ons > Install samples** installs `theme-fun` with its
+   fonts. `/Applications/CodeShellManager.app/Contents/MacOS/csm app-info` reaches the app.
+5. **Final tags only: the package managers.** `publish-packages.yml` runs as the last job of the
+   Linux and macOS run (it never runs for `-beta`/`-rc`):
+   - **Homebrew:** a commit `codeshellmanager <ver>` in `umage-ai/homebrew-tap`; on a Mac,
+     `brew update && brew install --cask umage-ai/tap/codeshellmanager` (or `brew upgrade --cask`),
+     then `which csm`.
+   - **AUR:** a new commit on `aur.archlinux.org/codeshellmanager-bin`; on Arch,
+     `yay -S codeshellmanager-bin`.
+   - **npm:** `npm view codeshellmanager version` shows `<ver>`, and the package page shows the
+     provenance badge; `npm install -g codeshellmanager && csm --help` on each platform you have.
+   - **Scoop** (from the first release after 2.0.0): the bucket's Excavator picks the release up
+     within hours; or run `.\bin\checkver.ps1 -App codeshellmanager -Update` in the bucket.
+   A job that was skipped (missing secret) or failed: fix the cause, then
+   `gh workflow run publish-packages.yml -f tag=v<ver>` (needs a copy of the file on `main`, like
+   `winget.yml`). Every job skips what is already published.
+6. winget and Chocolatey as in the Windows checklist (step 4 there).
+
 ## Merging into main
 
 `main` today holds the WPF app's `build.yml`, `winget.yml`, `chocolatey.yml`, `.chocolatey/`,
@@ -229,8 +284,10 @@ job's `env`). To change one, download the new file in a clean folder, hash it
 - Delete `installer/CodeShellManager.wxs` (the WPF installer); `installer/CodeShellManager2.wxs` is the one.
 - `ci.yml` runs only when asked, on a push to a `ci/**` branch (Linux) or `ci-full/**` (all three
   platforms), to keep Actions minutes down; after the merge, keep it that way (do not add `main`).
-- A `v2.*` tag builds Windows (`release-v2.yml`) and Linux (`release-v2-unix.yml`). macOS is built
-  only when asked for, on a push to `release-macos/<tag>` (see `docs/distribution.md`).
+- A `v2.*` tag builds Windows (`release-v2.yml`), and Linux and macOS (`release-v2-unix.yml`), into
+  one GitHub release; a final tag then runs `publish-packages.yml` (Homebrew, AUR, npm). Copy
+  `release-v2-unix.yml` and `publish-packages.yml` to `main` with the others (they must be on the
+  default branch to be dispatched by hand).
 - Until the merge, a `v2.*` tag on a v2 commit runs only v2's workflows (a tag runs the files of
   the commit it points at), so betas are safe to tag now.
 
