@@ -34,7 +34,7 @@ merge of `v2` into `main` and any Actions run happen only on Allan's explicit sa
    what you tested, and what still needs a person.
 4. **Documentation review**: see [DOCS.md](DOCS.md). Fix what is wrong, in small commits.
 5. **Screenshots**: regenerate with
-   `CSM_SCREENS_OUT=docs/screens cargo +1.97 test -p csm-ui --test screenshots --test board_subagents`;
+   `CSM_SCREENS_OUT="$PWD/docs/screens" cargo +1.97 test -p csm-ui --test screenshots --test board_subagents`;
    look at every changed image before committing it; a screenshot that shows a bug is a finding, not a commit.
 6. **Release notes**: write `docs/release-notes/<version>.md` from the CHANGELOG and
    `git log <since>..v2` (user-visible changes only, grouped New / Changed / Fixed / Security / Known

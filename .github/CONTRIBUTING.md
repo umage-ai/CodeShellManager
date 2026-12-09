@@ -55,10 +55,11 @@ Linux, plus `cargo deny check` for licences and advisories.
 
 Enable the secrets check as a pre-commit hook with `git config core.hooksPath .githooks`.
 
-UI tests use `egui_kittest`. To refresh the screenshots in `docs/screens/`:
+UI tests use `egui_kittest`. To refresh the screenshots in `docs/screens/` (from the repository
+root; a relative `CSM_SCREENS_OUT` is read from the crate folder, `crates/csm-ui`):
 
 ```sh
-CSM_SCREENS_OUT=docs/screens cargo +1.97 test -p csm-ui --test screenshots --test board_subagents
+CSM_SCREENS_OUT="$PWD/docs/screens" cargo +1.97 test -p csm-ui --test screenshots --test board_subagents
 ```
 
 ## The rules
