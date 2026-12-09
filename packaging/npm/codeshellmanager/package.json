@@ -1,0 +1,23 @@
+{
+  "name": "codeshellmanager",
+  "version": "0.0.0-template",
+  "description": "CodeShellManager: a terminal session manager for Claude Code and other coding CLIs, with the csm CLI and MCP server",
+  "keywords": ["claude", "claude-code", "codex", "terminal", "mcp", "agents", "cli"],
+  "homepage": "https://github.com/umage-ai/CodeShellManager",
+  "bugs": "https://github.com/umage-ai/CodeShellManager/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/umage-ai/CodeShellManager.git"
+  },
+  "license": "MIT",
+  "author": "umage.ai <hello@umage.ai>",
+  "bin": {
+    "codeshell": "bin/codeshell.js",
+    "csm": "bin/csm.js"
+  },
+  "files": ["bin/", "lib/"],
+  "engines": {
+    "node": ">=18"
+  },
+  "optionalDependencies": {}
+}

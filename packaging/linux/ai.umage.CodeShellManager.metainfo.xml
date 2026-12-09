@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream metadata for software centres (GNOME Software, KDE Discover) and AppImage tools.
+     Installed as /usr/share/metainfo/ai.umage.CodeShellManager.metainfo.xml by the .deb, the .rpm,
+     the AppImage and the tarball. .github/workflows/release-v2-unix.yml replaces @VERSION@ (semver),
+     @DATE@ (YYYY-MM-DD) and @RELEASE_TYPE@ (stable or development) and validates the result with
+     `appstreamcli validate`. -->
+<component type="desktop-application">
+  <id>ai.umage.CodeShellManager</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>CodeShellManager</name>
+  <summary>Run and organise terminal sessions for coding agents</summary>
+  <developer id="ai.umage">
+    <name>umage.ai</name>
+  </developer>
+  <description>
+    <p>
+      CodeShellManager runs many terminal sessions in one window: Claude Code, Codex, Gemini CLI,
+      opencode and plain shells. It groups them by project, shows which session needs you, and
+      keeps them across restarts.
+    </p>
+    <ul>
+      <li>Layouts per group, a sidebar with a "needs you" inbox and an inspector per session</li>
+      <li>Search across session output, a command palette and rebindable keyboard shortcuts</li>
+      <li>The csm command line and MCP server, so agents and scripts can drive the app</li>
+      <li>Add-ons, themes and remote access to another CodeShellManager</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">ai.umage.CodeShellManager.desktop</launchable>
+  <url type="homepage">https://github.com/umage-ai/CodeShellManager</url>
+  <url type="bugtracker">https://github.com/umage-ai/CodeShellManager/issues</url>
+  <url type="vcs-browser">https://github.com/umage-ai/CodeShellManager</url>
+  <update_contact>hello@umage.ai</update_contact>
+  <categories>
+    <category>Development</category>
+  </categories>
+  <keywords>
+    <keyword>terminal</keyword>
+    <keyword>shell</keyword>
+    <keyword>claude</keyword>
+    <keyword>codex</keyword>
+    <keyword>agent</keyword>
+    <keyword>mcp</keyword>
+  </keywords>
+  <provides>
+    <binary>codeshell</binary>
+    <binary>csm</binary>
+  </provides>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@VERSION@" date="@DATE@" type="@RELEASE_TYPE@">
+      <url type="details">https://github.com/umage-ai/CodeShellManager/releases/tag/v@VERSION@</url>
+    </release>
+  </releases>
+</component>

@@ -286,9 +286,8 @@ app: they live in the separate, private `umage-ai/csm-relay` repository until th
 ## Requirements
 
 - Windows 10 version 1903 or later, or Windows 11 (x64)
-- macOS and Linux: not released yet. The release workflow builds test packages (`.deb`,
-  AppImage and tarball for Linux, a `.dmg` for macOS), but they are not published; see
-  [docs/distribution.md](docs/distribution.md).
+- macOS 11 or later (Apple silicon or Intel), or Linux with glibc 2.35 or later (x86_64 or aarch64):
+  see [macOS and Linux](#macos-and-linux)
 
 No WebView2 or .NET runtime is needed any more.
 
@@ -332,6 +331,14 @@ are repaired when the app starts. The whole upgrade from 0.x, and the way back, 
 
 Both include `csm.exe`, the command line and MCP server. How releases are built and published:
 [docs/release.md](docs/release.md) and [docs/distribution.md](docs/distribution.md).
+
+### macOS and Linux
+
+Each release also has a macOS disk image (universal, macOS 11 or later) and Linux packages
+(AppImage, `.deb`, `.rpm` and a tarball, for x86_64 and aarch64). Final releases are also on
+Homebrew (`brew install --cask umage-ai/tap/codeshellmanager`), the AUR (`codeshellmanager-bin`)
+and npm (`npm install -g codeshellmanager`). Step by step: [Linux](docs/install-linux.md),
+[macOS](docs/install-macos.md).
 
 ### Build from source
 
