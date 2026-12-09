@@ -212,9 +212,11 @@ fn spec_of(s: &ShellSession) -> sl::LaunchSpec {
 }
 
 /// The argv for running `item` for session `s`. `windows` picks the local shape (tests pass it;
-/// the engine passes `cfg!(windows)`); `pwsh` is the PowerShell to use; `unix_shell` the login
-/// shell elsewhere. SSH and WSL parents ignore `mode`: those runs always go through a POSIX shell.
-pub fn plan(s: &ShellSession, item: &RunCommandItem, windows: bool, pwsh: &str, unix_shell: &str) -> Result<RunPlan, String> {
+/// the engine passes `cfg!(windows)`); `pwsh` is the PowerShell to use (`None`: not installed,
+/// which happens on Linux and macOS: PowerShell mode then runs through `unix_shell` as Process
+/// does); `unix_shell` the login shell elsewhere. SSH and WSL parents ignore `mode`: those runs
+/// always go through a POSIX shell.
+pub fn plan(s: &ShellSession, item: &RunCommandItem, windows: bool, pwsh: Option<&str>, unix_shell: &str) -> Result<RunPlan, String> {
     if let Some(e) = command_line_error(&item.command_line) {
         return Err(e.to_owned());
     }
@@ -236,14 +238,14 @@ pub fn plan(s: &ShellSession, item: &RunCommandItem, windows: bool, pwsh: &str, 
         }
         SessionKind::Local => {
             let cwd = Some(s.working_folder.trim()).filter(|f| !f.is_empty()).map(PathBuf::from);
-            match (item.mode, windows) {
-                (RunMode::PowerShell, _) => RunPlan {
+            match (item.mode, pwsh.or(windows.then_some("pwsh.exe")), windows) {
+                (RunMode::PowerShell, Some(pwsh), _) => RunPlan {
                     argv: std::iter::once(pwsh.to_owned()).chain(split_command_line(&sl::build_pwsh_args(cmd))).collect(),
                     verbatim: None,
                     cwd,
                 },
-                (RunMode::Process, true) => RunPlan { argv: vec!["cmd.exe".to_owned()], verbatim: Some(sl::build_local_cmd(cmd)), cwd },
-                (RunMode::Process, false) => RunPlan { argv: vec![unix_shell.to_owned(), "-lc".to_owned(), cmd.to_owned()], verbatim: None, cwd },
+                (_, _, true) => RunPlan { argv: vec!["cmd.exe".to_owned()], verbatim: Some(sl::build_local_cmd(cmd)), cwd },
+                (_, _, false) => RunPlan { argv: vec![unix_shell.to_owned(), "-lc".to_owned(), cmd.to_owned()], verbatim: None, cwd },
             }
         }
     };
@@ -337,9 +339,11 @@ fn spawn_run(
     output: &Arc<RunOutput>,
     closed: &AtomicBool,
 ) -> Result<Arc<dyn Pty>, String> {
-    let pwsh = if cfg!(windows) { crate::launch::pwsh() } else { "pwsh" };
+    // Linux and macOS: PowerShell when it is installed, else the login shell.
+    let pwsh =
+        if cfg!(windows) { Some(crate::launch::pwsh().to_owned()) } else { crate::which::which("pwsh").map(|p| p.to_string_lossy().into_owned()) };
     let unix_shell = std::env::var("SHELL").ok().filter(|v| v.starts_with('/')).unwrap_or_else(|| "/bin/sh".into());
-    let mut p = plan(s, item, cfg!(windows), pwsh, &unix_shell)?;
+    let mut p = plan(s, item, cfg!(windows), pwsh.as_deref(), &unix_shell)?;
     if p.cwd.as_deref().is_some_and(|c| !c.is_dir()) {
         p.cwd = None;
     }
@@ -522,7 +526,7 @@ mod tests {
 
     #[test]
     fn process_mode_on_windows_is_cmd_with_a_verbatim_tail() {
-        let p = plan(&local(), &item(r#"dotnet run --project "a b" && echo %PATH%"#, RunMode::Process), true, "pwsh.exe", "/bin/sh").unwrap();
+        let p = plan(&local(), &item(r#"dotnet run --project "a b" && echo %PATH%"#, RunMode::Process), true, Some("pwsh.exe"), "/bin/sh").unwrap();
         assert_eq!(p.argv, ["cmd.exe"]);
         assert_eq!(p.verbatim.as_deref(), Some(r#"/c "dotnet run --project "a b" && echo %PATH%""#));
         assert_eq!(p.cwd, Some(PathBuf::from(r"C:\src\a b")));
@@ -530,12 +534,17 @@ mod tests {
 
     #[test]
     fn powershell_mode_is_encoded_so_nothing_needs_quoting() {
-        let p = plan(&local(), &item("Get-ChildItem | Select -First 1; \"x\"", RunMode::PowerShell), true, "pwsh.exe", "/bin/sh").unwrap();
+        let p = plan(&local(), &item("Get-ChildItem | Select -First 1; \"x\"", RunMode::PowerShell), true, Some("pwsh.exe"), "/bin/sh").unwrap();
         assert_eq!(&p.argv[..6], ["pwsh.exe", "-NonInteractive", "-NoLogo", "-ExecutionPolicy", "Bypass", "-EncodedCommand"]);
         assert_eq!(p.argv.len(), 7);
         assert!(p.verbatim.is_none());
-        let unix = plan(&local(), &item("ls -la", RunMode::Process), false, "pwsh", "/bin/zsh").unwrap();
+        let unix = plan(&local(), &item("ls -la", RunMode::Process), false, Some("pwsh"), "/bin/zsh").unwrap();
         assert_eq!(unix.argv, ["/bin/zsh", "-lc", "ls -la"]);
+        // Linux or macOS with PowerShell installed: pwsh; without it, the login shell.
+        let with = plan(&local(), &item("Get-Date", RunMode::PowerShell), false, Some("/usr/local/bin/pwsh"), "/bin/zsh").unwrap();
+        assert_eq!(with.argv.first().map(String::as_str), Some("/usr/local/bin/pwsh"));
+        let without = plan(&local(), &item("ls -la", RunMode::PowerShell), false, None, "/bin/zsh").unwrap();
+        assert_eq!(without.argv, ["/bin/zsh", "-lc", "ls -la"]);
     }
 
     #[test]
@@ -548,7 +557,7 @@ mod tests {
             ssh_remote_folder: "/srv/a\" -oProxyCommand=calc".into(),
             ..Default::default()
         };
-        let p = plan(&ssh, &item("make test", RunMode::PowerShell), true, "pwsh.exe", "/bin/sh").unwrap();
+        let p = plan(&ssh, &item("make test", RunMode::PowerShell), true, Some("pwsh.exe"), "/bin/sh").unwrap();
         assert_eq!(p.argv.first().map(String::as_str), Some("ssh"));
         assert!(!p.argv.iter().any(|a| a.starts_with("-oProxyCommand")), "{:?}", p.argv);
         assert!(p.argv.last().is_some_and(|a| a.contains("bash -c 'make test'")), "{:?}", p.argv);
@@ -559,21 +568,21 @@ mod tests {
             wsl_working_folder: "/home/a".into(),
             ..Default::default()
         };
-        let p = plan(&wsl, &item("echo $HOME", RunMode::Process), true, "pwsh.exe", "/bin/sh").unwrap();
+        let p = plan(&wsl, &item("echo $HOME", RunMode::Process), true, Some("pwsh.exe"), "/bin/sh").unwrap();
         assert_eq!(&p.argv[..3], ["wsl.exe", "-d", "Ubuntu"]);
         assert!(p.argv.windows(2).any(|w| w[0] == "-e"), "-e, never --: {:?}", p.argv);
         assert_eq!(p.argv.last().map(String::as_str), Some("echo $HOME"));
-        assert!(plan(&wsl, &item("x", RunMode::Process), false, "pwsh", "/bin/sh").is_err());
+        assert!(plan(&wsl, &item("x", RunMode::Process), false, Some("pwsh"), "/bin/sh").is_err());
     }
 
     #[test]
     fn bad_command_lines_are_refused() {
         for bad in ["", "   ", "echo a\necho b", "echo a\r", "x\0y"] {
-            assert!(plan(&local(), &item(bad, RunMode::Process), true, "pwsh.exe", "/bin/sh").is_err(), "{bad:?}");
+            assert!(plan(&local(), &item(bad, RunMode::Process), true, Some("pwsh.exe"), "/bin/sh").is_err(), "{bad:?}");
         }
         assert!(command_line_error("npm run dev\t--port 3000").is_none());
         let no_host = ShellSession { kind: SessionKind::Ssh, ..Default::default() };
-        assert!(plan(&no_host, &item("x", RunMode::Process), true, "pwsh.exe", "/bin/sh").is_err());
+        assert!(plan(&no_host, &item("x", RunMode::Process), true, Some("pwsh.exe"), "/bin/sh").is_err());
     }
 
     #[test]

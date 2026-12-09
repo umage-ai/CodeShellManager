@@ -41,6 +41,9 @@ replaces 0.x: winget and Chocolatey upgrade it like any other release.
 - **`csm` finds the running app when started by sudo, cron or ssh.** On Linux and macOS the app
   publishes where `XDG_RUNTIME_DIR` or `TMPDIR` points; a `csm` without that variable looked only
   in `/tmp/craft-<uid>` and said the app was not running. It now looks in both places.
+- **macOS and Linux: PowerShell run commands work without PowerShell.** A run command in
+  PowerShell mode failed to start where `pwsh` is not installed; it now runs through the login
+  shell, as Process mode does. With PowerShell installed it still uses `pwsh`.
 
 ### Upgrade from 0.x: the first start uses the 0.x theme
 

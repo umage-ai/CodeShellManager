@@ -431,7 +431,11 @@ fn editor(ui: &mut Ui, s: &SessionView, mut rows: Vec<EditRow>, actions: &mut Ve
                             .show_ui(ui, |ui| {
                                 ui.selectable_value(&mut r.powershell, false, "Process")
                                     .on_hover_text("cmd /c on Windows, the login shell elsewhere");
-                                ui.selectable_value(&mut r.powershell, true, "PowerShell").on_hover_text("pwsh: pipes, $env:, cmdlets");
+                                ui.selectable_value(&mut r.powershell, true, "PowerShell").on_hover_text(if cfg!(windows) {
+                                    "pwsh: pipes, $env:, cmdlets"
+                                } else {
+                                    "pwsh: pipes, $env:, cmdlets. Without PowerShell installed, the login shell runs it."
+                                });
                             });
                         ui.add(
                             egui::TextEdit::singleline(&mut r.post_run_url)
