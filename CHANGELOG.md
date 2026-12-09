@@ -26,6 +26,9 @@ replaces 0.x: winget and Chocolatey upgrade it like any other release.
   fallback fonts were Windows-only. macOS uses Apple Color Emoji, Apple Symbols, PingFang,
   Hiragino and Apple SD Gothic Neo; Linux uses Noto Color Emoji, Noto Sans CJK, Noto Sans Symbols 2
   and DejaVu Sans where they are installed.
+- **macOS: sessions get a UTF-8 locale.** The app started from Finder or the Dock has no `LANG`,
+  so shells fell back to the C locale and showed `?` for accented letters and emoji. When none of
+  `LANG`, `LC_ALL` and `LC_CTYPE` is set, sessions and run commands get `LANG=en_US.UTF-8`.
 
 ### Upgrade from 0.x: the first start uses the 0.x theme
 

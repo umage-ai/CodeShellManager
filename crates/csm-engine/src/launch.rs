@@ -27,7 +27,8 @@ use crate::{proc, which, wsl_probe};
 
 /// The environment changes every session and run command starts with (issue #162): the
 /// launching terminal's session markers (`CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `WT_SESSION`,
-/// `VSCODE_*`, …) removed, `TERM_PROGRAM`/`TERM_PROGRAM_VERSION`/`CSM_ENV` set. Reads the
+/// `VSCODE_*`, …) removed, `TERM_PROGRAM`/`TERM_PROGRAM_VERSION`/`CSM_ENV` set (and on macOS
+/// `LANG` when the app has no locale: `session_env::locale_default`). Reads the
 /// current environment's names, fresh each time; call it on the spawning worker.
 ///
 /// Also `CSM_INSTANCE` = this app's pid: a `csm` run inside the session, and the `csm mcp` a
@@ -37,6 +38,8 @@ pub fn inherited_env_changes() -> Vec<(OsString, Option<OsString>)> {
     let names: Vec<OsString> = std::env::vars_os().map(|(k, _)| k).collect();
     let mut out = csm_core::session_env::session_env_changes(names.iter().map(OsString::as_os_str), env!("CARGO_PKG_VERSION"));
     out.push((INSTANCE_ENV.into(), Some(std::process::id().to_string().into())));
+    // macOS: an app started from Finder has no locale; sessions get UTF-8.
+    out.extend(csm_core::session_env::locale_default(cfg!(target_os = "macos"), |n: &str| std::env::var_os(n)));
     out
 }
 
