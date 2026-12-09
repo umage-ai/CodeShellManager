@@ -285,6 +285,28 @@ fn alt_is_meta(mac: bool, option_as_meta: bool) -> bool {
     !mac || option_as_meta
 }
 
+/// What a copy shortcut does with nothing selected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CopyOnNothing {
+    /// Ctrl+Shift+C (Cmd+Shift+C) in a Claude pane: Claude's last reply.
+    Reply,
+    /// Ctrl+C: ^C, as in any terminal.
+    Interrupt,
+    /// Cmd+C on a Mac: a copy of nothing. Only Ctrl+C interrupts there (it arrives as a key).
+    Nothing,
+}
+
+/// The copy shortcut (Ctrl+C, or Cmd+C on a Mac, as egui reports it) with no selection.
+fn copy_on_nothing(mac: bool, claude: bool, shift: bool) -> CopyOnNothing {
+    if claude && shift {
+        CopyOnNothing::Reply
+    } else if mac {
+        CopyOnNothing::Nothing
+    } else {
+        CopyOnNothing::Interrupt
+    }
+}
+
 /// egui key → terminal key and the modifiers to encode it with. Plain text keys return `None`:
 /// their text arrives as `Event::Text`. `meta`: [`alt_is_meta`]; when Alt is not a Meta key it
 /// does not turn a letter into ESC+letter (the letter's text is typed instead).
@@ -687,16 +709,19 @@ impl TerminalView {
                     let m = ui.input(|i| i.modifiers);
                     if self.has_selection {
                         self.ops.push(Op::Copy { raw: m.alt });
-                    } else if self.claude && m.shift {
-                        // Ctrl+Shift+C on nothing in a Claude pane: its last reply (Ctrl+C
-                        // still interrupts).
-                        self.copy_reply = true;
                     } else {
-                        source.send_key(&[0x03]);
-                        typed = true;
+                        match copy_on_nothing(cfg!(target_os = "macos"), self.claude, m.shift) {
+                            CopyOnNothing::Reply => self.copy_reply = true,
+                            CopyOnNothing::Interrupt => {
+                                source.send_key(&[0x03]);
+                                typed = true;
+                            }
+                            CopyOnNothing::Nothing => {}
+                        }
                     }
                 }
-                Event::Cut if focused => {
+                // Cmd+X on a Mac is the app's Cut, not ^X (Ctrl+X arrives as a key).
+                Event::Cut if focused && !cfg!(target_os = "macos") => {
                     source.send_key(&[0x18]);
                     typed = true;
                 }
@@ -975,6 +1000,22 @@ mod tests {
         // Cmd+letter on a Mac never reaches the terminal, Option or not.
         let cmd = egui::Modifiers { alt: true, mac_cmd: true, command: true, ..Default::default() };
         assert_eq!(map_key(egui::Key::K, cmd, true), None);
+    }
+
+    #[test]
+    fn cmd_c_on_nothing_never_interrupts_on_a_mac() {
+        // Windows and Linux: Ctrl+C is the copy shortcut and interrupts when nothing is selected.
+        assert_eq!(copy_on_nothing(false, false, false), CopyOnNothing::Interrupt);
+        assert_eq!(copy_on_nothing(false, true, false), CopyOnNothing::Interrupt);
+        assert_eq!(copy_on_nothing(false, true, true), CopyOnNothing::Reply);
+        // macOS: Cmd+C is the copy; it never sends ^C (Ctrl+C arrives as a key and does).
+        assert_eq!(copy_on_nothing(true, false, false), CopyOnNothing::Nothing);
+        assert_eq!(copy_on_nothing(true, true, false), CopyOnNothing::Nothing);
+        assert_eq!(copy_on_nothing(true, true, true), CopyOnNothing::Reply);
+        // Ctrl+C on a Mac: a key event, encoded as ^C.
+        let ctrl = egui::Modifiers { ctrl: true, ..Default::default() };
+        let (k, m) = map_key(egui::Key::C, ctrl, false).unwrap();
+        assert_eq!(input::encode_key_with(k, m, TermMode::empty(), true).unwrap().0, vec![0x03]);
     }
 
     #[test]
