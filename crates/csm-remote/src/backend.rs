@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use csm_engine::{Effects, Event, Reply, ToolOutput};
 use csm_peer::client::ClientConfig;
@@ -94,6 +94,8 @@ pub struct RemoteBackend {
     ready: Vec<(Call, Reply)>,
     log: Vec<Call>,
     terms: HashMap<String, Arc<RemoteTerminal>>,
+    /// When a pane's ended stream was last asked for again (see `show_terminals`).
+    resubscribed: HashMap<String, Instant>,
     next_stream: u32,
     model: Arc<UiModel>,
     dirty: bool,
@@ -110,6 +112,10 @@ pub struct RemoteBackend {
     /// Upload events the link reported and the UI has not taken yet.
     upload_out: Vec<UploadEvent>,
 }
+
+/// How often a pane whose process ended asks the office for its terminal again while the snapshot
+/// says the session runs but the office still answers "not running" (a restart in progress).
+const RESUBSCRIBE_EVERY: Duration = Duration::from_secs(1);
 
 /// The name a window shows until the host's own is known.
 const UNNAMED_HOST: &str = "the office";
@@ -157,6 +163,7 @@ impl RemoteBackend {
             ready: Vec::new(),
             log: Vec::new(),
             terms: HashMap::new(),
+            resubscribed: HashMap::new(),
             next_stream: 0,
             model: Arc::new(UiModel::default()),
             dirty: true,
@@ -193,8 +200,20 @@ impl RemoteBackend {
 
     /// Makes the panes the UI shows live: a new session subscribes its terminal, a session no pane
     /// shows any more is unsubscribed. Call it once a frame with the visible session ids.
+    ///
+    /// A pane whose stream the office ended because the process ended is subscribed again once
+    /// the snapshot shows the session running (a restart, a wake), at most every
+    /// [`RESUBSCRIBE_EVERY`] while the office still says it is not running.
     pub fn show_terminals(&mut self, visible: &[String]) {
+        let now = Instant::now();
         for id in visible {
+            let again = self.terms.get(id).is_some_and(|t| t.ended())
+                && self.session_running(id)
+                && self.resubscribed.get(id).is_none_or(|at| now.duration_since(*at) >= RESUBSCRIBE_EVERY);
+            if again && let Some(old) = self.terms.remove(id) {
+                let _ = self.cmds.send(Cmd::Unsubscribe { stream: old.stream() });
+                self.resubscribed.insert(id.clone(), now);
+            }
             if !self.terms.contains_key(id) {
                 self.next_stream = self.next_stream.wrapping_add(1).max(1);
                 let t = Arc::new(RemoteTerminal::new(id, self.next_stream, self.cmds.clone()));
@@ -207,7 +226,16 @@ impl RemoteBackend {
             if let Some(t) = self.terms.remove(&id) {
                 let _ = self.cmds.send(Cmd::Unsubscribe { stream: t.stream() });
             }
+            self.resubscribed.remove(&id);
         }
+    }
+
+    /// Whether the office's last snapshot shows this session's process running (not asleep, not exited).
+    fn session_running(&self, id: &str) -> bool {
+        self.mirror
+            .as_ref()
+            .and_then(|m| m.sessions.iter().find(|s| s.id == id))
+            .is_some_and(|s| !s.asleep && s.status != csm_peer_proto::Status::Exited)
     }
 
     /// Tells the host which pane is typing (it sizes the PTY to that pane).

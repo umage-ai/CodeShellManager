@@ -184,6 +184,42 @@ fn a_terminal_follows_the_office_types_pastes_and_resizes() {
     assert!(b.terminal(&id).is_none());
 }
 
+/// A restart on the office ends the pane's stream (the old process is gone). The pane must follow
+/// the new process by itself, without the person switching away and back.
+#[test]
+fn a_restarted_session_shows_its_new_terminal_without_reopening_the_pane() {
+    let office = Office::new();
+    let (id, _pty, _handle) = office.session();
+    let (mut b, _me) = connect(&office, None, "Laptop");
+    settle(&mut b, "the session list", |b| live(b) && b.model().sessions.iter().any(|s| s.id == id));
+
+    let shown = std::slice::from_ref(&id);
+    b.show_terminals(shown);
+    settle(&mut b, "the pane's first screen", |b| b.terminal(&id).is_some_and(|t| t.state() == SourceState::Running));
+    let first = b.terminal(&id).unwrap();
+
+    let before = office.ptys.lock().unwrap().len();
+    office.ui("session_restart", json!({"session_id": id})).unwrap();
+    let pty2 = wait_for("the new fake PTY", || office.ptys.lock().unwrap().get(before).cloned());
+    settle(&mut b, "the old stream to end", |_| first.state() == SourceState::Exited(None));
+
+    // Frames go on drawing the same pane, as the UI does; nothing else happens.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let _ = b.poll();
+        b.show_terminals(shown);
+        if b.terminal(&id).is_some_and(|t| t.state() == SourceState::Running && !Arc::ptr_eq(&t, &first)) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the pane never followed the restarted session");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    pty2.emit(b"after the restart\r\n");
+    settle(&mut b, "the new process's output in the pane", |b| {
+        b.terminal(&id).is_some_and(|t| text_of(&screen_of_pane(t.as_ref())).contains("after the restart"))
+    });
+}
+
 #[test]
 fn a_dropped_connection_resumes_the_terminal_where_it_left_off() {
     let office = Office::new();

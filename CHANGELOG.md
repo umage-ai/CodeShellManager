@@ -19,6 +19,9 @@ replaces 0.x: winget and Chocolatey upgrade it like any other release.
 - **"Connected to" names the office, not this laptop.** A pairing made before the laptop's name
   and the office's were separated stored the laptop's own name, so the strip and the window title
   said "Connected to <this laptop>". Once connected they use the name the office gives itself.
+- **A restarted or woken session's pane follows the new process.** Its pane stayed on "session
+  exited" until you switched away and back. The pane now asks the office for the terminal again as
+  soon as the session runs. A refused terminal (no access) is not asked for again.
 
 ### A quiet installer that always leaves a log
 

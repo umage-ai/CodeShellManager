@@ -21,7 +21,7 @@ use csm_peer_proto::Snapshot as WireSnapshot;
 use csm_peer_proto::addr::PeerAddr;
 use csm_peer_proto::codec::{Frame, Input};
 use csm_peer_proto::ids::KEY_LEN;
-use csm_peer_proto::msg::{ByeReason, ErrorKind, Level, Msg, Outcome};
+use csm_peer_proto::msg::{ByeReason, ErrorKind, Level, Msg, Outcome, TermClosedReason};
 use csm_term::{GridSize, ReplySink, TermConfig, Terminal};
 use csm_ui::UploadEvent;
 use csm_ui::backend::ToolInfo;
@@ -29,7 +29,7 @@ use csm_ui::terminal::Repaint;
 use serde_json::{Value, json};
 
 use crate::map;
-use crate::terminal::{ENDED, RUNNING, STALE, lock};
+use crate::terminal::{ENDED, REFUSED, RUNNING, STALE, lock};
 use crate::upload::{self, Pumped, Uploads, Wire};
 
 /// The call key the worker uses for its own `tool_list` at connect. The UI's keys start at 1.
@@ -635,7 +635,7 @@ impl Worker {
             if others + u64::from(*cols) * u64::from(*rows) > MAX_MIRROR_CELLS {
                 log::warn!("remote terminal {stream}: {cols}x{rows} would exceed the mirror size limit; stream ended");
                 if let Some(s) = self.streams.get(&stream) {
-                    s.state.store(ENDED, Ordering::Release);
+                    s.state.store(REFUSED, Ordering::Release);
                     self.wake.note();
                 }
                 return;
@@ -662,7 +662,15 @@ impl Worker {
                 let cur = t.size();
                 t.resize(GridSize { cols, rows, cell_width: cur.cell_width, cell_height: cur.cell_height });
             }
-            Ok(TermUpdate::Closed(_)) => s.state.store(ENDED, Ordering::Release),
+            // A process that ended may start again (restart, wake): the window asks anew then.
+            // A refusal is final for this window.
+            Ok(TermUpdate::Closed(reason)) => {
+                let to = match reason {
+                    TermClosedReason::NotRunning | TermClosedReason::SessionGone | TermClosedReason::Unsubscribed => ENDED,
+                    TermClosedReason::Forbidden | TermClosedReason::UnknownSession => REFUSED,
+                };
+                s.state.store(to, Ordering::Release);
+            }
             Ok(TermUpdate::Gap) => {
                 let _ = conn.resync(stream);
             }
