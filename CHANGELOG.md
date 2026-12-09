@@ -29,6 +29,11 @@ replaces 0.x: winget and Chocolatey upgrade it like any other release.
 - **macOS: sessions get a UTF-8 locale.** The app started from Finder or the Dock has no `LANG`,
   so shells fell back to the C locale and showed `?` for accented letters and emoji. When none of
   `LANG`, `LC_ALL` and `LC_CTYPE` is set, sessions and run commands get `LANG=en_US.UTF-8`.
+- **`csm setup` and Start at sign-in record a path that lasts.** From an AppImage, `csm setup`
+  recorded the temporary `/tmp/.mount_*` folder, which is gone once the app quits; it now records
+  the AppImage file (`<file>.AppImage csm mcp`). A macOS app opened from Downloads without being
+  moved runs from a temporary copy: both now use the app in Applications when it is there, and
+  `csm setup` otherwise asks you to move the app first.
 
 ### Upgrade from 0.x: the first start uses the 0.x theme
 

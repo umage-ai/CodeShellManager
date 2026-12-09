@@ -185,7 +185,8 @@ pub fn remove_if_ours(b: &dyn Backend, exe: &Path) -> io::Result<bool> {
 }
 
 /// The program an entry should start: this exe; on Linux an AppImage's own file (`$APPIMAGE`),
-/// not the temporary mount the exe runs from. Reads the environment: start-up only.
+/// not the temporary mount the exe runs from; on macOS the app in Applications when this one runs
+/// translocated ([`untranslocated`]). Reads the environment: start-up only.
 pub fn current_program() -> Option<PathBuf> {
     if cfg!(target_os = "linux")
         && let Some(p) = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_absolute())
@@ -193,6 +194,9 @@ pub fn current_program() -> Option<PathBuf> {
         return Some(p);
     }
     let exe = std::env::current_exe().ok()?;
+    if cfg!(target_os = "macos") {
+        return Some(untranslocated(exe, Path::new(MAC_APP), Path::is_file));
+    }
     // A verbatim `\\?\C:\...` path works for the process but not for every reader of a Run value.
     let s = exe.to_str()?;
     Some(match s.strip_prefix(r"\\?\") {
@@ -813,9 +817,38 @@ impl Backend for MemoryBackend {
     }
 }
 
+/// The app bundle's place once installed (macOS).
+pub const MAC_APP: &str = "/Applications/CodeShellManager.app";
+
+/// A macOS app opened from Downloads without being moved runs from a random read-only copy
+/// (`.../AppTranslocation/<id>/d/CodeShellManager.app/...`) that is gone after a restart. For such
+/// an `exe`, the same file in the app at `app` when it exists there (`exists`); else `exe`.
+pub fn untranslocated(exe: PathBuf, app: &Path, exists: impl Fn(&Path) -> bool) -> PathBuf {
+    if !exe.components().any(|c| c.as_os_str() == "AppTranslocation") {
+        return exe;
+    }
+    // The part after the bundle: `Contents/MacOS/codeshell`.
+    let inner: PathBuf = exe.components().skip_while(|c| !c.as_os_str().to_string_lossy().ends_with(".app")).skip(1).collect();
+    let installed = app.join(&inner);
+    if !inner.as_os_str().is_empty() && exists(&installed) { installed } else { exe }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_translocated_mac_app_starts_from_applications_once_installed() {
+        let exe = PathBuf::from("/private/var/folders/x/T/AppTranslocation/AB-12/d/CodeShellManager.app/Contents/MacOS/codeshell");
+        let app = Path::new(MAC_APP);
+        let want = app.join("Contents").join("MacOS").join("codeshell");
+        assert_eq!(untranslocated(exe.clone(), app, |p| p == want), want);
+        // Not installed: the translocated path is all there is.
+        assert_eq!(untranslocated(exe.clone(), app, |_| false), exe);
+        // Not translocated: unchanged, without looking.
+        let normal = PathBuf::from("/Applications/CodeShellManager.app/Contents/MacOS/codeshell");
+        assert_eq!(untranslocated(normal.clone(), app, |_| panic!("looked")), normal);
+    }
     #[cfg(windows)]
     use crate::argv::split_command_line as split_args;
 
