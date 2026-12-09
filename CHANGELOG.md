@@ -11,6 +11,22 @@ with a native, GPU-rendered terminal (egui + wgpu over Windows ConPTY) in place 
 xterm.js, and a redesigned UI. Version numbers jump from 0.11 to 2.0 to mark the new app. It
 replaces 0.x: winget and Chocolatey upgrade it like any other release.
 
+### macOS and Linux releases, and more ways to install
+
+- **Every release ships Windows, macOS and Linux together.** The tag's GitHub release now also
+  carries a universal macOS disk image (and the `.app` as a zip), and for Linux x86_64 and aarch64
+  an AppImage, a `.deb`, a new `.rpm` and a tarball, with SHA-256 checksums. Final releases are
+  signed and notarized for macOS, and their AppImages can update themselves (AppImageUpdate,
+  AppImageLauncher, Gear Lever).
+- **New install routes for final releases:** Homebrew (`brew install --cask
+  umage-ai/tap/codeshellmanager`, with `csm` on PATH), the AUR (`codeshellmanager-bin`), npm
+  (`npm install -g codeshellmanager`: `csm` and the app on all three platforms) and a Scoop bucket.
+  Install guides: [Linux](docs/install-linux.md), [macOS](docs/install-macos.md).
+- **Linux packages integrate with the desktop:** icons at every size (16 to 512 px, and SVG),
+  AppStream metadata for software centres, and the `.deb` now names a maintainer address.
+- **The macOS app ships the `theme-fun` fonts** with its sample add-ons, as Windows and Linux
+  already did, and its icon has every size up to 1024 px.
+
 ### Upgrade from 0.x: the first start uses the 0.x theme
 
 - **The first start after upgrading from 0.x draws in the 0.x theme.** The import ran before the

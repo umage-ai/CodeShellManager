@@ -7,6 +7,8 @@ it, the feature tour and the keyboard shortcuts.
 
 | Document | What's in it |
 |---|---|
+| [install-linux.md](install-linux.md) | Installing on Linux: AppImage, .deb, .rpm, tarball, AUR, npm; where files live; uninstalling; Wayland, Secret Service and portal notes |
+| [install-macos.md](install-macos.md) | Installing on macOS: the disk image, Homebrew, npm; Gatekeeper; `csm` on PATH; where files live; uninstalling |
 | [upgrading.md](upgrading.md) | Moving from 0.x (the WPF app) to 2.0: what is imported, where files live, shortcuts and PATH, the beta, going back to 0.11 |
 | [keyboard.md](keyboard.md) | Keyboard control: every key, menus, lists, dialogs, F6 regions, and rebinding in Settings › Keyboard |
 | [quit.md](quit.md) | What quitting does: the bounded pool of Claude exits, the `~/.claude.json` backup and restore, force close |
@@ -30,7 +32,7 @@ it, the feature tour and the keyboard shortcuts.
 | Document | What's in it |
 |---|---|
 | [release.md](release.md) | How a release is built, signed and published; identities, the upgrade from 0.x (the audit behind [upgrading.md](upgrading.md)), decisions |
-| [distribution.md](distribution.md) | The macOS and Linux packages: what the workflow builds, where to publish them, and the gaps left before a release |
+| [distribution.md](distribution.md) | The macOS and Linux packages and the package managers (Homebrew, AUR, npm, Scoop): what the workflows build and publish, the accounts and secrets they need, and the gaps left before a release |
 | [../.github/CONTRIBUTING.md](../.github/CONTRIBUTING.md) | Building, the checks a change must pass, the rules |
 | [../.github/SECURITY.md](../.github/SECURITY.md) | Reporting a vulnerability; the security model |
 | [third-party-notices.md](third-party-notices.md) | Third-party components and their licences |
