@@ -394,9 +394,14 @@ fn notifications(ui: &mut Ui, app: &CsmApp, actions: &mut Vec<Action>) {
         actions,
     );
     bool_setting(ui, app, "ShowNotificationSound", "Play a sound with notifications", "The system's notification sound.", actions);
+    // No tray icon on Linux (or when the OS refused one): no promise about it.
     caption(
         ui,
-        "Never for the session you are looking at, and at most one per session every 5 seconds. The tray icon shows how many sessions need you either way.",
+        if app.background.tray_available {
+            "Never for the session you are looking at, and at most one per session every 5 seconds. The tray icon shows how many sessions need you either way."
+        } else {
+            "Never for the session you are looking at, and at most one per session every 5 seconds."
+        },
     );
     if widgets::button(ui, ButtonKind::Secondary, Some("send"), "Send a test notification", None).clicked() {
         actions.push(Action::Tool("notification_test", json!({})));
