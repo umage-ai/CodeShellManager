@@ -44,6 +44,9 @@ replaces 0.x: winget and Chocolatey upgrade it like any other release.
 - **macOS and Linux: PowerShell run commands work without PowerShell.** A run command in
   PowerShell mode failed to start where `pwsh` is not installed; it now runs through the login
   shell, as Process mode does. With PowerShell installed it still uses `pwsh`.
+- **Linux on Wayland: the window has an app id.** GNOME and KDE showed a generic icon and could
+  not pin the app, because the window did not say which `.desktop` file it belongs to. On Wayland
+  it is now `ai.umage.CodeShellManager`; on X11 the window class stays `codeshell`.
 
 ### Upgrade from 0.x: the first start uses the 0.x theme
 

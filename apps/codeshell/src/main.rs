@@ -380,6 +380,23 @@ fn monitors_of(event_loop: &ActiveEventLoop) -> Vec<MonitorArea> {
         .collect()
 }
 
+/// The app id of the window on Wayland: the name of the installed `.desktop` file, so GNOME and
+/// KDE show its icon and name and pin it.
+const WAYLAND_APP_ID: &str = "ai.umage.CodeShellManager";
+
+/// Linux on Wayland: the window gets [`WAYLAND_APP_ID`]. Only there: winit also makes the name the
+/// X11 window class, and on X11 the `.desktop` file matches the window by `StartupWMClass=codeshell`
+/// (the executable's name, winit's default class).
+fn with_wayland_app_id(viewport: egui::ViewportBuilder) -> egui::ViewportBuilder {
+    if cfg!(target_os = "linux") && wayland_session(|n| std::env::var(n).ok()) { viewport.with_app_id(WAYLAND_APP_ID) } else { viewport }
+}
+
+/// Whether winit will pick Wayland: `WAYLAND_DISPLAY` or `WAYLAND_SOCKET` set and not empty (winit
+/// 0.30 tries Wayland first, then X11).
+fn wayland_session(get: impl Fn(&str) -> Option<String>) -> bool {
+    ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"].iter().any(|n| get(n).is_some_and(|v| !v.is_empty()))
+}
+
 /// How often a window move may re-read the monitor list.
 const MONITOR_REREAD: Duration = Duration::from_millis(250);
 
@@ -671,6 +688,7 @@ fn run_remote_window(args: &Args, host_id: String, fonts: FontSet) {
         .with_icon(std::sync::Arc::new(csm_ui::app::app_icon(64)));
     #[cfg(windows)]
     let viewport = viewport.with_decorations(false);
+    let viewport = with_wayland_app_id(viewport);
     let options = native_options(start.viewport(viewport, start.offscreen()));
     let monitors = Monitors::default();
     let created = Arc::new(AtomicBool::new(false));
@@ -968,6 +986,7 @@ fn main() {
     // title bar draws the caption buttons and the edges resize). Elsewhere the OS frame stays.
     #[cfg(windows)]
     let viewport = viewport.with_decorations(false);
+    let viewport = with_wayland_app_id(viewport);
     let options = native_options(start.viewport(viewport, start.offscreen()));
     let shutdown = engine.clone();
     // The window opens where it was: the app's first frame restores the saved bounds against
@@ -1106,6 +1125,22 @@ mod icon_file {
         }
         let committed = std::fs::read(&path).unwrap_or_default();
         assert!(committed == fresh, "{} is stale: run `CSM_WRITE_ICON=1 cargo test -p codeshell icon_file`", path.display());
+    }
+}
+
+#[cfg(test)]
+mod wayland_id {
+    use super::*;
+
+    #[test]
+    fn the_app_id_is_set_only_where_winit_picks_wayland() {
+        fn on(pairs: &[(&str, &str)]) -> bool {
+            wayland_session(|n| pairs.iter().find(|(k, _)| *k == n).map(|(_, v)| (*v).to_owned()))
+        }
+        assert!(on(&[("WAYLAND_DISPLAY", "wayland-0"), ("DISPLAY", ":0")]));
+        assert!(on(&[("WAYLAND_SOCKET", "3")]));
+        assert!(!on(&[("WAYLAND_DISPLAY", ""), ("DISPLAY", ":0")]));
+        assert!(!on(&[("DISPLAY", ":0")]));
     }
 }
 
