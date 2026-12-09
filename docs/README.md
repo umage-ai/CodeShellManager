@@ -42,7 +42,7 @@ the private `umage-ai/csm-relay` repository.
 
 ## Design history
 
-These were written before or while the features were built. Each starts with a status note that
+These were written before or while the features were built. Each except phase0-spike.md starts with a status note that
 says what is current and points to the user documents above. They explain why things are the way
 they are; they do not describe how the app works today.
 

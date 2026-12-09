@@ -127,7 +127,7 @@ of its own.
 - The window updates as the office changes, whether or not it has the focus: the link's worker
   wakes it for every snapshot, change, reply, event, link state and terminal output, at most about
   once a frame (16 ms), and draws nothing while nothing arrives. It also shows **Connecting to…**, **OFFICE offline · reconnecting**
-  (the link retries after 1, 2, 5, 10 and then every 30 seconds; a silent close during the handshake, which is also what a Wi-Fi flap or a restarting office looks like, is retried five times before the strip says **refused**) or **OFFICE refused this laptop**
+  (the link retries after 1, 2, 5, 10 and then every 30 seconds; a silent close during the handshake, which is also what a Wi-Fi flap or a restarting office looks like, makes the strip say **refused** after five in a row) or **OFFICE refused this laptop**
   with the reason.
 - Layout, focus, the rail, the inspector, the theme and grids belong to the laptop: they are kept
   per office in the laptop's `peer-client` folder. Sessions, groups, notes, tasks, runs and the inbox
@@ -249,7 +249,7 @@ program from you at the keyboard. Only pair laptops you trust, and forget an off
   stops reading is closed when its queue fills; it never holds up the others or the thread that reads
   from it. At most eight consent answers are handled at once, all devices together.
 - **Strangers.** Connections that have not finished the handshake are kept in two pools (direct and
-  relay), at most four from one address; when a pool is full the oldest is closed to make room, and the
+  relay, eight each), at most four direct ones from one address; when a pool is full the oldest is closed to make room, and the
   first frame must arrive within 3 seconds. A pairing offer is not used up by failed handshakes from
   someone who saw its id (it is closed after 30), only by the device that proves the offer's key.
 - **The log.** `remote-access.log` also records reads of session content (`read`) and terminal

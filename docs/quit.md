@@ -76,7 +76,7 @@ Persistence fails loudly and safely (`persist.rs`, `warnings.rs`):
   the run marker is left "unsaved" (not "clean"), so the next start says the last quit could not
   save and why (`diag::LastRun::Unsaved`).
 - **A `state.json` that is there but cannot be read** (a sharing violation from a backup tool or
-  antivirus, access denied) is not the same as a corrupt one. The read is retried four times
+  antivirus, access denied) is not the same as a corrupt one. The read is tried four times
   (200 ms apart); if it still fails the run starts **read-only**: empty, saving nothing, moving
   nothing aside, so the real file is never replaced by an empty state. A strip says so
   (`state_read_only`; when the `.bak` could be read the sessions come from it and the strip says

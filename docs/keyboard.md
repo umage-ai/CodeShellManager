@@ -58,7 +58,7 @@ from a Claude pane as shown.
 
 ## Terminals and these keys
 
-Every shortcut in the table above is taken from a focused terminal (F6, F10, Ctrl+Alt+Arrows,
+Every chord in the table above (not Esc or `?`) is taken from a focused terminal (F6, F10, Ctrl+Alt+Arrows,
 Ctrl+1 to Ctrl+9, Ctrl+Tab and Ctrl+J among them), with two exceptions: Shift+F10 stays with the
 terminal, and Ctrl+PgUp and Ctrl+PgDn go to the screen tabs only while an add-on screen is open
 (with none, a terminal keeps them; vim uses them for its tabs). Programs that use the same keys
