@@ -1,0 +1,44 @@
+# Maintainer: umage.ai <hello@umage.ai>
+#
+# TEMPLATE: .github/workflows/publish-packages.yml replaces @VERSION@, @SHA256_X86_64@ and
+# @SHA256_AARCH64@ for each final release and pushes PKGBUILD and .SRCINFO to the AUR. It
+# repackages the release tarball (the programs are built on Ubuntu 22.04, glibc 2.35) in the
+# .deb's layout: /usr/lib/codeshellmanager, with /usr/bin/codeshell and /usr/bin/csm as symlinks.
+
+pkgname=codeshellmanager-bin
+_pkgname=codeshellmanager
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc="Terminal session manager for Claude Code and other coding CLIs"
+arch=('x86_64' 'aarch64')
+url="https://github.com/umage-ai/CodeShellManager"
+license=('MIT')
+# What the programs link against (glibc, gcc-libs), plus what winit and wgpu open at run time:
+# X11 or Wayland, xkbcommon, and EGL (libglvnd) as the GL fallback.
+depends=('glibc' 'gcc-libs' 'hicolor-icon-theme'
+         'libx11' 'libxcursor' 'libxi' 'libxrandr' 'libxkbcommon' 'libxkbcommon-x11'
+         'wayland' 'libglvnd')
+optdepends=('vulkan-icd-loader: Vulkan rendering, preferred over OpenGL (plus your GPU driver)'
+            'gnome-keyring: Secret Service for add-ons that store secrets'
+            'kwallet: Secret Service for add-ons that store secrets (KDE)'
+            'xdg-desktop-portal: the folder picker'
+            'git: the git features')
+provides=("$_pkgname")
+conflicts=("$_pkgname")
+options=('!strip' '!debug')
+source_x86_64=("https://github.com/umage-ai/CodeShellManager/releases/download/v${pkgver}/CodeShellManager-${pkgver}-linux-x86_64.tar.gz")
+source_aarch64=("https://github.com/umage-ai/CodeShellManager/releases/download/v${pkgver}/CodeShellManager-${pkgver}-linux-aarch64.tar.gz")
+sha256sums_x86_64=('@SHA256_X86_64@')
+sha256sums_aarch64=('@SHA256_AARCH64@')
+
+package() {
+  cd "CodeShellManager-${pkgver}-linux-${CARCH}"
+  install -d "$pkgdir/usr/lib/$_pkgname" "$pkgdir/usr/bin"
+  cp -a codeshell csm csm-review csm-session-summary samples "$pkgdir/usr/lib/$_pkgname/"
+  # Symlinks: the app finds samples/ and its helper programs through /proc/self/exe.
+  ln -s "/usr/lib/$_pkgname/codeshell" "$pkgdir/usr/bin/codeshell"
+  ln -s "/usr/lib/$_pkgname/csm" "$pkgdir/usr/bin/csm"
+  # .desktop file, AppStream metainfo, hicolor icons (PNG and SVG).
+  cp -a share "$pkgdir/usr/"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

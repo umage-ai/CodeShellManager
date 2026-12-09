@@ -1,7 +1,9 @@
 $ErrorActionPreference = 'Stop'
 
 $packageName = 'codeshellmanager'
-$softwareName = 'CodeShellManager*'
+# Exactly 'CodeShellManager': 'CodeShellManager*' would also match a 'CodeShellManager Beta'
+# install, and two matches make this script refuse to uninstall anything.
+$softwareName = 'CodeShellManager'
 
 # Discover the install record (MSI product code) registered for the
 # installed CodeShellManager.

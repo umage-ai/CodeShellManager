@@ -1,0 +1,41 @@
+[package]
+name = "csm-peer"
+description = "The peer link's transport: the server that lets another CodeShellManager connect (off until the person turns it on), the client connection, Noise over TCP, device pairing, the device list and the audit log"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+csm-engine = { path = "../csm-engine" }
+csm-peer-proto = { path = "../csm-peer-proto" }
+csm-remote-proto = { path = "../../vendor/csm-remote-proto" }
+csm-services = { path = "../csm-services" }
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The Noise protocol (a normal dependency here; csm-peer-proto only tests against it). Pure Rust,
+# MIT OR Apache-2.0; its RustCrypto dependencies were already in Cargo.lock through the dev-dependency.
+snow = "0.10"
+# The digest of an upload, computed while the bytes are written (the same crate csm-peer-proto uses).
+sha2 = "0.10"
+getrandom = "0.3"
+# This machine's interfaces and addresses, for the address picker (a read-only system query). MIT OR BSD-3-Clause.
+if-addrs = "0.15"
+# The WebSocket client for the relay (sync; TLS with the bundled webpki roots, the same ones the relay uses). MIT OR Apache-2.0.
+tungstenite = { version = "0.29", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
+
+[features]
+# Test-only knobs (a corrupted delta to force a resync). Enabled by the dev-dependencies of the crates
+# whose tests use them, never by the apps.
+test-knobs = []
+
+[dev-dependencies]
+tempfile = "3"
+csm-core = { path = "../csm-core" }
+csm-term = { path = "../csm-term" }
+csm-pty = { path = "../csm-pty" }

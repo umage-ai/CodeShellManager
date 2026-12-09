@@ -1,0 +1,290 @@
+name: Publish to Homebrew, AUR and npm
+
+# Publishes a FINAL CodeShellManager release (vMAJOR.MINOR.PATCH, MAJOR >= 2) from the files on
+# its GitHub release; it builds nothing:
+#
+#   homebrew  bumps Casks/codeshellmanager.rb in <owner>/homebrew-tap (packaging/homebrew/)
+#             secret HOMEBREW_TAP_TOKEN: a fine-grained PAT, repository access to the tap only,
+#             permission "Contents: read and write"
+#   aur       pushes PKGBUILD and .SRCINFO to aur.archlinux.org/codeshellmanager-bin (packaging/aur/)
+#             secret AUR_SSH_PRIVATE_KEY: the private half of an SSH key registered on the AUR
+#             account that maintains the package (no passphrase)
+#   npm       publishes codeshellmanager and its four @umage-ai/codeshellmanager-<platform>
+#             packages with provenance (packaging/npm/)
+#             secret NPM_TOKEN: an npm granular access token that may publish codeshellmanager and
+#             the @umage-ai scope
+#
+# Each job is skipped with a notice when its secret is missing, and each is idempotent: a re-run
+# changes nothing that is already published. The Scoop bucket updates itself (packaging/scoop/).
+#
+# Triggers:
+#   - release-v2-unix.yml calls it on a final tag, after the Linux and macOS files are attached.
+#   - workflow_dispatch: `gh workflow run publish-packages.yml -f tag=v2.0.0` to publish (again)
+#     by hand. Like winget.yml, GitHub dispatches only a workflow that exists on the default branch.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+    secrets:
+      HOMEBREW_TAP_TOKEN:
+        required: false
+      AUR_SSH_PRIVATE_KEY:
+        required: false
+      NPM_TOKEN:
+        required: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (e.g. v2.0.0; final releases only)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-packages-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.ver.outputs.tag }}
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      # The tag is input from whoever dispatches: validated before any other use.
+      - name: Check the tag
+        id: ver
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$TAG" =~ ^v([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,5})$ ]] || (( 10#${BASH_REMATCH[1]} < 2 )); then
+            echo "::error::'$TAG' is not a final release tag vMAJOR.MINOR.PATCH with MAJOR >= 2"; exit 1
+          fi
+          { echo "tag=$TAG"; echo "version=${TAG#v}"; } >> "$GITHUB_OUTPUT"
+
+  # ── Homebrew cask in our own tap ──────────────────────────────────────────────────────────
+  homebrew:
+    needs: version
+    runs-on: ubuntu-latest
+    env:
+      HAS_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
+      TAG: ${{ needs.version.outputs.tag }}
+      VERSION: ${{ needs.version.outputs.version }}
+      TAP: ${{ github.repository_owner }}/homebrew-tap
+    steps:
+      - name: Skip without HOMEBREW_TAP_TOKEN
+        if: env.HAS_TOKEN != 'true'
+        run: echo "::notice::HOMEBREW_TAP_TOKEN is not set; the Homebrew cask was not updated."
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: env.HAS_TOKEN == 'true'
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+          persist-credentials: false
+
+      - name: Fill in the cask
+        if: env.HAS_TOKEN == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          dmg="CodeShellManager-${VERSION}-macos-universal.dmg"
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p "$dmg" -p SHA256SUMS-macos.txt -D dl
+          ( cd dl && grep " ${dmg}\$" SHA256SUMS-macos.txt | sha256sum -c - )
+          sha="$(sha256sum "dl/$dmg" | cut -d' ' -f1)"
+          mkdir -p out
+          sed -e "s/@VERSION@/${VERSION}/g" -e "s/@SHA256@/${sha}/g" packaging/homebrew/Casks/codeshellmanager.rb > out/codeshellmanager.rb
+          if grep -q '@[A-Z0-9_]*@' out/codeshellmanager.rb; then echo "::error::an @PLACEHOLDER@ is left in the cask"; exit 1; fi
+          ruby -c out/codeshellmanager.rb
+          cat out/codeshellmanager.rb
+
+      - name: Push to the tap
+        if: env.HAS_TOKEN == 'true'
+        shell: bash
+        env:
+          TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          set -euo pipefail
+          git clone --depth 1 "https://x-access-token:${TOKEN}@github.com/${TAP}.git" tap
+          mkdir -p tap/Casks
+          cp out/codeshellmanager.rb tap/Casks/codeshellmanager.rb
+          cd tap
+          if git diff --quiet -- Casks/codeshellmanager.rb && git ls-files --error-unmatch Casks/codeshellmanager.rb > /dev/null 2>&1; then
+            echo "The tap already has codeshellmanager ${VERSION}."; exit 0
+          fi
+          git config user.name "umage.ai"
+          git config user.email "hello@umage.ai"
+          git add Casks/codeshellmanager.rb
+          git commit -m "codeshellmanager ${VERSION}"
+          git push origin HEAD
+
+  # ── AUR: codeshellmanager-bin ─────────────────────────────────────────────────────────────
+  aur:
+    needs: version
+    runs-on: ubuntu-latest
+    env:
+      HAS_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY != '' }}
+      TAG: ${{ needs.version.outputs.tag }}
+      VERSION: ${{ needs.version.outputs.version }}
+      # aur.archlinux.org's ED25519 host key (fingerprint SHA256:RFzBCUItH9LZS0cKB5UE6ceAYhBD5C8GeOBip8Z11+4,
+      # as published on aur.archlinux.org). Pinned: the push never trusts a key it is shown.
+      AUR_HOST_KEY: "aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN"
+    steps:
+      - name: Skip without AUR_SSH_PRIVATE_KEY
+        if: env.HAS_KEY != 'true'
+        run: echo "::notice::AUR_SSH_PRIVATE_KEY is not set; the AUR package was not updated."
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: env.HAS_KEY == 'true'
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+          persist-credentials: false
+
+      - name: Fill in PKGBUILD and .SRCINFO
+        if: env.HAS_KEY == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D dl \
+            -p "CodeShellManager-${VERSION}-linux-x86_64.tar.gz" -p "CodeShellManager-${VERSION}-linux-aarch64.tar.gz" \
+            -p SHA256SUMS-linux-x86_64.txt -p SHA256SUMS-linux-aarch64.txt
+          ( cd dl && for a in x86_64 aarch64; do grep " CodeShellManager-${VERSION}-linux-${a}.tar.gz\$" "SHA256SUMS-linux-${a}.txt" | sha256sum -c -; done )
+          x64="$(sha256sum "dl/CodeShellManager-${VERSION}-linux-x86_64.tar.gz" | cut -d' ' -f1)"
+          arm="$(sha256sum "dl/CodeShellManager-${VERSION}-linux-aarch64.tar.gz" | cut -d' ' -f1)"
+          mkdir -p out
+          for f in PKGBUILD .SRCINFO; do
+            sed -e "s/@VERSION@/${VERSION}/g" -e "s/@SHA256_X86_64@/${x64}/g" -e "s/@SHA256_AARCH64@/${arm}/g" \
+              "packaging/aur/codeshellmanager-bin/$f" > "out/$f"
+            if grep -q '@[A-Z0-9_]*@' "out/$f"; then echo "::error::an @PLACEHOLDER@ is left in $f"; exit 1; fi
+          done
+          bash -n out/PKGBUILD
+          cat out/PKGBUILD out/.SRCINFO
+
+      - name: Push to the AUR
+        if: env.HAS_KEY == 'true'
+        shell: bash
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          ssh_dir="$RUNNER_TEMP/aur-ssh"
+          mkdir -p "$ssh_dir"
+          chmod 0700 "$ssh_dir"
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > "$ssh_dir/key"
+          chmod 0600 "$ssh_dir/key"
+          printf '%s\n' "$AUR_HOST_KEY" > "$ssh_dir/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $ssh_dir/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$ssh_dir/known_hosts -o StrictHostKeyChecking=yes"
+          git clone ssh://aur@aur.archlinux.org/codeshellmanager-bin.git aur
+          cp out/PKGBUILD out/.SRCINFO aur/
+          cd aur
+          git add PKGBUILD .SRCINFO
+          if git diff --cached --quiet; then echo "The AUR already has codeshellmanager-bin ${VERSION}."; rm -rf "$ssh_dir"; exit 0; fi
+          git config user.name "umage.ai"
+          git config user.email "hello@umage.ai"
+          git commit -m "codeshellmanager-bin ${VERSION}"
+          # The AUR accepts pushes to master only.
+          git push origin HEAD:master
+          rm -rf "$ssh_dir"
+
+  # ── npm: codeshellmanager + @umage-ai/codeshellmanager-<platform> ─────────────────────────
+  npm:
+    needs: version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write   # npm provenance (a signed statement of which workflow built the package)
+    env:
+      HAS_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
+      TAG: ${{ needs.version.outputs.tag }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - name: Skip without NPM_TOKEN
+        if: env.HAS_TOKEN != 'true'
+        run: echo "::notice::NPM_TOKEN is not set; nothing was published to npm."
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: env.HAS_TOKEN == 'true'
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+          persist-credentials: false
+
+      # The npm packages carry all three platforms, and the Windows zip comes from release-v2.yml,
+      # which may still be running when the Linux and macOS files are attached.
+      - name: Wait for the Windows zip
+        if: env.HAS_TOKEN == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          zip="CodeShellManager-${VERSION}-win-x64.zip"
+          for _ in $(seq 1 120); do
+            names="$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null || true)"
+            if grep -qx "$zip" <<< "$names"; then
+              echo "$zip is on the release."; exit 0
+            fi
+            sleep 30
+          done
+          echo "::error::$zip did not appear on the $TAG release within 60 minutes (did release-v2.yml fail?)."
+          exit 1
+
+      - name: Build the packages
+        if: env.HAS_TOKEN == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D dl \
+            -p "CodeShellManager-${VERSION}-win-x64.zip" \
+            -p "CodeShellManager-${VERSION}-linux-x86_64.tar.gz" -p "CodeShellManager-${VERSION}-linux-aarch64.tar.gz" \
+            -p "CodeShellManager-${VERSION}-macos-universal.zip" \
+            -p SHA256SUMS-linux-x86_64.txt -p SHA256SUMS-linux-aarch64.txt -p SHA256SUMS-macos.txt
+          ( cd dl
+            for a in x86_64 aarch64; do grep " CodeShellManager-${VERSION}-linux-${a}.tar.gz\$" "SHA256SUMS-linux-${a}.txt" | sha256sum -c -; done
+            grep " CodeShellManager-${VERSION}-macos-universal.zip\$" SHA256SUMS-macos.txt | sha256sum -c - )
+          mkdir -p in/win32-x64 in/linux in/darwin-universal
+          # Refuse archive entries that would land outside the target folder.
+          if unzip -Z1 "dl/CodeShellManager-${VERSION}-win-x64.zip" | grep -E '(^/|\.\.|\\)'; then echo "::error::unexpected path in the Windows zip"; exit 1; fi
+          if unzip -Z1 "dl/CodeShellManager-${VERSION}-macos-universal.zip" | grep -E '(^/|\.\.)'; then echo "::error::unexpected path in the macOS zip"; exit 1; fi
+          unzip -q "dl/CodeShellManager-${VERSION}-win-x64.zip" -d in/win32-x64
+          unzip -q "dl/CodeShellManager-${VERSION}-macos-universal.zip" -d in/darwin-universal
+          for a in x86_64 aarch64; do tar -xzf "dl/CodeShellManager-${VERSION}-linux-${a}.tar.gz" -C in/linux; done
+          node packaging/npm/build.mjs --version "$VERSION" --out npm-out \
+            --win32-x64 in/win32-x64 \
+            --linux-x64 "in/linux/CodeShellManager-${VERSION}-linux-x86_64" \
+            --linux-arm64 "in/linux/CodeShellManager-${VERSION}-linux-aarch64" \
+            --darwin-universal in/darwin-universal
+          for d in npm-out/*/; do (cd "$d" && npm pack --dry-run 2>&1 | tail -n 6); done
+
+      # Platform packages first: the launcher package's optional dependencies must exist when it
+      # is published. A version already on npm is skipped, so a re-run finishes the rest.
+      - name: Publish
+        if: env.HAS_TOKEN == 'true'
+        shell: bash
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          npm --version
+          # npm expands ${NODE_AUTH_TOKEN} itself, so the token is never written to a file.
+          # shellcheck disable=SC2016
+          printf '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\n' > "$RUNNER_TEMP/.npmrc"
+          export NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/.npmrc"
+          for d in win32-x64 linux-x64 linux-arm64 darwin-universal codeshellmanager; do
+            name="$(node -p "require('./npm-out/$d/package.json').name")"
+            if npm view "${name}@${VERSION}" version > /dev/null 2>&1; then
+              echo "${name}@${VERSION} is already on npm."; continue
+            fi
+            (cd "npm-out/$d" && npm publish --provenance --access public)
+          done
+          rm -f "$RUNNER_TEMP/.npmrc"

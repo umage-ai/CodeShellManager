@@ -1,0 +1,14 @@
+[alias]
+xtask = "run --quiet --package xtask --"
+
+# Link the MSVC C runtime statically (docs/release.md, "C runtime"). Without it the exes import
+# VCRUNTIME140.dll and the api-ms-win-crt-* DLLs, and a clean Windows (no Visual C++
+# Redistributable) refuses to start them with 0xC0000135, including the csm.exe the MSI runs
+# as its installer-close custom action. Set per target so it covers local and release builds;
+# build scripts and proc-macros accept it too. A RUSTFLAGS environment variable replaces these
+# flags entirely, so the release build must not set one.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
