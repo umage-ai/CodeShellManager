@@ -17,6 +17,7 @@ it, the feature tour and the keyboard shortcuts.
 | [ssh-ports.md](ssh-ports.md) | Links to localhost on an SSH session's remote host, and port forwards: what opens and why |
 | [comparison.md](comparison.md) | How CodeShellManager compares with other multi-agent desktop tools |
 | [../CHANGELOG.md](../CHANGELOG.md) | What changed in each release |
+| [release-notes/](release-notes/) | The notes published with each 2.x release |
 
 ## Writing add-ons
 
