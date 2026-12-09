@@ -107,6 +107,8 @@ Except `brew uninstall --zap`, none of these delete your data. To remove it too:
 
 ## Known differences from Windows
 
-The macOS build is newer than the Windows one. The open items (keyboard handling with Option and
-Cmd, fallback fonts for emoji and CJK, the shutdown on Cmd+Q) are listed in
+The macOS build is newer than the Windows one. Option types the characters your keyboard layout
+puts on it; turn on Settings › Terminal › *Use Option as Meta* for Esc+letter shell shortcuts.
+Cmd+C copies and never interrupts; Ctrl+C sends an interrupt. Clicking a notification does not yet
+open its session. The full list is in
 [distribution.md, "Runtime gaps"](distribution.md#7-runtime-gaps-on-linux-and-macos).

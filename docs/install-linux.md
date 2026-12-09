@@ -46,9 +46,9 @@ chmod +x CodeShellManager-2.0.0-x86_64.AppImage
 - **Updates.** Final releases carry update information: AppImageUpdate, AppImageLauncher and Gear
   Lever can update them to the newest final release, downloading only what changed. Pre-releases
   (`-beta`, `-rc`) carry none: replace the file by hand.
-- **Agents (MCP).** `csm setup` records the path of the `csm` it runs as. Inside an AppImage that
-  is a temporary mount point that changes on every start, so registrations made from the AppImage
-  break. For MCP use, prefer the .deb, the .rpm, the tarball or the AUR package.
+- **Agents (MCP).** `csm setup` run from the AppImage (`./CodeShellManager.AppImage csm setup`)
+  records the AppImage file itself (`<file>.AppImage csm mcp`), so registrations keep working as
+  long as the file stays where it is. Move it, and run `csm setup` again.
 
 ## Debian and Ubuntu (.deb)
 
@@ -154,10 +154,9 @@ If you registered `csm` with an agent (`csm setup`), remove that registration in
 
 ## Desktop notes
 
-- **Wayland and X11.** The app runs on both. On Wayland it does not yet tell the compositor its
-  app id, so GNOME and KDE may show a generic icon in the dock and not match the window to its
-  menu entry. Starting it with `WAYLAND_DISPLAY= codeshell` makes it use X11 (XWayland), where the
-  window matches the menu entry (`StartupWMClass=codeshell`).
+- **Wayland and X11.** The app runs on both. On Wayland the window's app id is
+  `ai.umage.CodeShellManager`; on X11 its class is `codeshell`. Either way GNOME and KDE match it to
+  the menu entry and show the app's icon.
 - **Graphics.** The app draws with the GPU: Vulkan when it is available, otherwise OpenGL (EGL).
   If the window stays blank, install your distribution's Vulkan loader and Mesa Vulkan drivers
   (Debian/Ubuntu: `libvulkan1 mesa-vulkan-drivers`; Fedora: `vulkan-loader mesa-vulkan-drivers`;

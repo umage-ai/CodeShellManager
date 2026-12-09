@@ -9,7 +9,7 @@ Icon=ai.umage.CodeShellManager
 Terminal=false
 Categories=Development;
 Keywords=terminal;shell;console;claude;codex;gemini;agent;mcp;session;
-# winit names the X11 window class after the executable. On Wayland the window has no app id
-# yet (see docs/distribution.md, "Runtime gaps"), so the shell may not match it to this file.
+# winit names the X11 window class after the executable (codeshell). On Wayland the window's
+# app id is ai.umage.CodeShellManager, the name of this file, so the shell matches it either way.
 StartupWMClass=codeshell
 StartupNotify=true

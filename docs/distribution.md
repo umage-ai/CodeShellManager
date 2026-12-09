@@ -324,9 +324,8 @@ from the user's PATH, reads `~/.claude`, and serves the `csm` CLI over a socket 
   `--appimage-extract-and-run` works (install-linux.md says so).
 - The AppImage sets no `LD_LIBRARY_PATH`, on purpose: the shells the app starts must not inherit
   one.
-- `csm setup` writes the absolute path of `csm` into MCP client configs. In an AppImage that path
-  is a temporary mount (see runtime gap 7). Until that is fixed, the AppImage is less suited to
-  MCP use than the .deb, the .rpm or the tarball.
+- `csm setup` writes the absolute path of `csm` into MCP client configs. Run from an AppImage it
+  records the AppImage file with the arguments `csm mcp` (the mount point changes on every start).
 
 ## 5. Names and IDs
 
@@ -381,86 +380,71 @@ What Allan creates, in this order:
 
 The packages build, and sessions start (`$SHELL -l -i -c`, process-group kill, `xdg-open`/`open`,
 editor detection, `dirs`-based config paths and the IPC socket in a 0700 directory all have
-Unix paths). These items still make a Unix build worse than the Windows one. Paths are relative to
-the repository root. Some are fixed on this branch: marked *fixed*. Line numbers may have moved;
-the file and function names are the reference.
+Unix paths). The gaps found in November 2026 are fixed in code (December 2026; see the CHANGELOG,
+"macOS and Linux: runtime fixes"). They were checked with tests on Windows and with `cargo check`
+and clippy for `aarch64-apple-darwin` and `x86_64-unknown-linux-gnu`, not yet on a real Mac or
+Linux desktop: the manual checks are below.
 
-**Blockers for a public release**
+**Fixed**
 
-1. **macOS: Option key.** `crates/csm-ui/src/terminal/view.rs:206-209` and `:515-520` drop text
-   typed with Option held, and send Option+letter as ESC+letter.
-   - On German, Nordic and French Mac layouts, `@ [ ] { } | \ ~` need Option, so they cannot be
-     typed.
-   - Fix: on macOS, treat Option as a text modifier, with an "Option as Meta" setting.
-2. *(fixed)* **Process add-ons not found beside the app.** `crates/csm-engine/src/proc.rs`
-   `spawn_piped` passed a bare `csm-review` to exec, which searches only PATH on Unix. It now
-   looks in the app's folder first.
-3. **macOS: Cmd+Q, Dock Quit and logout skip the shutdown.** winit's default menu calls
-   `terminate:`, so `main.rs:447-452` (`ipc.shutdown()`, `engine.shutdown()`) never runs, and the
-   debounced state save can be lost. Fix: flush in `WithMonitors::exiting`
-   (`apps/codeshell/src/main.rs:289`), or replace the app menu.
-4. **macOS: Cmd+C with no selection sends ^C** (`crates/csm-ui/src/terminal/view.rs:530-536`),
-   interrupting Claude. On macOS only Ctrl+C should send ^C.
+| # | Gap | Where now |
+|---|---|---|
+| 1 | macOS: Option typed nothing on German, Nordic and French layouts | Option types text; setting `OptionAsMeta` (off) gives Esc+letter (`csm-ui` terminal view, `keys`) |
+| 2 | Process add-ons not found beside the app | `crates/csm-engine/src/proc.rs` |
+| 3 | macOS: Cmd+Q, Dock Quit and logout skipped the shutdown | a run-once shutdown called from `WithMonitors::exiting` and after the loop (`apps/codeshell/src/main.rs`) |
+| 4 | macOS: Cmd+C with no selection sent ^C | only Ctrl+C sends ^C on macOS (`csm-ui` terminal view) |
+| 5 | No emoji or CJK fallback fonts | per-OS lists (`crates/csm-ui/src/terminal/fonts.rs`) |
+| 6 | macOS: no `LANG` for sessions | `csm_core::session_env::locale_default` |
+| 7 | Paths through `current_exe` that move (AppImage, translocated .app) | `csm-setup` plan, `autostart::current_program` |
+| 8 | `csm --start` could not find the app | AppImage, beside `csm`, beside a linked `csm`, `/Applications` and `~/Applications` (`csm-mcp` `ipc_client`) |
+| 9 | Runtime dir mismatch (sudo, cron, ssh) | `RuntimeDir::resolve_all` (`vendor/craft-ipc`, see its `CSM_PATCH.md`) |
+| 10 | Single-instance guard | `csm_mcp::activate_running` (two launches at the same moment can still both start) |
+| 11 | PowerShell run mode without `pwsh` | falls back to `$SHELL -lc` |
+| 12 | Wayland: no app id | `ai.umage.CodeShellManager` on Wayland; X11 keeps the class `codeshell` for `StartupWMClass` |
+| 14, 15 | Windows defaults and WSL on Unix | per-OS launch defaults; WSL only on Windows |
+| 16 | Close-to-tray on Linux | hidden where there is no tray |
+| 17 | macOS notifications under another app's name | sent with the bundle's `CFBundleIdentifier` |
+| 18 | Folder comparisons ignored case | `csm_core::folder_key`: case-insensitive only on Windows |
+| 19 | Shortcut labels said Ctrl on macOS | `keys::os_label`: Cmd and Option on macOS |
 
-**Degraded**
+**Still open**
 
-5. **No emoji or CJK fallback fonts.** `crates/csm-ui/src/terminal/fonts.rs:56-64` builds the
-   paths from `WINDIR`. Add per-OS lists: Apple Color Emoji, PingFang and Hiragino on macOS; Noto
-   Color Emoji, Noto Sans CJK and DejaVu on Linux, or ask fontconfig. The primary font, embedded
-   JetBrains Mono, is fine.
-6. **macOS: no `LANG` for sessions.** An app started from Finder has no locale, and
-   `crates/csm-engine/src/lifecycle.rs:612-614` sets only TERM and COLORTERM. Set
-   `LANG=en_US.UTF-8` (or derive it from AppleLocale) when no locale variable is set.
-7. **Paths found through `current_exe` that move.**
-   - In an AppImage, `csm setup` (`crates/csm-setup/src/plan.rs:113-118`) records a temporary
-     `/tmp/.mount_*` path.
-   - The same happens for a translocated .app (one run from Downloads without being moved).
-   - Prefer `$APPIMAGE`, or a stable install path.
-   - The samples lookup (`crates/csm-engine/src/state.rs`) now also checks
-     `Contents/Resources` *(fixed)*.
-8. *(fixed)* **`csm --start` finds the app beside `csm`** (`crates/csm-mcp/src/ipc_client.rs`,
-   `sibling_app`) before looking on PATH, so the .app bundle's name no longer matters.
-9. **Runtime dir mismatch.** `vendor/craft-ipc/src/discovery/dir.rs:122-128` uses
-   `$XDG_RUNTIME_DIR`/`$TMPDIR`. A `csm` started without that variable (sudo, cron, some ssh
-   sessions) looks in `/tmp/craft-<euid>` and reports "not running". Probe both locations.
-10. **Single-instance guard** *(fixed)*. A second launch asks a running app on the same state
-    file (found through its IPC record and `app_info`, `--clean` excluded) to show its window
-    (`app.activate`) and exits (`csm_mcp::activate_running`). Two launches at the very same
-    moment can still both start; nothing locks the state file.
-    `codeshell --open-folder <dir>` (Explorer's right-click entry) takes the same path, but hands the
-    folder to the running app through the `session_new_dialog` tool (`csm_mcp::open_folder_in_running`)
-    instead of `app.activate`; the app opens the New session dialog on it and starts nothing.
-11. **PowerShell run mode on Unix.** `crates/csm-engine/src/runs/mod.rs:239-243` and `:339` spawn
-    `pwsh`. Hide the mode, or fall back to `$SHELL -lc`.
-12. **Wayland: no app id.** `apps/codeshell/src/main.rs:383-388` sets no `with_app_id`, and the
-    `wayland` feature of eframe/egui-winit is not enabled (only winit's own is, through
-    accesskit_winit), so an app id would be ignored anyway.
-    - Effect: GNOME and KDE on Wayland show a generic icon and do not match the `.desktop` file.
-      X11 works through `StartupWMClass=codeshell`.
-    - Fix: enable eframe's `wayland` and `x11` features and set
-      `.with_app_id("ai.umage.CodeShellManager")`.
-13. **Wayland: `csm` activate cannot raise the window.** It passes no XDG activation token
-    (`crates/csm-mcp/src/ipc_server.rs:161`).
+- **Notification click-through on macOS and Linux:** clicking a notification does not open its
+  session (it would need a blocking wait per notification).
+- **Wayland: `csm` activate cannot raise the window**: no XDG activation token
+  (`crates/csm-mcp/src/ipc_server.rs`).
+- **Apple Color Emoji is about 180 MB** and is read whole at start when present; watch the memory
+  use on a Mac.
+- **Folder picker on Linux needs `xdg-desktop-portal`** (rfd's portal backend). Most desktops
+  have it. A bare window manager may not.
+- **Secret storage on Linux needs a Secret Service** (gnome-keyring or KWallet). The .deb
+  recommends one.
 
-**Cosmetic**
+**Manual checks (needs a Mac and a Linux desktop)**
 
-14. *(fixed)* **Launch-command defaults are per OS** (`default_launch_commands_for` in
-    `crates/csm-core/src/models/app_state.rs`; see Platform differences below).
-15. *(fixed)* **WSL is offered only on Windows**, and a WSL session refuses to start elsewhere
-    (see Platform differences below).
-16. **No Linux tray.** `apps/codeshell/src/tray.rs:121-129` has no Linux tray, so close-to-tray is
-    silently off. Hide the setting.
-17. **Notifications.** `apps/codeshell/src/os_notify.rs:101-114` sets no macOS bundle id
-    (notifications may show as another app's) and has no click-through.
-18. **Folder comparisons ignore case.** `crates/csm-engine/src/tools/sessions.rs:617`, `:664-665`
-    and `crates/csm-ui/src/git_model.rs:130` lowercase folders (and the latter turns `/` into
-    `\`). Linux file systems are case-sensitive.
-19. **Shortcut labels say "Ctrl+…" on macOS.** The bindings use Command correctly; only the text
-    is wrong (e.g. `crates/csm-ui/src/inspector.rs:35`).
-20. **Folder picker on Linux needs `xdg-desktop-portal`** (rfd's portal backend). Most desktops
-    have it. A bare window manager may not.
-21. **Secret storage on Linux needs a Secret Service** (gnome-keyring or KWallet). The .deb
-    recommends one.
+1. Mac, German layout: Option+L types `@`, Option+5/6 type `[`/`]`. With *Use Option as Meta* on,
+   Option+B moves back a word in zsh.
+2. Mac, Claude running: Cmd+C with nothing selected leaves it running; Ctrl+C interrupts it;
+   Cmd+C copies a selection.
+3. Mac: `echo 😀 漢字 한글 ✓` draws correctly; note the memory use in Activity Monitor.
+4. Mac: start with `--config-dir <tmp>` (not `--clean`, which saves nothing), add a session,
+   Cmd+Q at once, relaunch: the session is there. Same with Quit from the Dock.
+5. Mac, started from Finder: `locale` in a session shows `en_US.UTF-8`.
+6. Mac: Settings › Send a test notification shows CodeShellManager's name and icon.
+7. Mac: run the app from Downloads without moving it; `csm setup` asks to move it to
+   Applications; after moving, it records `/Applications/...`.
+8. Mac: with the app closed, `csm --start` works from the bundle and from a symlink in
+   `/usr/local/bin`.
+9. Mac: tooltips, F1 help and Settings › Keyboard say Cmd and Option.
+10. Linux, GNOME or KDE on Wayland: the window shows the app's icon and can be pinned; on X11 it
+    still matches the `.desktop` file.
+11. Linux AppImage: `./CodeShellManager.AppImage csm setup` records the AppImage; with the app
+    closed, `./CodeShellManager.AppImage csm --start` starts it.
+12. Linux: with the app running, `env -u XDG_RUNTIME_DIR csm app_info` finds it (macOS:
+    `env -u TMPDIR`).
+13. Linux without `pwsh`: a PowerShell-mode run command such as `ls` runs through the login shell.
+14. Linux: sessions in `~/Src` and `~/src` get separate worktree lists.
+15. Linux: emoji and CJK draw with the Noto fonts installed; Settings shows no tray options.
 
 ## 8. Decisions
 
@@ -489,8 +473,7 @@ Still open:
 
 1. **apt/dnf repository hosting:** GitHub Pages (free, self-managed with `reprepro`/`createrepo`)
    or Cloudsmith (free OSS tier, hosted)? And when: at the first requests for automatic updates?
-2. **Which runtime gaps block announcing macOS and Linux?** Suggestion: 1, 3, 4, 5 and 6 before
-   announcing macOS; 12 and 14 before announcing Linux.
+2. **Who runs the manual checks** in section 7 on a Mac and a Linux desktop before the release?
 3. **Reserve the Snap name** (free, no commitment)?
 4. **npm trusted publishing** (OIDC) instead of `NPM_TOKEN` once the packages exist?
 
