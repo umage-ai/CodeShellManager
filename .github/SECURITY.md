@@ -8,7 +8,8 @@ state in the user's app-data folder (`%AppData%\CodeShellManager2` and
 ## What uses the network
 
 - **Local control channel (always).** The `csm` command line and the `csm mcp` server talk to the
-  running app over a loopback connection, authenticated with a token written per launch to the
+  running app over a local connection (a named pipe or loopback TCP on Windows, a Unix socket in
+  a private folder on Linux and macOS), authenticated with a token written per launch to the
   user's runtime folder. By default nothing listens on other interfaces.
 - **Remote access (off until the person turns it on).** Only the person at the app can turn it on
   or pair a device; no agent, MCP client, `csm` command or paired device can. When it is on, the
@@ -51,13 +52,14 @@ state in the user's app-data folder (`%AppData%\CodeShellManager2` and
 
 ## Supported versions
 
-Only the latest published release is supported. See the
-[Releases](https://github.com/umage-ai/CodeShellManager/releases) page.
+Only the newest 2.x release is supported, or, before 2.0.0 is final, the newest 2.0.0 release
+candidate. See the [Releases](https://github.com/umage-ai/CodeShellManager/releases) page.
 
 | Version | Supported |
 | --- | --- |
-| Latest release | Yes |
-| Older releases | No |
+| Newest 2.x release (and 2.0.0 release candidates until 2.0.0) | Yes |
+| Older 2.x releases, betas and dev builds | No |
+| 0.x (the WPF app) | No |
 
 If you're on an older version, please reproduce on the latest release before reporting.
 
