@@ -47,6 +47,9 @@ replaces 0.x: winget and Chocolatey upgrade it like any other release.
 - **Linux on Wayland: the window has an app id.** GNOME and KDE showed a generic icon and could
   not pin the app, because the window did not say which `.desktop` file it belongs to. On Wayland
   it is now `ai.umage.CodeShellManager`; on X11 the window class stays `codeshell`.
+- **macOS: notifications come from CodeShellManager.** They were sent without the app's bundle
+  id, so the notification centre could show them under another app's name and icon. Clicking one
+  still does not open its session on macOS and Linux.
 
 ### Upgrade from 0.x: the first start uses the 0.x theme
 

@@ -11,7 +11,9 @@
 //!   dev build has no shortcut, so it falls back to PowerShell's id and the header reads
 //!   "Windows PowerShell". The sound is the system's default notification sound, or none.
 //! - macOS and Linux: `notify-rust` (the notification centre; the freedesktop D-Bus service).
-//!   No click-through.
+//!   No click-through. On macOS the notifications are sent as the app's own bundle
+//!   (`CFBundleIdentifier` of the .app it runs from, else [`MAC_BUNDLE_ID`]); without that the
+//!   notification centre shows them as another app's.
 
 use std::sync::Arc;
 use std::sync::mpsc::{self, Sender};
@@ -33,6 +35,8 @@ impl OsNotifier {
         let worker = std::thread::Builder::new().name("os-notify".into()).spawn(move || {
             // Read on the worker, never on the UI thread (a file read).
             let app_id = installed_app_id();
+            #[cfg(target_os = "macos")]
+            mac_identity();
             for n in rx {
                 show(&n, app_id.as_deref(), &clicked, &wake);
             }
@@ -54,6 +58,30 @@ impl OsNotifier {
             log::warn!("notifications: the worker is gone");
         }
     }
+}
+
+/// The bundle id in `installer/macos/Info.plist`.
+#[cfg(any(target_os = "macos", test))]
+const MAC_BUNDLE_ID: &str = "ai.umage.CodeShellManager";
+
+/// macOS: send notifications as this app (its bundle id, from the `Info.plist` of the .app the exe
+/// runs from; [`MAC_BUNDLE_ID`] for a bare binary). Once per process; on the worker (a file read).
+#[cfg(target_os = "macos")]
+fn mac_identity() {
+    let plist = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.parent()?.join("Info.plist")));
+    let id = plist.and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| bundle_id(&t)).unwrap_or_else(|| MAC_BUNDLE_ID.to_owned());
+    if let Err(e) = notify_rust::set_application(&id) {
+        log::warn!("notifications: could not send them as {id}: {e}");
+    }
+}
+
+/// `CFBundleIdentifier` from an XML property list: the `<string>` after its `<key>`, checked as
+/// [`parse_app_id`] checks an id (letters, digits, `.`, `-`, `_`).
+#[cfg(any(target_os = "macos", test))]
+fn bundle_id(plist: &str) -> Option<String> {
+    let after = plist.split_once("<key>CFBundleIdentifier</key>")?.1.trim_start();
+    let value = after.strip_prefix("<string>")?.split_once("</string>")?.0;
+    parse_app_id(value)
 }
 
 /// The file the MSI installs beside the exe, holding the AppUserModelID its shortcut carries.
@@ -116,7 +144,15 @@ fn show(n: &Notification, _app_id: Option<&str>, _clicked: &Sender<String>, _wak
 
 #[cfg(test)]
 mod tests {
-    use super::parse_app_id;
+    use super::{MAC_BUNDLE_ID, bundle_id, parse_app_id};
+
+    #[test]
+    fn the_bundle_id_comes_from_the_app_info_plist() {
+        let plist = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../installer/macos/Info.plist")).unwrap();
+        assert_eq!(bundle_id(&plist).as_deref(), Some(MAC_BUNDLE_ID));
+        assert_eq!(bundle_id("<key>CFBundleIdentifier</key>\n  <string>a.b c</string>"), None);
+        assert_eq!(bundle_id("<key>CFBundleName</key><string>x</string>"), None);
+    }
 
     #[test]
     fn the_installed_app_id_is_one_plain_line_or_nothing() {
