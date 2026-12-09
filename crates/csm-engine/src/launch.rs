@@ -590,6 +590,7 @@ mod tests {
         assert!(wsl_unavailable(SessionKind::Ssh, false).is_none());
     }
 
+    #[cfg(windows)]
     fn wsl_session_no_probe(folder: &str) -> ShellSession {
         wsl_session(&wsl(folder)).unwrap()
     }
