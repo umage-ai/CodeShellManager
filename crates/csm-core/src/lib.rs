@@ -23,6 +23,7 @@ pub mod color;
 pub mod diff;
 pub mod dropped_paths;
 pub mod exit_explain;
+pub mod folder_key;
 pub mod keymap;
 pub mod look;
 pub mod models;

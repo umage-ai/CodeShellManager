@@ -50,6 +50,10 @@ replaces 0.x: winget and Chocolatey upgrade it like any other release.
 - **macOS: notifications come from CodeShellManager.** They were sent without the app's bundle
   id, so the notification centre could show them under another app's name and icon. Clicking one
   still does not open its session on macOS and Linux.
+- **Linux and macOS: folders that differ only in case are different folders.** Folder comparisons
+  ignored case everywhere (and turned `/` into `\`), so `~/Src` and `~/src` counted as one folder
+  for worktree lists and for keeping a session's Claude conversation when its folder was edited.
+  Only Windows ignores case now.
 
 ### Upgrade from 0.x: the first start uses the 0.x theme
 

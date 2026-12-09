@@ -735,7 +735,7 @@ fn launch_fields(s: &ShellSession) -> (SessionKind, String, String, String, Stri
         s.kind,
         s.command.clone(),
         s.args.clone(),
-        s.working_folder.trim_end_matches(['/', '\\']).to_lowercase(),
+        csm_core::folder_key::folder_key(&s.working_folder),
         s.ssh_user.clone(),
         s.ssh_host.clone(),
         s.ssh_port,
@@ -785,8 +785,9 @@ fn session_edit(ctx: &mut Ctx<'_>, params: Value) -> Reply {
         || old.ssh_remote_argv != s.ssh_remote_argv;
     // Another folder, kind or program: the stored Claude conversation is not this session's any
     // more (`claude --resume` looks conversations up by folder).
-    if (s.kind, s.command.to_lowercase(), s.working_folder.trim_end_matches(['/', '\\']).to_lowercase())
-        != (old.kind, old.command.to_lowercase(), old.working_folder.trim_end_matches(['/', '\\']).to_lowercase())
+    // Folders compare as the file system does: case-insensitive on Windows only.
+    if (s.kind, s.command.to_lowercase(), csm_core::folder_key::folder_key(&s.working_folder))
+        != (old.kind, old.command.to_lowercase(), csm_core::folder_key::folder_key(&old.working_folder))
     {
         s.claude_session_id = None;
         s.remote_control_was_on = false;
