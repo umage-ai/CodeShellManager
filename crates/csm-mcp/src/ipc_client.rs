@@ -188,21 +188,15 @@ impl RemoteBackend {
         RemoteBackend { options, client: None }
     }
 
-    fn runtime(&self) -> Result<RuntimeDir, BridgeError> {
-        match &self.options.runtime {
-            Some(d) => Ok(d.clone()),
-            None => RuntimeDir::resolve().map_err(|e| unreachable("could not open the runtime directory", &e)),
-        }
+    /// The published instances: in the given runtime directory, or in every one this user's app
+    /// may use ([`scan_runtime`]).
+    fn scan(&self) -> Result<Vec<InstanceRecord>, BridgeError> {
+        scan_runtime(self.options.runtime.as_ref())
     }
 
     /// The newest live instance, started first when allowed.
     fn find_record(&self) -> Result<InstanceRecord, BridgeError> {
-        let dir = self.runtime()?;
-        let found: Vec<InstanceRecord> = Discovery::scan(&dir)
-            .map_err(|e| unreachable("could not look for CodeShellManager", &e))?
-            .into_iter()
-            .filter(|r| r.app == APP_ID)
-            .collect();
+        let found: Vec<InstanceRecord> = self.scan()?.into_iter().filter(|r| r.app == APP_ID).collect();
         let default_state = match &self.options.default_state {
             Some(p) => Some(p.clone()),
             None => csm_engine::persist::default_state_path(),
@@ -255,8 +249,7 @@ impl RemoteBackend {
     /// Whether the instance we are connected to is still published. Asking the dead pipe instead
     /// would block for craft-ipc's whole reply deadline (60 s) on Windows.
     fn still_published(&self, instance: &str) -> bool {
-        let Ok(dir) = self.runtime() else { return false };
-        Discovery::scan(&dir).is_ok_and(|all| all.iter().any(|r| r.app == APP_ID && r.instance == instance))
+        self.scan().is_ok_and(|all| all.iter().any(|r| r.app == APP_ID && r.instance == instance))
     }
 
     /// The connection, re-made when the app it belonged to is gone (it restarted or quit).
@@ -311,14 +304,35 @@ impl RemoteBackend {
 /// their pids, sorted. For `csm doctor`: it shows which channel's app is up when this build
 /// looks for another one.
 pub fn published_apps(runtime: Option<&RuntimeDir>) -> Result<Vec<(String, u32)>, BridgeError> {
-    let dir = match runtime {
-        Some(d) => d.clone(),
-        None => RuntimeDir::resolve().map_err(|e| unreachable("could not open the runtime directory", &e))?,
-    };
-    let mut all: Vec<(String, u32)> =
-        Discovery::scan(&dir).map_err(|e| unreachable("could not look for CodeShellManager", &e))?.into_iter().map(|r| (r.app, r.pid)).collect();
+    let mut all: Vec<(String, u32)> = scan_runtime(runtime)?.into_iter().map(|r| (r.app, r.pid)).collect();
     all.sort();
     Ok(all)
+}
+
+/// The instances published in `runtime`, or with none given in every runtime directory this
+/// user's apps may use (`RuntimeDir::resolve_all`: on Linux and macOS it depends on a variable a
+/// `csm` started by sudo, cron or ssh may not have). An instance seen twice counts once.
+fn scan_runtime(runtime: Option<&RuntimeDir>) -> Result<Vec<InstanceRecord>, BridgeError> {
+    let dirs = match runtime {
+        Some(d) => vec![d.clone()],
+        None => RuntimeDir::resolve_all().map_err(|e| unreachable("could not open the runtime directory", &e))?,
+    };
+    let mut out: Vec<InstanceRecord> = Vec::new();
+    for (i, dir) in dirs.iter().enumerate() {
+        match Discovery::scan(dir) {
+            Ok(found) => {
+                for r in found {
+                    if !out.iter().any(|o| o.app == r.app && o.pid == r.pid && o.instance == r.instance) {
+                        out.push(r);
+                    }
+                }
+            }
+            // The usual directory must be readable; another one that is not is only skipped.
+            Err(e) if i == 0 => return Err(unreachable("could not look for CodeShellManager", &e)),
+            Err(_) => {}
+        }
+    }
+    Ok(out)
 }
 
 /// A second launch of the app: when this user's app already runs on the same state file (and is not
@@ -336,9 +350,7 @@ pub fn activate_running(options: RemoteOptions, state_path: &std::path::Path) ->
 /// on another file (a second launch would share `state.json` with the app it finds, no other).
 fn running_on(options: RemoteOptions, state_path: &std::path::Path) -> Result<Option<RemoteBackend>, BridgeError> {
     let b = RemoteBackend::new(RemoteOptions { start: false, instance: Some(state_path.display().to_string()), ..options });
-    let dir = b.runtime()?;
-    let found: Vec<InstanceRecord> =
-        Discovery::scan(&dir).map_err(|e| unreachable("could not look for CodeShellManager", &e))?.into_iter().filter(|r| r.app == APP_ID && !is_clean(r)).collect();
+    let found: Vec<InstanceRecord> = b.scan()?.into_iter().filter(|r| r.app == APP_ID && !is_clean(r)).collect();
     Ok(pick_instance(found, &state_path.display().to_string()).map(|_| b))
 }
 

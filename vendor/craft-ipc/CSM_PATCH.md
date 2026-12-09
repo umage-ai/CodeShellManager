@@ -30,3 +30,14 @@ permissions with one entry for the process's own SID (`whoami /user`, then `icac
 /grant:r *SID:(OI)(CI)F`, both by their System32 path, no shell, no console window). Best effort: on
 any failure the inherited ACL stays. A folder that already exists is left as it is. Search
 `CSM_PATCH (SEC-64)` in `src/discovery/dir.rs`. Drop it together with the first patch.
+
+## Third patch: a client probes both runtime directories (Linux, macOS)
+
+The runtime directory is `$XDG_RUNTIME_DIR/craft` (Linux) or `$TMPDIR/craft` (macOS), else
+`/tmp/craft-<euid>`. A `csm` started without the variable (sudo, cron, some ssh sessions) looked
+only in `/tmp/craft-<euid>` and reported a running app as not running. `RuntimeDir::resolve_all`
+returns the usual directory and, when it exists and passes the same ownership and mode checks, the
+other one: `/tmp/craft-<euid>` when the variable is set; else `/run/user/<euid>/craft` (Linux) or
+`$(getconf DARWIN_USER_TEMP_DIR)craft` (macOS). `csm-mcp` scans all of them. Search
+`CSM_PATCH (runtime-dir probe)` in `src/discovery/dir.rs`. Its unit test cannot run here: the
+crate's tests need the `jsonschema` dev-dependency, which the workspace does not carry.

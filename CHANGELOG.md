@@ -38,6 +38,9 @@ replaces 0.x: winget and Chocolatey upgrade it like any other release.
   bundle is `CodeShellManager.app`. It now tries, in order: the AppImage `csm` runs from, the app
   beside `csm`, the app beside the file a linked `csm` points to, and on macOS
   `CodeShellManager.app` in `/Applications` and `~/Applications`.
+- **`csm` finds the running app when started by sudo, cron or ssh.** On Linux and macOS the app
+  publishes where `XDG_RUNTIME_DIR` or `TMPDIR` points; a `csm` without that variable looked only
+  in `/tmp/craft-<uid>` and said the app was not running. It now looks in both places.
 
 ### Upgrade from 0.x: the first start uses the 0.x theme
 

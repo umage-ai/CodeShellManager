@@ -32,6 +32,20 @@ impl RuntimeDir {
         Self::at(path)
     }
 
+    /// CSM_PATCH (runtime-dir probe): [`Self::resolve`], then the other directory this user's
+    /// apps may publish in, when it exists and passes the same checks. The directory depends on
+    /// `$XDG_RUNTIME_DIR` (Linux) or `$TMPDIR` (macOS), which a client started by sudo, cron or
+    /// some ssh sessions lacks while the desktop app has it (or the other way round); a client
+    /// that scans only its own directory reports a running app as not running.
+    pub fn resolve_all() -> Result<Vec<Self>, LinkError> {
+        let main = Self::resolve()?;
+        #[cfg(unix)]
+        let other = other_runtime_path().filter(|o| *o != main.path && o.is_dir()).and_then(|o| Self::at(o).ok());
+        #[cfg(not(unix))]
+        let other = None;
+        Ok(std::iter::once(main).chain(other).collect())
+    }
+
     /// Use `path` as the runtime directory. Tests use this so they do not touch
     /// the real `$XDG_RUNTIME_DIR/craft`.
     pub fn at(path: impl Into<PathBuf>) -> Result<Self, LinkError> {
@@ -119,6 +133,53 @@ fn probe_euid(dir: &Path) -> Result<u32, LinkError> {
     drop(file);
     let _ = std::fs::remove_file(&path);
     Ok(uid?)
+}
+
+/// CSM_PATCH (runtime-dir probe): the directory [`runtime_path`] would pick with the variable
+/// (`$XDG_RUNTIME_DIR`, `$TMPDIR`) the other way round.
+#[cfg(unix)]
+fn other_runtime_path() -> Option<PathBuf> {
+    let euid = current_euid().ok()?;
+    #[cfg(target_os = "linux")]
+    {
+        let var = std::env::var_os("XDG_RUNTIME_DIR");
+        // systemd-logind's per-user directory, which a desktop session's XDG_RUNTIME_DIR names.
+        alternate_runtime_path(var.as_deref(), euid, || Some(PathBuf::from(format!("/run/user/{euid}"))))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let var = std::env::var_os("TMPDIR");
+        alternate_runtime_path(var.as_deref(), euid, darwin_user_temp_dir)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = euid;
+        None
+    }
+}
+
+/// CSM_PATCH (runtime-dir probe). With the variable set (absolute, not empty), the fallback
+/// `/tmp/craft-<euid>`; without it, `<user_dir>/craft`, where `user_dir` is the per-user
+/// directory the variable names in a desktop session. (`has_root` is `is_absolute` on Unix.)
+#[cfg(any(unix, test))]
+fn alternate_runtime_path(var: Option<&std::ffi::OsStr>, euid: u32, user_dir: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
+    let set = var.is_some_and(|v| !v.is_empty() && Path::new(v).has_root());
+    if set { Some(PathBuf::from(format!("/tmp/craft-{euid}"))) } else { user_dir().filter(|d| d.has_root()).map(|d| d.join("craft")) }
+}
+
+/// CSM_PATCH (runtime-dir probe). macOS: the per-user temporary directory (`$TMPDIR` of a login
+/// session), from `/usr/bin/getconf DARWIN_USER_TEMP_DIR` (by its full path, no shell).
+#[cfg(target_os = "macos")]
+fn darwin_user_temp_dir() -> Option<PathBuf> {
+    let out = std::process::Command::new("/usr/bin/getconf")
+        .arg("DARWIN_USER_TEMP_DIR")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    let dir = text.trim();
+    (out.status.success() && !dir.is_empty()).then(|| PathBuf::from(dir))
 }
 
 fn runtime_path() -> Result<PathBuf, LinkError> {
@@ -327,6 +388,20 @@ mod tests {
         assert!(RuntimeDir::at(&link).is_err());
         let _ = std::fs::remove_file(&link);
         let _ = std::fs::remove_dir_all(&real);
+    }
+
+    #[test]
+    fn the_other_runtime_dir_is_the_fallback_or_the_session_dir() {
+        use std::ffi::OsStr;
+        let session = || Some(PathBuf::from("/run/user/1000"));
+        // Variable set: the client also looks where a process without it publishes.
+        assert_eq!(alternate_runtime_path(Some(OsStr::new("/run/user/1000")), 1000, session), Some(PathBuf::from("/tmp/craft-1000")));
+        // Variable missing, empty or relative: the session directory.
+        for var in [None, Some(OsStr::new("")), Some(OsStr::new("rel"))] {
+            assert_eq!(alternate_runtime_path(var, 1000, session), Some(PathBuf::from("/run/user/1000").join("craft")), "{var:?}");
+        }
+        assert_eq!(alternate_runtime_path(None, 1000, || None), None);
+        assert_eq!(alternate_runtime_path(None, 1000, || Some(PathBuf::from("rel"))), None);
     }
 
     #[cfg(target_os = "linux")]
