@@ -333,7 +333,7 @@ fn help(ctx: &egui::Context, keymap: &Keymap, actions: &mut Vec<Action>) {
             });
             ui.add_space(space::SM);
             ui.label(
-                egui::RichText::new("Every command is also in Ctrl+K, by name. Change a chord in Settings, Keyboard.")
+                egui::RichText::new(crate::keys::os_label("Every command is also in Ctrl+K, by name. Change a chord in Settings, Keyboard."))
                     .font(theme::regular(text::CAPTION))
                     .color(t.muted),
             );

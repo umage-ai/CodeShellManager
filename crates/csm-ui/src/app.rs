@@ -387,6 +387,8 @@ pub struct Prefs {
     pub clean_claude_copies: bool,
     /// `ShiftEnterNewline`: Shift+Enter in a terminal inserts a newline (on by default).
     pub shift_enter_newline: bool,
+    /// `OptionAsMeta` (macOS): Option+letter sends ESC+letter (off by default).
+    pub option_as_meta: bool,
     /// The keyboard map: the defaults with the person's overrides (`keymap_*` tools, `csm_core::keymap`).
     pub keymap: csm_core::keymap::Keymap,
 }
@@ -409,6 +411,7 @@ impl Default for Prefs {
             tray_notice_shown: false,
             clean_claude_copies: true,
             shift_enter_newline: true,
+            option_as_meta: false,
             keymap: csm_core::keymap::Keymap::default(),
         }
     }
@@ -765,6 +768,8 @@ pub struct PaneHost {
     pub clean_claude_copies: bool,
     /// `ShiftEnterNewline`: Shift+Enter in a pane sends a newline key, not Enter.
     pub shift_enter_newline: bool,
+    /// `OptionAsMeta` (macOS): Option+letter in a pane sends ESC+letter.
+    pub option_as_meta: bool,
 }
 
 impl PaneHost {
@@ -864,6 +869,7 @@ impl CsmApp {
                 padding: theme::space::SM,
                 clean_claude_copies: true,
                 shift_enter_newline: true,
+                option_as_meta: false,
             })),
             ui: UiState::default(),
             model,
@@ -986,6 +992,8 @@ impl CsmApp {
     }
 
     fn push_toast(&mut self, ctx: &egui::Context, text: String, error: bool) {
+        // Shortcuts in the text as this OS names them (Cmd on a Mac).
+        let text = crate::keys::os_label(&text).into_owned();
         let now = ctx.input(|i| i.time);
         let secs = if error { theme::timing::ERROR_TOAST_SECS } else { theme::timing::TOAST_SECS };
         self.ui.toasts.retain(|t| t.until > now);
@@ -1334,6 +1342,9 @@ impl CsmApp {
         if let Some(b) = s.bool("ShiftEnterNewline") {
             p.shift_enter_newline = b;
         }
+        if let Some(b) = s.bool("OptionAsMeta") {
+            p.option_as_meta = b;
+        }
         // The keyboard map follows the overrides the engine saved (a damaged entry is left out).
         if let Some(v) = s.values.get("Keymap") {
             p.keymap = csm_core::keymap::Keymap::new(&csm_core::keymap::overrides_from_value(v));
@@ -1488,6 +1499,7 @@ impl CsmApp {
         host.padding = self.prefs.terminal_padding;
         host.clean_claude_copies = self.prefs.clean_claude_copies;
         host.shift_enter_newline = self.prefs.shift_enter_newline;
+        host.option_as_meta = self.prefs.option_as_meta;
         if host.renderer.fonts.coverage != want {
             host.renderer.fonts.coverage = want;
             if let Some(atlas) = host.renderer.atlas.as_mut() {

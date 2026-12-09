@@ -135,7 +135,7 @@ fn keyboard(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                     "Press keys…".to_owned()
                 } else {
                     let all: Vec<String> = e.chords().iter().map(ToString::to_string).collect();
-                    if all.is_empty() { "None".to_owned() } else { all.join(" or ") }
+                    if all.is_empty() { "None".to_owned() } else { crate::keys::os_label(&all.join(" or ")).into_owned() }
                 };
                 if widgets::button(ui, ButtonKind::Secondary, None, &shown, None).clicked() {
                     app.ui.settings.keymap_capture = Some(e.id().to_owned());
@@ -149,7 +149,8 @@ fn keyboard(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
 
 pub(crate) fn caption(ui: &mut Ui, s: &str) {
     let t = Tokens::get(ui.ctx());
-    ui.add(egui::Label::new(egui::RichText::new(s).font(theme::regular(text::CAPTION)).color(t.muted)).wrap());
+    let s = crate::keys::os_label(s);
+    ui.add(egui::Label::new(egui::RichText::new(s.as_ref()).font(theme::regular(text::CAPTION)).color(t.muted)).wrap());
 }
 
 pub(crate) fn section(ui: &mut Ui, s: &str) {
@@ -394,9 +395,14 @@ fn notifications(ui: &mut Ui, app: &CsmApp, actions: &mut Vec<Action>) {
         actions,
     );
     bool_setting(ui, app, "ShowNotificationSound", "Play a sound with notifications", "The system's notification sound.", actions);
+    // No tray icon on Linux (or when the OS refused one): no promise about it.
     caption(
         ui,
-        "Never for the session you are looking at, and at most one per session every 5 seconds. The tray icon shows how many sessions need you either way.",
+        if app.background.tray_available {
+            "Never for the session you are looking at, and at most one per session every 5 seconds. The tray icon shows how many sessions need you either way."
+        } else {
+            "Never for the session you are looking at, and at most one per session every 5 seconds."
+        },
     );
     if widgets::button(ui, ButtonKind::Secondary, Some("send"), "Send a test notification", None).clicked() {
         actions.push(Action::Tool("notification_test", json!({})));
@@ -499,6 +505,16 @@ fn appearance(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         "Keeps typing on a new line instead of sending the prompt. cmd.exe may clear the line instead.",
         actions,
     );
+    if cfg!(target_os = "macos") {
+        bool_setting(
+            ui,
+            app,
+            "OptionAsMeta",
+            "Use Option as Meta",
+            "Option+letter sends Esc and the letter, for shortcuts like Option+B in the shell. Off, Option types the characters your keyboard layout puts on it, such as @, [ and {.",
+            actions,
+        );
+    }
     section(ui, "Windows Terminal profiles");
     bool_setting(
         ui,

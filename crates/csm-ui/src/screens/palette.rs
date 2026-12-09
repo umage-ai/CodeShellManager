@@ -2246,7 +2246,10 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
             }
             if !edit {
                 let keep = ui
-                    .add_enabled_ui(can_start, |ui| widgets::button(ui, ButtonKind::Secondary, None, keep_label, None).on_hover_text("Start it and keep this dialog open for the next one (Ctrl+Enter)"))
+                    .add_enabled_ui(can_start, |ui| {
+                        widgets::button(ui, ButtonKind::Secondary, None, keep_label, None)
+                            .on_hover_text(crate::keys::os_label("Start it and keep this dialog open for the next one (Ctrl+Enter)").into_owned())
+                    })
                     .inner;
                 if qstop_at(ui, &keep, keep_first) && can_start {
                     keep_clicked = true;

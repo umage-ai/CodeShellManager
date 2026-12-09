@@ -83,7 +83,7 @@ fn hinted(icon: &'static str, label: impl Into<String>, hint: &str, action: Acti
 
 /// The first chord of an action in the keyboard map, as a menu hint ("" when it has none).
 fn chord_hint(keys: &Keymap, id: &str) -> String {
-    keys.label(id).unwrap_or_default()
+    keys.label(id).map(|l| crate::keys::os_label(&l).into_owned()).unwrap_or_default()
 }
 
 fn tool(id: &'static str, params: serde_json::Value) -> Action {

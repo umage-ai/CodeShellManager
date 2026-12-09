@@ -361,7 +361,7 @@ fn empty_scope(ui: &mut Ui, model: &UiModel, scope: &Scope) {
     };
     ui.horizontal(|ui| {
         ui.add_space(space::XS + space::XXS);
-        ui.add(egui::Label::new(egui::RichText::new(msg).color(t.muted).size(text::CAPTION)).wrap());
+        ui.add(egui::Label::new(egui::RichText::new(crate::keys::os_label(msg)).color(t.muted).size(text::CAPTION)).wrap());
     });
 }
 
@@ -1182,6 +1182,7 @@ fn row_at(ui: &mut Ui, app: &mut CsmApp, s: &SessionView, nested: bool, actions:
         Some(c) => format!("{tip}\n{}", super::usage::chip_tooltip(c)),
         None => tip,
     };
+    let tip = crate::keys::os_label(&tip).into_owned();
     let resp = if app.ui.drags.row.is_some() { resp } else { resp.on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand) };
     if resp.clicked() {
         // Ctrl/Shift drive the multi-selection instead of focusing (C# MouseLeftButtonDown).

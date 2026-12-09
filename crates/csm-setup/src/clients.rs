@@ -211,8 +211,11 @@ pub fn is_owned_entry(entry: &Value) -> bool {
     // dotfiles, WSL) and `Path` only splits on the host's separator.
     let name = command.rsplit(['/', '\\']).next().unwrap_or("");
     let stem = name.strip_suffix(".exe").or_else(|| name.strip_suffix(".EXE")).unwrap_or(name);
-    let first_arg = entry.get("args").and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_str);
-    stem.eq_ignore_ascii_case("csm") && first_arg == Some("mcp")
+    let args: Vec<&str> =
+        entry.get("args").and_then(Value::as_array).map(|a| a.iter().take(2).filter_map(Value::as_str).collect()).unwrap_or_default();
+    let appimage = name.len() > 9 && name.get(name.len() - 9..).is_some_and(|e| e.eq_ignore_ascii_case(".AppImage"));
+    // `csm mcp`, or an AppImage running its `csm` (`<file>.AppImage csm mcp`: `plan::default_command`).
+    (stem.eq_ignore_ascii_case("csm") && args.first() == Some(&"mcp")) || (appimage && args == ["csm", "mcp"])
 }
 
 /// The folder the Windows install lived in before 2.0 moved the company folder to `umage.ai`:

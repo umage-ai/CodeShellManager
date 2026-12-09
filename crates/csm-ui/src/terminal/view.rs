@@ -74,6 +74,9 @@ pub struct ViewOptions {
     /// The pane belongs to a remote window: a pasted image is not passed on (the office's clipboard
     /// is not the laptop's; [`ViewResponse::image_paste`] says so instead).
     pub remote: bool,
+    /// `OptionAsMeta` (macOS only): Option+letter sends ESC+letter, as Alt does elsewhere. Off,
+    /// Option types the character the keyboard layout gives it (`@`, `[`, `{` on many layouts).
+    pub option_as_meta: bool,
 }
 
 impl Default for ViewOptions {
@@ -89,6 +92,7 @@ impl Default for ViewOptions {
             clean_copy: false,
             shift_enter_newline: true,
             remote: false,
+            option_as_meta: false,
         }
     }
 }
@@ -259,6 +263,8 @@ pub struct TerminalView {
     claude: bool,
     clean_copy: bool,
     shift_enter_newline: bool,
+    /// This frame's [`alt_is_meta`] (from [`ViewOptions::option_as_meta`]).
+    alt_meta: bool,
     /// This frame's [`ViewOptions::remote`], and whether an image paste was refused this frame.
     remote: bool,
     image_paste: bool,
@@ -272,10 +278,41 @@ fn mods(m: egui::Modifiers) -> Mods {
     Mods { shift: m.shift, alt: m.alt, ctrl: m.ctrl }
 }
 
-/// egui key → terminal key. Plain text keys return `None`: their text arrives as `Event::Text`.
-fn map_key(key: egui::Key, m: egui::Modifiers) -> Option<Key> {
+/// Whether Alt (Option on a Mac) is a Meta key in a terminal: Alt+letter sends ESC+letter and the
+/// text the key would type is dropped. Everywhere but macOS; there only with `OptionAsMeta`, since
+/// Option types `@ [ ] { } | \ ~` on German, Nordic and French layouts.
+fn alt_is_meta(mac: bool, option_as_meta: bool) -> bool {
+    !mac || option_as_meta
+}
+
+/// What a copy shortcut does with nothing selected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CopyOnNothing {
+    /// Ctrl+Shift+C (Cmd+Shift+C) in a Claude pane: Claude's last reply.
+    Reply,
+    /// Ctrl+C: ^C, as in any terminal.
+    Interrupt,
+    /// Cmd+C on a Mac: a copy of nothing. Only Ctrl+C interrupts there (it arrives as a key).
+    Nothing,
+}
+
+/// The copy shortcut (Ctrl+C, or Cmd+C on a Mac, as egui reports it) with no selection.
+fn copy_on_nothing(mac: bool, claude: bool, shift: bool) -> CopyOnNothing {
+    if claude && shift {
+        CopyOnNothing::Reply
+    } else if mac {
+        CopyOnNothing::Nothing
+    } else {
+        CopyOnNothing::Interrupt
+    }
+}
+
+/// egui key → terminal key and the modifiers to encode it with. Plain text keys return `None`:
+/// their text arrives as `Event::Text`. `meta`: [`alt_is_meta`]; when Alt is not a Meta key it
+/// does not turn a letter into ESC+letter (the letter's text is typed instead).
+fn map_key(key: egui::Key, m: egui::Modifiers, meta: bool) -> Option<(Key, Mods)> {
     use egui::Key as K;
-    Some(match key {
+    let named = Some(match key {
         K::Enter => Key::Enter,
         K::Tab => Key::Tab,
         K::Backspace => Key::Backspace,
@@ -303,8 +340,10 @@ fn map_key(key: egui::Key, m: egui::Modifiers) -> Option<Key> {
         K::F11 => Key::F(11),
         K::F12 => Key::F(12),
         _ => {
-            // Ctrl+x / Alt+x only. Ctrl+Alt is AltGr on Windows: that one types text.
-            if m.ctrl == m.alt {
+            // Ctrl+x / Alt+x only. Ctrl+Alt is AltGr on Windows: that one types text. Cmd+x on a
+            // Mac is the app's shortcut, never the terminal's.
+            let alt = m.alt && meta;
+            if m.ctrl == alt || m.mac_cmd {
                 return None;
             }
             let name = key.name();
@@ -321,13 +360,14 @@ fn map_key(key: egui::Key, m: egui::Modifiers) -> Option<Key> {
                 K::Equals => '=',
                 _ if name.len() == 1 => {
                     let c = name.chars().next()?.to_ascii_lowercase();
-                    if m.shift && m.alt { c.to_ascii_uppercase() } else { c }
+                    if m.shift && alt { c.to_ascii_uppercase() } else { c }
                 }
                 _ => return None,
             };
-            Key::Char(c)
+            return Some((Key::Char(c), Mods { shift: m.shift, alt, ctrl: m.ctrl }));
         }
-    })
+    });
+    named.map(|k| (k, mods(m)))
 }
 
 fn style_key(style: &TermStyle) -> u64 {
@@ -362,6 +402,7 @@ impl TerminalView {
             claude: false,
             clean_copy: false,
             shift_enter_newline: true,
+            alt_meta: true,
             remote: false,
             image_paste: false,
             paste_req: None,
@@ -458,6 +499,7 @@ impl TerminalView {
         self.claude = opts.claude;
         self.clean_copy = opts.clean_copy;
         self.shift_enter_newline = opts.shift_enter_newline;
+        self.alt_meta = alt_is_meta(cfg!(target_os = "macos"), opts.option_as_meta);
         self.copy_reply = false;
         self.remote = opts.remote;
         self.image_paste = false;
@@ -646,15 +688,16 @@ impl TerminalView {
         for ev in events {
             match ev {
                 Event::Text(text) if focused => {
+                    // Alt+x as Meta sends ESC+x from its key event; its text is not typed too.
                     let alt_only = ui.input(|i| i.modifiers.alt && !i.modifiers.ctrl);
-                    if !alt_only {
+                    if !(alt_only && self.alt_meta) {
                         source.send_key(&input::typed(&text, false).0);
                         typed = true;
                     }
                 }
                 Event::Key { key, pressed: true, modifiers, .. } if focused => {
-                    if let Some(k) = map_key(key, modifiers)
-                        && let Some(bytes) = input::encode_key_with(k, mods(modifiers), mode, self.shift_enter_newline)
+                    if let Some((k, km)) = map_key(key, modifiers, self.alt_meta)
+                        && let Some(bytes) = input::encode_key_with(k, km, mode, self.shift_enter_newline)
                     {
                         source.send_key(&bytes.0);
                         typed = true;
@@ -666,16 +709,19 @@ impl TerminalView {
                     let m = ui.input(|i| i.modifiers);
                     if self.has_selection {
                         self.ops.push(Op::Copy { raw: m.alt });
-                    } else if self.claude && m.shift {
-                        // Ctrl+Shift+C on nothing in a Claude pane: its last reply (Ctrl+C
-                        // still interrupts).
-                        self.copy_reply = true;
                     } else {
-                        source.send_key(&[0x03]);
-                        typed = true;
+                        match copy_on_nothing(cfg!(target_os = "macos"), self.claude, m.shift) {
+                            CopyOnNothing::Reply => self.copy_reply = true,
+                            CopyOnNothing::Interrupt => {
+                                source.send_key(&[0x03]);
+                                typed = true;
+                            }
+                            CopyOnNothing::Nothing => {}
+                        }
                     }
                 }
-                Event::Cut if focused => {
+                // Cmd+X on a Mac is the app's Cut, not ^X (Ctrl+X arrives as a key).
+                Event::Cut if focused && !cfg!(target_os = "macos") => {
                     source.send_key(&[0x18]);
                     typed = true;
                 }
@@ -922,6 +968,54 @@ mod tests {
     fn key(pressed: bool, command: bool) -> Event {
         let modifiers = if command { egui::Modifiers::COMMAND } else { egui::Modifiers::NONE };
         Event::Key { key: egui::Key::V, physical_key: None, pressed, repeat: false, modifiers }
+    }
+
+    fn mods_of(ctrl: bool, alt: bool, shift: bool) -> egui::Modifiers {
+        egui::Modifiers { alt, ctrl, shift, mac_cmd: false, command: ctrl }
+    }
+
+    #[test]
+    fn alt_is_meta_except_option_on_a_mac() {
+        assert!(alt_is_meta(false, false));
+        assert!(alt_is_meta(false, true));
+        assert!(!alt_is_meta(true, false));
+        assert!(alt_is_meta(true, true));
+    }
+
+    #[test]
+    fn option_letter_types_text_unless_option_is_meta() {
+        let alt = mods_of(false, true, false);
+        let m = |shift, alt, ctrl| Mods { shift, alt, ctrl };
+        // Alt as Meta: Alt+b is ESC b.
+        assert_eq!(map_key(egui::Key::B, alt, true), Some((Key::Char('b'), m(false, true, false))));
+        assert_eq!(map_key(egui::Key::B, mods_of(false, true, true), true), Some((Key::Char('B'), m(true, true, false))));
+        // Option as a text modifier: no key bytes; the layout's character arrives as text.
+        assert_eq!(map_key(egui::Key::L, alt, false), None);
+        // Ctrl+Option+c is still Ctrl+c, without the ESC.
+        assert_eq!(map_key(egui::Key::C, mods_of(true, true, false), false), Some((Key::Char('c'), m(false, false, true))));
+        // Ctrl+Alt is AltGr where Alt is Meta: text.
+        assert_eq!(map_key(egui::Key::Q, mods_of(true, true, false), true), None);
+        // Named keys keep Alt either way (Option+Left is Alt+Left).
+        assert_eq!(map_key(egui::Key::ArrowLeft, alt, false), Some((Key::Left, m(false, true, false))));
+        // Cmd+letter on a Mac never reaches the terminal, Option or not.
+        let cmd = egui::Modifiers { alt: true, mac_cmd: true, command: true, ..Default::default() };
+        assert_eq!(map_key(egui::Key::K, cmd, true), None);
+    }
+
+    #[test]
+    fn cmd_c_on_nothing_never_interrupts_on_a_mac() {
+        // Windows and Linux: Ctrl+C is the copy shortcut and interrupts when nothing is selected.
+        assert_eq!(copy_on_nothing(false, false, false), CopyOnNothing::Interrupt);
+        assert_eq!(copy_on_nothing(false, true, false), CopyOnNothing::Interrupt);
+        assert_eq!(copy_on_nothing(false, true, true), CopyOnNothing::Reply);
+        // macOS: Cmd+C is the copy; it never sends ^C (Ctrl+C arrives as a key and does).
+        assert_eq!(copy_on_nothing(true, false, false), CopyOnNothing::Nothing);
+        assert_eq!(copy_on_nothing(true, true, false), CopyOnNothing::Nothing);
+        assert_eq!(copy_on_nothing(true, true, true), CopyOnNothing::Reply);
+        // Ctrl+C on a Mac: a key event, encoded as ^C.
+        let ctrl = egui::Modifiers { ctrl: true, ..Default::default() };
+        let (k, m) = map_key(egui::Key::C, ctrl, false).unwrap();
+        assert_eq!(input::encode_key_with(k, m, TermMode::empty(), true).unwrap().0, vec![0x03]);
     }
 
     #[test]

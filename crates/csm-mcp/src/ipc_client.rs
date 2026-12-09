@@ -1,7 +1,7 @@
 //! The `csm` side of the bridge: a [`Backend`] that forwards to the running app.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use craft_ipc::client::{Client, HelloClient};
@@ -123,13 +123,55 @@ fn not_running(extra: &str) -> BridgeError {
     ))
 }
 
-/// The app installed beside this `csm` (the MSI and the zip put them in one folder). Preferred
-/// over the PATH lookup: with a stable and a beta install both on PATH, the first one found could
-/// be the other channel's app, which never publishes the record this `csm` waits for.
+/// The app installed with this `csm` ([`app_candidates`]: the first that exists). Preferred over
+/// the PATH lookup: with a stable and a beta install both on PATH, the first one found could be
+/// the other channel's app, which never publishes the record this `csm` waits for.
 fn sibling_app() -> Option<PathBuf> {
-    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    let bin = dir.join(format!("{}{}", wire::APP_BIN, std::env::consts::EXE_SUFFIX));
-    bin.is_file().then_some(bin)
+    let exe = std::env::current_exe().ok()?;
+    let resolved = std::fs::canonicalize(&exe).ok();
+    let env = |n: &str| std::env::var_os(n).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let mac = cfg!(target_os = "macos");
+    app_candidates(&exe, resolved.as_deref(), env("APPIMAGE"), env("APPDIR"), env("HOME").filter(|_| mac).as_deref(), mac)
+        .into_iter()
+        .find(|p| p.is_file())
+}
+
+/// Where the app that belongs to the `csm` at `exe` may be, best first:
+/// - the AppImage this `csm` runs from (`$APPIMAGE`, when `exe` is inside its mount `$APPDIR`):
+///   its AppRun starts the app, and the mount `csm` runs from goes away when `csm` exits;
+/// - beside `exe` (the MSI, the zip, the .deb and the macOS app put them in one folder);
+/// - beside the file `exe` links to (`resolved`: a `csm` linked into `/usr/local/bin`);
+/// - macOS: the app in `/Applications` and `~/Applications` (`home`).
+fn app_candidates(
+    exe: &Path,
+    resolved: Option<&Path>,
+    appimage: Option<PathBuf>,
+    appdir: Option<PathBuf>,
+    home: Option<&Path>,
+    mac: bool,
+) -> Vec<PathBuf> {
+    let bin = format!("{}{}", wire::APP_BIN, std::env::consts::EXE_SUFFIX);
+    let mut out = Vec::new();
+    if let (Some(image), Some(dir)) = (appimage, appdir)
+        && image.has_root()
+        && exe.starts_with(&dir)
+    {
+        out.push(image);
+    }
+    for e in std::iter::once(exe).chain(resolved) {
+        if let Some(d) = e.parent() {
+            let p = d.join(&bin);
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        }
+    }
+    if mac {
+        let bundle = format!("{}.app", csm_engine::channel::CURRENT.product_name());
+        let roots = std::iter::once(PathBuf::from("/Applications")).chain(home.map(|h| h.join("Applications")));
+        out.extend(roots.map(|r| r.join(&bundle).join("Contents").join("MacOS").join(&bin)));
+    }
+    out
 }
 
 fn unreachable(context: &str, e: &LinkError) -> BridgeError {
@@ -146,21 +188,15 @@ impl RemoteBackend {
         RemoteBackend { options, client: None }
     }
 
-    fn runtime(&self) -> Result<RuntimeDir, BridgeError> {
-        match &self.options.runtime {
-            Some(d) => Ok(d.clone()),
-            None => RuntimeDir::resolve().map_err(|e| unreachable("could not open the runtime directory", &e)),
-        }
+    /// The published instances: in the given runtime directory, or in every one this user's app
+    /// may use ([`scan_runtime`]).
+    fn scan(&self) -> Result<Vec<InstanceRecord>, BridgeError> {
+        scan_runtime(self.options.runtime.as_ref())
     }
 
     /// The newest live instance, started first when allowed.
     fn find_record(&self) -> Result<InstanceRecord, BridgeError> {
-        let dir = self.runtime()?;
-        let found: Vec<InstanceRecord> = Discovery::scan(&dir)
-            .map_err(|e| unreachable("could not look for CodeShellManager", &e))?
-            .into_iter()
-            .filter(|r| r.app == APP_ID)
-            .collect();
+        let found: Vec<InstanceRecord> = self.scan()?.into_iter().filter(|r| r.app == APP_ID).collect();
         let default_state = match &self.options.default_state {
             Some(p) => Some(p.clone()),
             None => csm_engine::persist::default_state_path(),
@@ -213,8 +249,7 @@ impl RemoteBackend {
     /// Whether the instance we are connected to is still published. Asking the dead pipe instead
     /// would block for craft-ipc's whole reply deadline (60 s) on Windows.
     fn still_published(&self, instance: &str) -> bool {
-        let Ok(dir) = self.runtime() else { return false };
-        Discovery::scan(&dir).is_ok_and(|all| all.iter().any(|r| r.app == APP_ID && r.instance == instance))
+        self.scan().is_ok_and(|all| all.iter().any(|r| r.app == APP_ID && r.instance == instance))
     }
 
     /// The connection, re-made when the app it belonged to is gone (it restarted or quit).
@@ -269,14 +304,35 @@ impl RemoteBackend {
 /// their pids, sorted. For `csm doctor`: it shows which channel's app is up when this build
 /// looks for another one.
 pub fn published_apps(runtime: Option<&RuntimeDir>) -> Result<Vec<(String, u32)>, BridgeError> {
-    let dir = match runtime {
-        Some(d) => d.clone(),
-        None => RuntimeDir::resolve().map_err(|e| unreachable("could not open the runtime directory", &e))?,
-    };
-    let mut all: Vec<(String, u32)> =
-        Discovery::scan(&dir).map_err(|e| unreachable("could not look for CodeShellManager", &e))?.into_iter().map(|r| (r.app, r.pid)).collect();
+    let mut all: Vec<(String, u32)> = scan_runtime(runtime)?.into_iter().map(|r| (r.app, r.pid)).collect();
     all.sort();
     Ok(all)
+}
+
+/// The instances published in `runtime`, or with none given in every runtime directory this
+/// user's apps may use (`RuntimeDir::resolve_all`: on Linux and macOS it depends on a variable a
+/// `csm` started by sudo, cron or ssh may not have). An instance seen twice counts once.
+fn scan_runtime(runtime: Option<&RuntimeDir>) -> Result<Vec<InstanceRecord>, BridgeError> {
+    let dirs = match runtime {
+        Some(d) => vec![d.clone()],
+        None => RuntimeDir::resolve_all().map_err(|e| unreachable("could not open the runtime directory", &e))?,
+    };
+    let mut out: Vec<InstanceRecord> = Vec::new();
+    for (i, dir) in dirs.iter().enumerate() {
+        match Discovery::scan(dir) {
+            Ok(found) => {
+                for r in found {
+                    if !out.iter().any(|o| o.app == r.app && o.pid == r.pid && o.instance == r.instance) {
+                        out.push(r);
+                    }
+                }
+            }
+            // The usual directory must be readable; another one that is not is only skipped.
+            Err(e) if i == 0 => return Err(unreachable("could not look for CodeShellManager", &e)),
+            Err(_) => {}
+        }
+    }
+    Ok(out)
 }
 
 /// A second launch of the app: when this user's app already runs on the same state file (and is not
@@ -294,9 +350,7 @@ pub fn activate_running(options: RemoteOptions, state_path: &std::path::Path) ->
 /// on another file (a second launch would share `state.json` with the app it finds, no other).
 fn running_on(options: RemoteOptions, state_path: &std::path::Path) -> Result<Option<RemoteBackend>, BridgeError> {
     let b = RemoteBackend::new(RemoteOptions { start: false, instance: Some(state_path.display().to_string()), ..options });
-    let dir = b.runtime()?;
-    let found: Vec<InstanceRecord> =
-        Discovery::scan(&dir).map_err(|e| unreachable("could not look for CodeShellManager", &e))?.into_iter().filter(|r| r.app == APP_ID && !is_clean(r)).collect();
+    let found: Vec<InstanceRecord> = b.scan()?.into_iter().filter(|r| r.app == APP_ID && !is_clean(r)).collect();
     Ok(pick_instance(found, &state_path.display().to_string()).map(|_| b))
 }
 
@@ -385,7 +439,35 @@ impl Backend for RemoteBackend {
 mod tests {
     use super::*;
     use craft_ipc::Endpoint;
-    use std::path::Path;
+
+    #[test]
+    fn csm_finds_its_app_in_the_appimage_beside_itself_and_in_applications() {
+        let bin = |d: &str| Path::new(d).join(format!("codeshell{}", std::env::consts::EXE_SUFFIX));
+        // An AppImage: the image first (its mount goes when csm exits), then the mount.
+        let exe = Path::new("/tmp/.mount_CodeSh1/usr/lib/codeshellmanager/csm");
+        let image = PathBuf::from("/home/a/CodeShellManager.AppImage");
+        let c = app_candidates(exe, None, Some(image.clone()), Some(PathBuf::from("/tmp/.mount_CodeSh1")), None, false);
+        assert_eq!(c, vec![image.clone(), bin("/tmp/.mount_CodeSh1/usr/lib/codeshellmanager")]);
+        // A csm outside the mount ignores AppImage variables it inherited from a session.
+        let c = app_candidates(Path::new("/usr/bin/csm"), None, Some(image), Some(PathBuf::from("/tmp/.mount_CodeSh1")), None, false);
+        assert_eq!(c, vec![bin("/usr/bin")]);
+        // A csm linked into /usr/local/bin: beside the link, then beside the real file, then the
+        // app in Applications (macOS).
+        let c = app_candidates(
+            Path::new("/usr/local/bin/csm"),
+            Some(Path::new("/Applications/CodeShellManager.app/Contents/MacOS/csm")),
+            None,
+            None,
+            Some(Path::new("/Users/a")),
+            true,
+        );
+        let bundle = format!("{}.app", csm_engine::channel::CURRENT.product_name());
+        let under =
+            |root: &str| Path::new(root).join(&bundle).join("Contents").join("MacOS").join(format!("codeshell{}", std::env::consts::EXE_SUFFIX));
+        assert_eq!(c.first(), Some(&bin("/usr/local/bin")));
+        assert_eq!(c.get(1), Some(&bin("/Applications/CodeShellManager.app/Contents/MacOS")));
+        assert!(c.contains(&under("/Applications")) && c.contains(&under("/Users/a/Applications")), "{c:?}");
+    }
 
     fn record(pid: u32, caps: &[String]) -> InstanceRecord {
         let mut r = InstanceRecord::new(APP_ID, "0", pid, Endpoint::Tcp { port: 1 }).unwrap();

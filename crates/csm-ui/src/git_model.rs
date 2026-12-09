@@ -145,12 +145,12 @@ fn opt_s(v: &Value) -> Option<String> {
     v.as_str().filter(|x| !x.is_empty()).map(str::to_string)
 }
 
-/// How a folder is looked up in [`GitDetails::folders`]: trimmed, no trailing separator,
-/// separators as `\` (git writes `C:/src/x` for `C:\src\x`), case-folded (Windows paths compare
-/// case-insensitively).
+/// How a folder is looked up in [`GitDetails::folders`]: trimmed, no trailing separator; on
+/// Windows also separators as `\` (git writes `C:/src/x` for `C:\src\x`) and case-folded. Linux
+/// and macOS keep the case (`csm_core::folder_key`).
 #[must_use]
 pub fn folder_key(folder: &str) -> String {
-    folder.trim().trim_end_matches(['\\', '/']).replace('/', "\\").to_lowercase()
+    csm_core::folder_key::folder_key(folder)
 }
 
 /// `key` (a [`folder_key`]) is `root` or a folder inside it.
@@ -448,8 +448,10 @@ mod tests {
             ]}),
         );
         assert_eq!(g.on_reply(&c, &Ok(out)), Some(vec![]));
-        assert_eq!(folder_key("C:/Src/App/"), folder_key("c:\\src\\app"), "git's forward slashes are the same folder");
-        let rows = &g.folders[&folder_key("c:\\src\\app")];
+        if cfg!(windows) {
+            assert_eq!(folder_key("C:/Src/App/"), folder_key("c:\\src\\app"), "git's forward slashes are the same folder");
+        }
+        let rows = &g.folders[&folder_key("C:\\Src\\App")];
         assert_eq!(rows.len(), 3, "a mistyped row reads as empty, never a panic");
         assert_eq!(rows[1].branch.as_deref(), Some("x"));
         assert_eq!(rows[1].sessions[0].id, "s9");

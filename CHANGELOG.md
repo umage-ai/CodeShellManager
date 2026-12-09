@@ -11,6 +11,53 @@ with a native, GPU-rendered terminal (egui + wgpu over Windows ConPTY) in place 
 xterm.js, and a redesigned UI. Version numbers jump from 0.11 to 2.0 to mark the new app. It
 replaces 0.x: winget and Chocolatey upgrade it like any other release.
 
+### macOS and Linux: runtime fixes
+
+- **macOS: Option types text.** Option+letter used to send Esc and the letter, so `@ [ ] { } | \ ~`
+  could not be typed on German, Nordic and French layouts. Option now types what the layout puts
+  on it. Settings › Terminal › *Use Option as Meta* (`OptionAsMeta`, off) brings back Esc+letter
+  for shell shortcuts such as Option+B.
+- **macOS: Cmd+C with nothing selected no longer interrupts.** It sent ^C, which stopped Claude
+  mid-reply. On a Mac only Ctrl+C sends ^C; Cmd+X no longer sends ^X either.
+- **macOS: Cmd+Q, Quit in the Dock and logging out save and shut down cleanly.** They ended the
+  process without the shutdown that closing the window runs, so the last changes to sessions
+  could be lost. The same shutdown now runs whichever way the app quits.
+- **macOS and Linux: emoji and Chinese, Japanese and Korean text are drawn in terminals.** The
+  fallback fonts were Windows-only. macOS uses Apple Color Emoji, Apple Symbols, PingFang,
+  Hiragino and Apple SD Gothic Neo; Linux uses Noto Color Emoji, Noto Sans CJK, Noto Sans Symbols 2
+  and DejaVu Sans where they are installed.
+- **macOS: sessions get a UTF-8 locale.** The app started from Finder or the Dock has no `LANG`,
+  so shells fell back to the C locale and showed `?` for accented letters and emoji. When none of
+  `LANG`, `LC_ALL` and `LC_CTYPE` is set, sessions and run commands get `LANG=en_US.UTF-8`.
+- **`csm setup` and Start at sign-in record a path that lasts.** From an AppImage, `csm setup`
+  recorded the temporary `/tmp/.mount_*` folder, which is gone once the app quits; it now records
+  the AppImage file (`<file>.AppImage csm mcp`). A macOS app opened from Downloads without being
+  moved runs from a temporary copy: both now use the app in Applications when it is there, and
+  `csm setup` otherwise asks you to move the app first.
+- **`csm --start` finds the app on macOS and Linux.** It looked for `Codeshell.app`, but the
+  bundle is `CodeShellManager.app`. It now tries, in order: the AppImage `csm` runs from, the app
+  beside `csm`, the app beside the file a linked `csm` points to, and on macOS
+  `CodeShellManager.app` in `/Applications` and `~/Applications`.
+- **`csm` finds the running app when started by sudo, cron or ssh.** On Linux and macOS the app
+  publishes where `XDG_RUNTIME_DIR` or `TMPDIR` points; a `csm` without that variable looked only
+  in `/tmp/craft-<uid>` and said the app was not running. It now looks in both places.
+- **macOS and Linux: PowerShell run commands work without PowerShell.** A run command in
+  PowerShell mode failed to start where `pwsh` is not installed; it now runs through the login
+  shell, as Process mode does. With PowerShell installed it still uses `pwsh`.
+- **Linux on Wayland: the window has an app id.** GNOME and KDE showed a generic icon and could
+  not pin the app, because the window did not say which `.desktop` file it belongs to. On Wayland
+  it is now `ai.umage.CodeShellManager`; on X11 the window class stays `codeshell`.
+- **macOS: notifications come from CodeShellManager.** They were sent without the app's bundle
+  id, so the notification centre could show them under another app's name and icon. Clicking one
+  still does not open its session on macOS and Linux.
+- **Linux and macOS: folders that differ only in case are different folders.** Folder comparisons
+  ignored case everywhere (and turned `/` into `\`), so `~/Src` and `~/src` counted as one folder
+  for worktree lists and for keeping a session's Claude conversation when its folder was edited.
+  Only Windows ignores case now.
+- **macOS: shortcuts are labelled Cmd and Option.** The shortcuts already took Command, but key
+  caps, tooltips, menus, the help list, Settings › Keyboard, captions and toasts said Ctrl and
+  Alt. Saved shortcuts and `keymap_set` still write `Ctrl`.
+
 ### Upgrade from 0.x: the first start uses the 0.x theme
 
 - **The first start after upgrading from 0.x draws in the 0.x theme.** The import ran before the

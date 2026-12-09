@@ -424,7 +424,7 @@ pub fn workspace(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         } else {
             "Every session here is asleep. Click one in the sidebar to wake it."
         };
-        ui.painter().text(inner.center(), Align2::CENTER_CENTER, msg, theme::regular(text::BODY), t.muted);
+        ui.painter().text(inner.center(), Align2::CENTER_CENTER, crate::keys::os_label(msg), theme::regular(text::BODY), t.muted);
     }
     // Files dragged over the window go to a live pane: floats (on top) first.
     let mut drop_panes: Vec<(SessionId, Rect)> = Vec::new();
@@ -576,7 +576,7 @@ fn first_run(ui: &mut Ui, model: &UiModel, area: Rect, actions: &mut Vec<Action>
             ui.spacing_mut().item_spacing.y = space::SM;
             ui.label(egui::RichText::new("No sessions yet").font(semibold(text::TITLE)).color(t.fg));
             ui.label(
-                egui::RichText::new("Open a folder and Claude (or a shell) starts there. Ctrl+T works from anywhere.")
+                egui::RichText::new(crate::keys::os_label("Open a folder and Claude (or a shell) starts there. Ctrl+T works from anywhere."))
                     .font(theme::regular(text::BODY))
                     .color(t.fg2),
             );
@@ -1228,8 +1228,15 @@ pub fn pane(
         let opts = ViewOptions { interactive: !o.mini, request_focus: o.focus, style, edges, font_pt, claude, ..ViewOptions::default() };
         let mut child = ui.new_child(UiBuilder::new().max_rect(body));
         child.set_clip_rect(body.intersect(ui.clip_rect()));
-        let PaneHost { renderer, views, padding, clean_claude_copies, shift_enter_newline, .. } = host;
-        let opts = ViewOptions { padding: vec2(*padding, (*padding * 0.75).round()), clean_copy: claude && *clean_claude_copies, shift_enter_newline: *shift_enter_newline, remote: model.remote, ..opts };
+        let PaneHost { renderer, views, padding, clean_claude_copies, shift_enter_newline, option_as_meta, .. } = host;
+        let opts = ViewOptions {
+            padding: vec2(*padding, (*padding * 0.75).round()),
+            clean_copy: claude && *clean_claude_copies,
+            shift_enter_newline: *shift_enter_newline,
+            option_as_meta: *option_as_meta,
+            remote: model.remote,
+            ..opts
+        };
         let view = views.entry(view_key.clone()).or_insert_with(|| TerminalView::new(Id::new(("csm-pane", view_key.clone()))));
         let vr = view.show(&mut child, src, renderer, body, &opts);
         clicked = vr.clicked;
@@ -1373,7 +1380,7 @@ pub fn pane(
         actions.push(toggle_max());
     }
     if !o.mini {
-        let tip = "Session actions  (Ctrl+.)";
+        let tip = &*crate::keys::os_label("Session actions  (Ctrl+.)");
         let (more, more_at) = if actions_labelled {
             x -= actions_w;
             let b = Rect::from_min_size(pos2(x, cy - size::CONTROL_SM / 2.0), vec2(actions_w, size::CONTROL_SM));
@@ -1446,7 +1453,8 @@ pub fn pane(
             icons::paint(ui, caret, "chevD", icon::XS, t.fg2);
             named(&rm, WidgetType::Button, if run_running { format!("Running {label}, show it · {}", s.name) } else { format!("Run {label} · {}", s.name) });
             named(&rc, WidgetType::Button, "All run commands");
-            if rm.on_hover_text(if run_running { "Running: show its output  F5 (Ctrl+Shift+F5 restarts)" } else { "Run the default command  F5" }).clicked() {
+            let run_tip = if run_running { "Running: show its output  F5 (Ctrl+Shift+F5 restarts)" } else { "Run the default command  F5" };
+            if rm.on_hover_text(crate::keys::os_label(run_tip).into_owned()).clicked() {
                 actions.push(Action::Tool("run_start", json!({"session_id": s.id})));
             }
             if rc.on_hover_text("All run commands").clicked() {
