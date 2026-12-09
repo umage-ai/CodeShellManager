@@ -221,7 +221,8 @@ from the user's PATH, reads `~/.claude`, and serves the `csm` CLI over a socket 
 The packages build, and sessions start (`$SHELL -l -i -c`, process-group kill, `xdg-open`/`open`,
 editor detection, `dirs`-based config paths and the IPC socket in a 0700 directory all have
 Unix paths). These items still make a Unix build worse than the Windows one. Paths are relative to
-the repository root. Two small ones are fixed on this branch: marked *fixed*.
+the repository root. Some are fixed on this branch: marked *fixed*. Line numbers may have moved;
+the file and function names are the reference.
 
 **Blockers for a public release**
 
@@ -256,11 +257,8 @@ the repository root. Two small ones are fixed on this branch: marked *fixed*.
    - Prefer `$APPIMAGE`, or a stable install path.
    - The samples lookup (`crates/csm-engine/src/state.rs`) now also checks
      `Contents/Resources` *(fixed)*.
-8. **`csm --start` cannot find the app.** `crates/csm-mcp/src/ipc_client.rs:91` →
-   `vendor/craft-ipc/src/launch.rs:33-38` and `:357`.
-   - It never looks beside `csm`.
-   - On macOS it only tries `/Applications/Codeshell.app`, but the bundle is
-     `CodeShellManager.app`.
+8. *(fixed)* **`csm --start` finds the app beside `csm`** (`crates/csm-mcp/src/ipc_client.rs`,
+   `sibling_app`) before looking on PATH, so the .app bundle's name no longer matters.
 9. **Runtime dir mismatch.** `vendor/craft-ipc/src/discovery/dir.rs:122-128` uses
    `$XDG_RUNTIME_DIR`/`$TMPDIR`. A `csm` started without that variable (sudo, cron, some ssh
    sessions) looks in `/tmp/craft-<euid>` and reports "not running". Probe both locations.
@@ -285,11 +283,10 @@ the repository root. Two small ones are fixed on this branch: marked *fixed*.
 
 **Cosmetic**
 
-14. **Windows defaults on Unix.** The launch-command defaults include `pwsh` and `cmd`
-    (`crates/csm-core/src/models/app_state.rs:81-82`). Choose per-OS defaults.
-15. **WSL offered on every OS.** The session kind and the distro probe appear on all platforms
-    (`crates/csm-ui/src/palette.rs:1317`, `:1437`) and fail on launch. Gate them behind
-    `cfg!(windows)`.
+14. *(fixed)* **Launch-command defaults are per OS** (`default_launch_commands_for` in
+    `crates/csm-core/src/models/app_state.rs`; see Platform differences below).
+15. *(fixed)* **WSL is offered only on Windows**, and a WSL session refuses to start elsewhere
+    (see Platform differences below).
 16. **No Linux tray.** `apps/codeshell/src/tray.rs:121-129` has no Linux tray, so close-to-tray is
     silently off. Hide the setting.
 17. **Notifications.** `apps/codeshell/src/os_notify.rs:101-114` sets no macOS bundle id
