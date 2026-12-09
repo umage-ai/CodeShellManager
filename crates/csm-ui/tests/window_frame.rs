@@ -49,7 +49,8 @@ fn set(h: &mut H, key: &str, value: serde_json::Value) {
 }
 
 fn saved(h: &H, key: &str) -> serde_json::Value {
-    h.state().dispatch.engine().expect("an engine port").call(csm_engine::Caller::Ui, "settings_get", json!({"key": key})).unwrap().data["value"].clone()
+    h.state().dispatch.engine().expect("an engine port").call(csm_engine::Caller::Ui, "settings_get", json!({"key": key})).unwrap().data["value"]
+        .clone()
 }
 
 // ── The window's own buttons ────────────────────────────────────────────────────────────────
@@ -266,4 +267,42 @@ fn without_a_tray_close_quits_whatever_the_setting_and_settings_hide_it() {
     h.state_mut().run(&ctx, Action::OpenSettings);
     settle(&mut h);
     assert!(h.query_by_label("When I close the window: Ask every time").is_some());
+}
+
+// ── The search field at narrow widths ───────────────────────────────────────────────────────
+
+/// Found in a 1000 px wide window: the search field stayed centred at its minimum width and ran
+/// under the ⋯ and Recent buttons. It now stays between the brand and the buttons at any width.
+#[test]
+fn the_search_field_never_runs_under_the_title_bar_buttons() {
+    for width in [1600.0, 1280.0, 1000.0, 900.0, 760.0] {
+        for controls in [true, false] {
+            let mut app = app_with(backend(ThemeKind::Mocha));
+            app.window_controls = controls;
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(width, 700.0))
+                .with_step_dt(1.0 / 60.0)
+                .build_ui_state(|ui, app: &mut csm_ui::CsmApp| app.frame(ui), app);
+            settle(&mut h);
+            let search = h
+                .query_all_by_label("Search sessions and commands")
+                .find(|n| n.rect().max.y <= size::TITLE_BAR + 0.5)
+                .expect("the search field")
+                .rect();
+            let leftmost_button = h
+                .query_all_by_label_contains("Main menu")
+                .chain(h.query_all_by_label_contains("Recent sessions"))
+                .filter(|n| n.rect().max.y <= size::TITLE_BAR + 0.5)
+                .map(|n| n.rect().min.x)
+                .fold(f32::INFINITY, f32::min);
+            assert!(
+                search.max.x + space::SM <= leftmost_button,
+                "{width} px, window buttons {controls}: the search field ends at {} but the buttons start at {leftmost_button}",
+                search.max.x
+            );
+            if width >= 1280.0 {
+                assert!((search.center().x - width / 2.0).abs() < 1.0, "{width} px: a wide window keeps the field centred");
+            }
+        }
+    }
 }

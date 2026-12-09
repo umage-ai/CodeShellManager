@@ -44,9 +44,12 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     icons::paint(ui, logo, "terminal", icon::SM, t.on_accent);
     let brand = p.text(pos2(logo.max.x + space::SM, rect.center().y), Align2::LEFT_CENTER, "CodeShellManager", semibold(text::BODY), bar_fg);
 
-    // Middle: the search field, or the restore pill.
-    let mid_w = size::SEARCH_W.min(rect.width() - 2.0 * (size::SIDEBAR - space::XL));
-    let mid = Rect::from_center_size(rect.center(), vec2(mid_w.max(size::MENU_W), size::CONTROL));
+    // Middle: the search field, or the restore pill. Centred in the window while it fits between
+    // the brand and the buttons on the right; else it moves and narrows to stay clear of both.
+    let (left, right) = search_room(rect, brand.max.x, app.window_controls);
+    let mid_w = size::SEARCH_W.min(rect.width() - 2.0 * (size::SIDEBAR - space::XL)).max(size::MENU_W).min((right - left).max(0.0));
+    let mid_x = rect.center().x.clamp(left + mid_w / 2.0, (right - mid_w / 2.0).max(left + mid_w / 2.0));
+    let mid = Rect::from_center_size(pos2(mid_x, rect.center().y), vec2(mid_w, size::CONTROL));
     if let Some(r) = &app.model.restore {
         let label = format!("Restoring {} of {}", r.done.min(r.total), r.total);
         let tail = restore_tail(r, &app.model.sessions, crate::model::now_epoch_ms());
@@ -78,15 +81,22 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         }
         let ir = Rect::from_min_size(pos2(mid.min.x + space::ROW_X, mid.center().y - icon::MD / 2.0), Vec2::splat(icon::MD));
         icons::paint(ui, ir, "search", icon::MD, if resp.hovered() { t.fg2 } else { t.muted });
-        p.text(
+        // A narrowed field drops the key hint first, then cuts the placeholder at its edge.
+        let kw = widgets::kbd_width(ui, "Ctrl K");
+        let hint = "Search sessions and commands";
+        let hint_w = widgets::text_width(ui, hint, theme::regular(text::BODY));
+        let with_kbd = ir.max.x + space::SM + hint_w + space::SM + kw + space::XS + space::XXS <= mid.max.x;
+        let text_end = if with_kbd { mid.max.x - kw - space::SM } else { mid.max.x - space::SM };
+        p.with_clip_rect(Rect::from_min_max(mid.min, pos2(text_end, mid.max.y))).text(
             pos2(ir.max.x + space::SM, mid.center().y),
             Align2::LEFT_CENTER,
-            "Search sessions and commands",
+            hint,
             theme::regular(text::BODY),
             if resp.hovered() { t.fg2 } else { t.muted },
         );
-        let kw = widgets::kbd_width(ui, "Ctrl K");
-        paint_kbd(ui, Rect::from_center_size(pos2(mid.max.x - space::XS - space::XXS - kw / 2.0, mid.center().y), vec2(kw, size::KBD)), "Ctrl K");
+        if with_kbd {
+            paint_kbd(ui, Rect::from_center_size(pos2(mid.max.x - space::XS - space::XXS - kw / 2.0, mid.center().y), vec2(kw, size::KBD)), "Ctrl K");
+        }
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Search sessions and commands"));
         if resp.clicked() {
             actions.push(Action::OpenPalette);
@@ -190,6 +200,18 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     }
     x -= side + space::XXS;
     update_badge(ui, app, rect, mid, x, actions);
+}
+
+/// How many icon buttons the bar's right end holds: power, settings, help, theme, inspector,
+/// recent and the main menu (drawn in `paint`).
+const RIGHT_BUTTONS: f32 = 7.0;
+
+/// The span the search field may use: after the brand, before the right-hand buttons (and the
+/// window's own buttons when the bar draws them), with a gap on each side.
+pub fn search_room(bar: Rect, brand_end: f32, window_controls: bool) -> (f32, f32) {
+    let controls = if window_controls { 3.0 * size::CAPTION_BUTTON_W + space::MD } else { space::SM };
+    let buttons = RIGHT_BUTTONS * (size::CONTROL + space::XXS);
+    (brand_end + space::LG, bar.max.x - controls - buttons - space::MD)
 }
 
 /// The accessible name of the update badge (tests find it by this prefix).
