@@ -22,6 +22,10 @@ replaces 0.x: winget and Chocolatey upgrade it like any other release.
 - **macOS: Cmd+Q, Quit in the Dock and logging out save and shut down cleanly.** They ended the
   process without the shutdown that closing the window runs, so the last changes to sessions
   could be lost. The same shutdown now runs whichever way the app quits.
+- **macOS and Linux: emoji and Chinese, Japanese and Korean text are drawn in terminals.** The
+  fallback fonts were Windows-only. macOS uses Apple Color Emoji, Apple Symbols, PingFang,
+  Hiragino and Apple SD Gothic Neo; Linux uses Noto Color Emoji, Noto Sans CJK, Noto Sans Symbols 2
+  and DejaVu Sans where they are installed.
 
 ### Upgrade from 0.x: the first start uses the 0.x theme
 

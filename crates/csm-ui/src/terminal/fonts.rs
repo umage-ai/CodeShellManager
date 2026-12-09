@@ -130,10 +130,20 @@ pub fn embedded_mono() -> Option<Face> {
     face_from_bytes(JETBRAINS_MONO.to_vec(), 0, "JetBrainsMono-Regular.ttf".to_string()).map(|f| Face { builtin: true, ..f })
 }
 
-/// Windows system fonts: monospace primaries (first that loads wins) and the fallback stack for
-/// emoji, symbols and CJK. Paths only; loading them is disk I/O.
+/// This system's fonts: monospace primaries (first that loads wins) and the fallback stack for
+/// emoji, symbols and CJK. Paths only; loading them is disk I/O. Paths that do not exist fail to
+/// load and are skipped.
 pub fn default_paths() -> (Vec<PathBuf>, Vec<(PathBuf, usize)>) {
-    let fonts = std::env::var_os("WINDIR").map(|w| PathBuf::from(w).join("Fonts")).unwrap_or_default();
+    if cfg!(target_os = "macos") {
+        mac_paths()
+    } else if cfg!(windows) {
+        windows_paths(std::env::var_os("WINDIR").map(|w| PathBuf::from(w).join("Fonts")).unwrap_or_default())
+    } else {
+        linux_paths()
+    }
+}
+
+fn windows_paths(fonts: PathBuf) -> (Vec<PathBuf>, Vec<(PathBuf, usize)>) {
     let primary = vec![fonts.join("CascadiaCode.ttf"), fonts.join("CascadiaMono.ttf"), fonts.join("consola.ttf")];
     let fallbacks = vec![
         (fonts.join("seguiemj.ttf"), 0),
@@ -143,6 +153,83 @@ pub fn default_paths() -> (Vec<PathBuf>, Vec<(PathBuf, usize)>) {
         (fonts.join("malgun.ttf"), 0),
     ];
     (primary, fallbacks)
+}
+
+/// macOS: the fonts every install has in `/System/Library/Fonts`.
+fn mac_paths() -> (Vec<PathBuf>, Vec<(PathBuf, usize)>) {
+    let sys = Path::new("/System/Library/Fonts");
+    let primary = vec![sys.join("SFNSMono.ttf"), sys.join("Menlo.ttc")];
+    let fallbacks = vec![
+        (sys.join("Apple Color Emoji.ttc"), 0),
+        (sys.join("Apple Symbols.ttf"), 0),
+        // Chinese (PingFang SC), Japanese (Hiragino Sans), Korean, then a broad last resort.
+        (sys.join("PingFang.ttc"), 0),
+        (sys.join("Hiragino Sans GB.ttc"), 0),
+        (sys.join("ヒラギノ角ゴシック W3.ttc"), 0),
+        (sys.join("AppleSDGothicNeo.ttc"), 0),
+        (sys.join("Supplemental").join("Arial Unicode.ttf"), 0),
+    ];
+    (primary, fallbacks)
+}
+
+/// Linux: Noto and DejaVu where Debian/Ubuntu, Fedora and Arch install them (only one of each
+/// set exists on a given system).
+fn linux_paths() -> (Vec<PathBuf>, Vec<(PathBuf, usize)>) {
+    let at = |paths: &[&str]| paths.iter().map(PathBuf::from).collect::<Vec<_>>();
+    let primary = at(&[
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        "/usr/share/fonts/dejavu-sans-mono-fonts/DejaVuSansMono.ttf",
+        "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+    ]);
+    let fallbacks = at(&[
+        // Emoji
+        "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+        "/usr/share/fonts/google-noto-color-emoji-fonts/NotoColorEmoji.ttf",
+        "/usr/share/fonts/noto/NotoColorEmoji.ttf",
+        // CJK (the collection's first face, JP, covers Chinese and Korean too)
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/google-noto-sans-cjk-vf-fonts/NotoSansCJK-VF.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        // Symbols and everything else DejaVu covers
+        "/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf",
+        "/usr/share/fonts/google-noto/NotoSansSymbols2-Regular.ttf",
+        "/usr/share/fonts/noto/NotoSansSymbols2-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+    ]);
+    (primary, fallbacks.into_iter().map(|p| (p, 0)).collect())
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+
+    fn names(list: &[(PathBuf, usize)]) -> Vec<String> {
+        list.iter().filter_map(|(p, _)| p.file_name().map(|n| n.to_string_lossy().into_owned())).collect()
+    }
+
+    #[test]
+    fn every_os_has_emoji_and_cjk_fallbacks() {
+        let (primary, fb) = windows_paths(PathBuf::from("C:/Windows/Fonts"));
+        assert!(!primary.is_empty());
+        assert!(names(&fb).contains(&"seguiemj.ttf".to_owned()) && names(&fb).contains(&"msyh.ttc".to_owned()));
+        let (primary, fb) = mac_paths();
+        assert!(!primary.is_empty());
+        let n = names(&fb);
+        assert!(n.contains(&"Apple Color Emoji.ttc".to_owned()) && n.contains(&"PingFang.ttc".to_owned()), "{n:?}");
+        let (primary, fb) = linux_paths();
+        assert!(!primary.is_empty());
+        let n = names(&fb);
+        assert!(
+            n.contains(&"NotoColorEmoji.ttf".to_owned())
+                && n.contains(&"NotoSansCJK-Regular.ttc".to_owned())
+                && n.contains(&"DejaVuSans.ttf".to_owned()),
+            "{n:?}"
+        );
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
