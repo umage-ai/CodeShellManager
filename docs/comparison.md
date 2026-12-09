@@ -13,7 +13,7 @@ either way.
 
 | Tool | What it is | Platforms | Licence |
 |---|---|---|---|
-| **CodeShellManager** | Native terminal host for many real CLI agent sessions, with a Needs you inbox, search over all output, groups, sleep, a task Board, and CLI/MCP control | Windows. macOS and Linux packages are built but not yet published | MIT |
+| **CodeShellManager** | Native terminal host for many real CLI agent sessions, with a Needs you inbox, search over all output, groups, sleep, a task Board, and CLI/MCP control | Windows, macOS, Linux | MIT |
 | **Claude Code Desktop** | Anthropic's official app: chat-style UI for Claude, with panes, diffs and previews | Windows, macOS, Linux (beta) | Proprietary |
 | **Herdr** | A desktop app (Rust, on Zed's GPUI) over herdr-core, a background server that keeps terminals alive; also a terminal multiplexer (the Herdr TUI) and phone apps. Tracks whether each agent is working, blocked or idle | Windows, macOS (Apple silicon), Linux | Apache-2.0 |
 | **Orca** | Workspaces of agents, each in its own git worktree, with a chat UI or the raw CLI per agent, a background daemon and remote servers | Windows, macOS, Linux | MIT |
@@ -29,7 +29,7 @@ The Herdr column describes the desktop app with herdr-core.
 
 | | **CSM** | Claude Code Desktop | Herdr | Orca | Nimbalyst | T3 Code | Emdash |
 |---|---|---|---|---|---|---|---|
-| Platforms (Win / Mac / Linux) | Win · Mac and Linux built, not published | Win · Mac · Linux beta | Win · Mac (Apple silicon) · Linux | Win · Mac · Linux | Win · Mac · Linux | Win · Mac · Linux | Win · Mac · Linux |
+| Platforms (Win / Mac / Linux) | Win · Mac · Linux | Win · Mac · Linux beta | Win · Mac (Apple silicon) · Linux | Win · Mac · Linux | Win · Mac · Linux | Win · Mac · Linux | Win · Mac · Linux |
 | **Agents and terminals** | | | | | | | |
 | Real terminal per session (unmodified CLI) | ✅ | ❌ chat UI (plus a terminal pane) | ✅ | ✅ or a chat UI, per agent | ❌ | ❌ chat threads | ✅ runs provider CLIs |
 | Any CLI agent or shell | ✅ | ❌ Claude only | ✅ (status needs OSC 7501 or a built-in integration) | ✅ about 35 listed, and any | ◐ | ◐ listed agents and any ACP agent | ◐ 9 listed agents |
@@ -113,7 +113,8 @@ status exactly; for the rest, CSM reads the screen.
 - **Review is an add-on**, not built into the main window, and there is no commit or push: git in
   CSM is read-mostly on purpose.
 - **No built-in browser preview.** A run's URL opens in your own browser.
-- **macOS and Linux packages are not published yet.** The release workflow builds them.
+- **macOS and Linux are newer than Windows.** They ship with every release from 2.0, but have had
+  less use; see [distribution.md, "Runtime gaps"](distribution.md#7-runtime-gaps-on-linux-and-macos).
 
 ## Also worth knowing
 
