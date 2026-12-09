@@ -33,9 +33,9 @@ long-lived agent sessions as real terminals**, and helps you keep track of all o
   `copilot`, `pwsh`…) running in a real pseudo-terminal, through your own PowerShell profile.
   Hooks, plugins, slash commands, status lines and profile functions work as they do in Windows
   Terminal.
-- **One answer to "who needs me?"** Every session has one status (Working, Needs you, Done,
-  Idle, Asleep, Error), shown the same way in the sidebar, the pane header, the palette and the
-  tray. The **Needs you** inbox lists the sessions waiting for an answer, oldest first; `Ctrl+J`
+- **One answer to "who needs me?"** Every session has one status (Starting, Working, Needs
+  you, Done, Idle, Asleep, Exited, Error or Reconnecting), shown the same way in the sidebar,
+  the pane header, the palette and the tray. The **Needs you** inbox lists the sessions waiting for an answer, oldest first; `Ctrl+J`
   jumps to the next one.
 - **Search everything every session printed.** All output is indexed to SQLite FTS5. Find the
   session that printed that error, URL or decision, even after it was closed, and reopen it from
@@ -58,7 +58,7 @@ A condensed view. Competitor columns as of December 2026. See
 
 | | **CodeShellManager** | Claude Code Desktop | Herdr | Orca | Nimbalyst | T3 Code | Emdash |
 |---|---|---|---|---|---|---|---|
-| Platforms | Win (Mac, Linux built, not published) | Win · Mac · Linux beta | Win · Mac · Linux | Win · Mac · Linux | Win · Mac · Linux | Win · Mac · Linux | Win · Mac · Linux |
+| Platforms | Win (Mac, Linux built, not published) | Win · Mac · Linux beta | Win · Mac (Apple silicon) · Linux | Win · Mac · Linux | Win · Mac · Linux | Win · Mac · Linux | Win · Mac · Linux |
 | Real terminal per session | ✅ | ❌ chat UI | ✅ | ✅ | ❌ | ❌ chat threads | ✅ |
 | Any CLI agent or shell | ✅ | ❌ Claude only | ✅ | ✅ | ◐ | ◐ | ◐ |
 | Full-text search across all output | ✅ incl. closed sessions | ❌ | ◐ one terminal | ◐ session history | ◐ sessions | ? | ? |
@@ -167,7 +167,7 @@ can read and update their own tasks over MCP.
 
 ### New session in a keystroke
 
-`Ctrl+T` opens the New session dialog: type a folder name (up to eight recent folders and git
+`Ctrl+T` opens the New session dialog: type a folder name (up to seven recent folders and git
 repositories are listed), press Enter, and Claude starts there. Pick another command (a shell, a
 preset, an add-on profile) from the chips underneath, and a profile and group if you want them.
 A **This PC / SSH / WSL** selector chooses where it runs: SSH uses your own `ssh` and its config,
@@ -229,12 +229,12 @@ Write your own: [docs/addons.md](docs/addons.md).
 
 Show an office CodeShellManager's sessions on another machine: **Settings → Remote access** turns
 it on and pairs a device, over a private network (WireGuard, Tailscale) or through a relay when
-there is no VPN. The remote window types into the sessions and answers their consent cards, and
-`csm attach` does the same from a terminal. Off until you switch it on, and only the person at the
-app can. Each paired device has a level (Full, Operator or Viewer) and may be trusted or not; an
-untrusted device needs your OK on the office for anything that types into a session or starts a
-program. See [docs/remote-access.md](docs/remote-access.md). The app connects to a relay, but the
-relay server itself (`csm-relay`, which you host) and a phone remote add-on do not ship with the
+there is no VPN. The remote window types into the sessions and answers their consent cards;
+`csm attach` shows one session in a terminal and types into it. Off until you switch it on, and
+only the person at the app can. Each paired device has a level (Full, Operator or Viewer) and may
+be trusted or not; an untrusted device needs your OK on the office for a tool call that types
+into a session or starts a program (keystrokes in a remote window never ask). See
+[docs/remote-access.md](docs/remote-access.md). The app connects to a relay, but the relay server itself (`csm-relay`, which you host) and a phone remote add-on do not ship with the
 app: they live in the separate, private `umage-ai/csm-relay` repository until they are released.
 
 ### And more
@@ -294,6 +294,10 @@ No WebView2 or .NET runtime is needed any more.
 
 ## Installation
 
+> **2.0.0-rc.1 is a pre-release.** Download it from the
+> [Releases](https://github.com/umage-ai/CodeShellManager/releases) page. Until 2.0.0 is final,
+> winget, Chocolatey and the "latest release" link still give 0.11.
+
 ### winget (recommended)
 
 ```powershell
@@ -320,7 +324,7 @@ Update with `choco upgrade codeshellmanager` (or `choco upgrade all`).
 
 The installer puts the app in `C:\Program Files\umage.ai\CodeShellManager`. That is a clean break
 from 0.x, which lived under `C:\Program Files\umage\`: the upgrade removes the old folder, so
-**taskbar pins to the old app need re-pinning**. Release and development builds are code-signed.
+**taskbar pins to the old app need re-pinning**. Release builds are code-signed.
 If something looks wrong afterwards, `csm doctor` reports the install (its channel and which apps
 are published), and agent registrations that `csm setup` wrote and that still name the old folder
 are repaired when the app starts. The whole upgrade from 0.x, and the way back, is in
@@ -349,6 +353,14 @@ See [CONTRIBUTING](.github/CONTRIBUTING.md) for the tests and checks.
 | `--clean` | Start with no sessions and save nothing for the run. Your real state is left alone. |
 | `--config-dir <dir>` | Keep `state.json` and the rest in `<dir>`. The `CSM_CONFIG_DIR` environment variable does the same. |
 | `--open-folder <dir>` | Open the New session dialog with `<dir>` filled in (what Explorer's right-click *Open in CodeShellManager* runs). A running app shows its window with the dialog; otherwise the app starts and shows it. Nothing starts until you confirm in the dialog. Only an absolute folder that exists is accepted: relative, shell (`shell:`, `::{...}`), device (`\\?\`) and non-existent paths are refused with a message. |
+| `--latte` | Start in the light theme (Catppuccin Latte). |
+| `--font <file>` | Terminal font file for this run (wins over Settings). |
+| `--font-size <pt>` | Terminal font size for this run (default 12). |
+| `--inbox` | Use Windows' own ConPTY instead of the bundled one. |
+| `--remote <host-id>` | Open a remote window onto a paired office ([docs/remote-access.md](docs/remote-access.md)). |
+| `--autostart` | Set by the sign-in entry; the window opens as *Start minimized* says. |
+
+`codeshell --help` lists every flag, including the `--demo` ones used for screenshots.
 
 A file named `portable` next to `codeshell.exe` keeps all data in a `data` folder beside it.
 
@@ -442,7 +454,8 @@ with launch profiles and status rules. Anything else runs as a plain terminal.
   listener is a loopback connection for `csm` and `csm mcp`, authenticated with a token per launch.
   With remote access on, the app also listens on the port you chose (47300 by default) on the
   address you picked, and pairing a device is the only way in. Listening on every interface is an
-  explicit choice; after a restart it falls back to this PC only until you confirm it again. With a
+  explicit choice; if the saved choice cannot be proven to be the app's own after a restart, it
+  falls back to this PC only until you confirm it again. With a
   relay set up, the app also connects outbound to that relay. See
   [docs/remote-access.md](docs/remote-access.md).
 - **What you start.** Git fetch, SSH and the commands in your sessions go where you point them.
