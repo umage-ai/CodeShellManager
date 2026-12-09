@@ -34,6 +34,10 @@ replaces 0.x: winget and Chocolatey upgrade it like any other release.
   the AppImage file (`<file>.AppImage csm mcp`). A macOS app opened from Downloads without being
   moved runs from a temporary copy: both now use the app in Applications when it is there, and
   `csm setup` otherwise asks you to move the app first.
+- **`csm --start` finds the app on macOS and Linux.** It looked for `Codeshell.app`, but the
+  bundle is `CodeShellManager.app`. It now tries, in order: the AppImage `csm` runs from, the app
+  beside `csm`, the app beside the file a linked `csm` points to, and on macOS
+  `CodeShellManager.app` in `/Applications` and `~/Applications`.
 
 ### Upgrade from 0.x: the first start uses the 0.x theme
 

@@ -1,7 +1,7 @@
 //! The `csm` side of the bridge: a [`Backend`] that forwards to the running app.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use craft_ipc::client::{Client, HelloClient};
@@ -123,13 +123,55 @@ fn not_running(extra: &str) -> BridgeError {
     ))
 }
 
-/// The app installed beside this `csm` (the MSI and the zip put them in one folder). Preferred
-/// over the PATH lookup: with a stable and a beta install both on PATH, the first one found could
-/// be the other channel's app, which never publishes the record this `csm` waits for.
+/// The app installed with this `csm` ([`app_candidates`]: the first that exists). Preferred over
+/// the PATH lookup: with a stable and a beta install both on PATH, the first one found could be
+/// the other channel's app, which never publishes the record this `csm` waits for.
 fn sibling_app() -> Option<PathBuf> {
-    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    let bin = dir.join(format!("{}{}", wire::APP_BIN, std::env::consts::EXE_SUFFIX));
-    bin.is_file().then_some(bin)
+    let exe = std::env::current_exe().ok()?;
+    let resolved = std::fs::canonicalize(&exe).ok();
+    let env = |n: &str| std::env::var_os(n).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let mac = cfg!(target_os = "macos");
+    app_candidates(&exe, resolved.as_deref(), env("APPIMAGE"), env("APPDIR"), env("HOME").filter(|_| mac).as_deref(), mac)
+        .into_iter()
+        .find(|p| p.is_file())
+}
+
+/// Where the app that belongs to the `csm` at `exe` may be, best first:
+/// - the AppImage this `csm` runs from (`$APPIMAGE`, when `exe` is inside its mount `$APPDIR`):
+///   its AppRun starts the app, and the mount `csm` runs from goes away when `csm` exits;
+/// - beside `exe` (the MSI, the zip, the .deb and the macOS app put them in one folder);
+/// - beside the file `exe` links to (`resolved`: a `csm` linked into `/usr/local/bin`);
+/// - macOS: the app in `/Applications` and `~/Applications` (`home`).
+fn app_candidates(
+    exe: &Path,
+    resolved: Option<&Path>,
+    appimage: Option<PathBuf>,
+    appdir: Option<PathBuf>,
+    home: Option<&Path>,
+    mac: bool,
+) -> Vec<PathBuf> {
+    let bin = format!("{}{}", wire::APP_BIN, std::env::consts::EXE_SUFFIX);
+    let mut out = Vec::new();
+    if let (Some(image), Some(dir)) = (appimage, appdir)
+        && image.has_root()
+        && exe.starts_with(&dir)
+    {
+        out.push(image);
+    }
+    for e in std::iter::once(exe).chain(resolved) {
+        if let Some(d) = e.parent() {
+            let p = d.join(&bin);
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        }
+    }
+    if mac {
+        let bundle = format!("{}.app", csm_engine::channel::CURRENT.product_name());
+        let roots = std::iter::once(PathBuf::from("/Applications")).chain(home.map(|h| h.join("Applications")));
+        out.extend(roots.map(|r| r.join(&bundle).join("Contents").join("MacOS").join(&bin)));
+    }
+    out
 }
 
 fn unreachable(context: &str, e: &LinkError) -> BridgeError {
@@ -385,7 +427,35 @@ impl Backend for RemoteBackend {
 mod tests {
     use super::*;
     use craft_ipc::Endpoint;
-    use std::path::Path;
+
+    #[test]
+    fn csm_finds_its_app_in_the_appimage_beside_itself_and_in_applications() {
+        let bin = |d: &str| Path::new(d).join(format!("codeshell{}", std::env::consts::EXE_SUFFIX));
+        // An AppImage: the image first (its mount goes when csm exits), then the mount.
+        let exe = Path::new("/tmp/.mount_CodeSh1/usr/lib/codeshellmanager/csm");
+        let image = PathBuf::from("/home/a/CodeShellManager.AppImage");
+        let c = app_candidates(exe, None, Some(image.clone()), Some(PathBuf::from("/tmp/.mount_CodeSh1")), None, false);
+        assert_eq!(c, vec![image.clone(), bin("/tmp/.mount_CodeSh1/usr/lib/codeshellmanager")]);
+        // A csm outside the mount ignores AppImage variables it inherited from a session.
+        let c = app_candidates(Path::new("/usr/bin/csm"), None, Some(image), Some(PathBuf::from("/tmp/.mount_CodeSh1")), None, false);
+        assert_eq!(c, vec![bin("/usr/bin")]);
+        // A csm linked into /usr/local/bin: beside the link, then beside the real file, then the
+        // app in Applications (macOS).
+        let c = app_candidates(
+            Path::new("/usr/local/bin/csm"),
+            Some(Path::new("/Applications/CodeShellManager.app/Contents/MacOS/csm")),
+            None,
+            None,
+            Some(Path::new("/Users/a")),
+            true,
+        );
+        let bundle = format!("{}.app", csm_engine::channel::CURRENT.product_name());
+        let under =
+            |root: &str| Path::new(root).join(&bundle).join("Contents").join("MacOS").join(format!("codeshell{}", std::env::consts::EXE_SUFFIX));
+        assert_eq!(c.first(), Some(&bin("/usr/local/bin")));
+        assert_eq!(c.get(1), Some(&bin("/Applications/CodeShellManager.app/Contents/MacOS")));
+        assert!(c.contains(&under("/Applications")) && c.contains(&under("/Users/a/Applications")), "{c:?}");
+    }
 
     fn record(pid: u32, caps: &[String]) -> InstanceRecord {
         let mut r = InstanceRecord::new(APP_ID, "0", pid, Endpoint::Tcp { port: 1 }).unwrap();
