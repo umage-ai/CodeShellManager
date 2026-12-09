@@ -68,8 +68,8 @@ them. It asks once.
 
 **Doing it again by hand.** The import runs once: once 2.0 has saved its own `state.json`, it does
 not run again by itself. The command palette (`Ctrl+K`) has *Import from CodeShellManager 0.x…* and
-*Import notes from CodeShellManager 0.x…*, and with no sessions the empty screen has an *Import
-from CodeShellManager 0.x* button. They add the sessions and groups that are not there yet (asleep),
+*Import notes from CodeShellManager 0.x…*, and with no sessions (and 0.x's `state.json` present) the
+empty screen has an *Import from CodeShellManager 0.x* button. They add the sessions and groups that are not there yet (asleep),
 keep the ones you have, take 0.x's settings again, and keep your notes unless 0.x's note for that
 folder is newer. Running them twice is safe.
 
@@ -108,8 +108,9 @@ beside it instead, and does not import from 0.x by itself; use the palette comma
 - **Explorer.** The installer adds *Open in CodeShellManager* to the right-click menu on folders and
   drives (on Windows 11 under *Show more options*). Settings › General can hide it for you.
 - **Start at sign-in.** 0.x had no such setting. In 2.0 it is Settings › General › Start-up, off
-  until you turn it on. If you used a 2.0 beta or release candidate with it on, the upgrade points
-  the entry at the new program.
+  until you turn it on. If you used a 2.0 release candidate with it on, the upgrade points the
+  entry at the new program. A beta's entry is its own and is not carried over; turn the setting on
+  again in the release.
 - **Agent registrations.** 0.x had no `csm`. If you ran `csm setup` with a 2.0 beta or release
   candidate installed under the old `C:\Program Files\umage\` folder, the entries it wrote for
   Claude Code, Claude Desktop, Codex or Cursor are pointed at the new `csm.exe` when 2.0 starts
@@ -161,7 +162,7 @@ up what you changed in 0.x meanwhile, run *Import from CodeShellManager 0.x…* 
 ## If something goes wrong
 
 - `csm doctor` (in a new terminal) checks the install, the channel, the agent registrations and the
-  bundled ConPTY, prints a fix for anything wrong, and lists crash reports. Add `--json` for detail.
+  bundled ConPTY, prints a fix for anything wrong, and names the newest crash report. Add `--json` for detail.
 - If 2.0 closed unexpectedly, the next start says so and names the crash report in
   `%AppData%\CodeShellManager2\logs\`. Attach it to the bug report.
 - `codeshell --clean` starts with no sessions and saves nothing, to see whether a problem comes from
