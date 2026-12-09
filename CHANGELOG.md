@@ -11,6 +11,13 @@ with a native, GPU-rendered terminal (egui + wgpu over Windows ConPTY) in place 
 xterm.js, and a redesigned UI. Version numbers jump from 0.11 to 2.0 to mark the new app. It
 replaces 0.x: winget and Chocolatey upgrade it like any other release.
 
+### macOS and Linux: runtime fixes
+
+- **macOS: Option types text.** Option+letter used to send Esc and the letter, so `@ [ ] { } | \ ~`
+  could not be typed on German, Nordic and French layouts. Option now types what the layout puts
+  on it. Settings › Terminal › *Use Option as Meta* (`OptionAsMeta`, off) brings back Esc+letter
+  for shell shortcuts such as Option+B.
+
 ### Upgrade from 0.x: the first start uses the 0.x theme
 
 - **The first start after upgrading from 0.x draws in the 0.x theme.** The import ran before the

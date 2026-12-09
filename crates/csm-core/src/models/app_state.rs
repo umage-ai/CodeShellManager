@@ -312,6 +312,12 @@ pub struct AppSettings {
     /// only when turned off.
     #[serde(skip_serializing_if = "is_true")]
     pub shift_enter_newline: bool,
+    /// macOS: Option+letter in a session's terminal sends ESC+letter (Option as Meta), as Alt does
+    /// on Windows and Linux. Off by default: Option types the character the keyboard layout gives
+    /// it (`@ [ ] { } | \ ~` on German, Nordic and French layouts). Ignored on other systems;
+    /// written only when on.
+    #[serde(skip_serializing_if = "is_false")]
+    pub option_as_meta: bool,
     /// The person's keyboard overrides (`csm_core::keymap`): action id to chords. Changed by the
     /// `keymap_*` tools; written only while some binding differs from its default. A damaged entry
     /// is dropped on load, entry by entry.
@@ -451,6 +457,7 @@ impl Default for AppSettings {
             clean_claude_copies: t(),
             reopen_remote_windows: t(),
             shift_enter_newline: t(),
+            option_as_meta: false,
             keymap: crate::keymap::Overrides::new(),
             start_minimized: false,
             start_minimized_to_tray: false,
@@ -641,6 +648,16 @@ mod tests {
         assert!(!serde_json::from_str::<AppSettings>(&json).unwrap().resume_remote_control);
         // A state file from before the setting existed: on.
         assert!(serde_json::from_str::<AppSettings>("{}").unwrap().resume_remote_control);
+    }
+
+    #[test]
+    fn option_as_meta_is_off_by_default_written_only_when_on_and_round_trips() {
+        let d = AppSettings::default();
+        assert!(!d.option_as_meta);
+        assert!(!serde_json::to_string(&d).unwrap().contains("OptionAsMeta"));
+        let json = serde_json::to_string(&AppSettings { option_as_meta: true, ..Default::default() }).unwrap();
+        assert!(json.contains(r#""OptionAsMeta":true"#), "{json}");
+        assert!(serde_json::from_str::<AppSettings>(&json).unwrap().option_as_meta);
     }
 
     #[test]

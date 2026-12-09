@@ -499,6 +499,16 @@ fn appearance(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         "Keeps typing on a new line instead of sending the prompt. cmd.exe may clear the line instead.",
         actions,
     );
+    if cfg!(target_os = "macos") {
+        bool_setting(
+            ui,
+            app,
+            "OptionAsMeta",
+            "Use Option as Meta",
+            "Option+letter sends Esc and the letter, for shortcuts like Option+B in the shell. Off, Option types the characters your keyboard layout puts on it, such as @, [ and {.",
+            actions,
+        );
+    }
     section(ui, "Windows Terminal profiles");
     bool_setting(
         ui,
