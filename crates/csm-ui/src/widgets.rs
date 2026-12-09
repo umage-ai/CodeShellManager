@@ -153,8 +153,9 @@ impl Panel {
 pub fn icon_button(ui: &mut Ui, name: &str, side: f32, on: bool, tooltip: &str) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
     paint_icon_button(ui, rect, &resp, name, on, None);
-    info(&resp, WidgetType::Button, tooltip);
-    resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tooltip)
+    let tooltip = crate::keys::os_label(tooltip);
+    info(&resp, WidgetType::Button, &tooltip);
+    resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tooltip.into_owned())
 }
 
 /// What the Remote Control mark says (its tooltip and its name for screen readers and tests).
@@ -186,8 +187,9 @@ pub fn icon_button_at(ui: &mut Ui, rect: Rect, id: egui::Id, name: &str, on: boo
 pub fn icon_button_at_in(ui: &mut Ui, rect: Rect, id: egui::Id, name: &str, on: bool, tooltip: &str, fg: Option<Color32>) -> Response {
     let resp = ui.interact(rect, id, Sense::click());
     paint_icon_button(ui, rect, &resp, name, on, fg);
-    info(&resp, WidgetType::Button, tooltip);
-    resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tooltip)
+    let tooltip = crate::keys::os_label(tooltip);
+    info(&resp, WidgetType::Button, &tooltip);
+    resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tooltip.into_owned())
 }
 
 fn paint_icon_button(ui: &Ui, rect: Rect, resp: &Response, name: &str, on: bool, idle_fg: Option<Color32>) {
@@ -301,7 +303,7 @@ pub fn button(ui: &mut Ui, kind: ButtonKind, icon_name: Option<&str>, label: &st
 
 /// Width of a key cap.
 pub fn kbd_width(ui: &Ui, s: &str) -> f32 {
-    text_width(ui, s, crate::theme::mono(text::TINY)) + space::SM + space::XXS
+    text_width(ui, &crate::keys::os_label(s), crate::theme::mono(text::TINY)) + space::SM + space::XXS
 }
 
 /// Paints a key cap (`.kbd`) in `rect`.
@@ -310,7 +312,7 @@ pub fn paint_kbd(ui: &Ui, rect: Rect, s: &str) {
     let p = ui.painter();
     p.rect(rect, CornerRadius::same(radius::sm()), t.field, Stroke::new(size::HAIRLINE, t.surface1), StrokeKind::Inside);
     p.hline(rect.x_range().shrink(space::XXS), rect.max.y - size::HAIRLINE, Stroke::new(size::HAIRLINE, t.surface1));
-    p.text(rect.center(), Align2::CENTER_CENTER, s, crate::theme::mono(text::TINY), t.muted);
+    p.text(rect.center(), Align2::CENTER_CENTER, crate::keys::os_label(s), crate::theme::mono(text::TINY), t.muted);
 }
 
 /// A key cap that takes layout space.
@@ -563,7 +565,8 @@ pub fn toggle(ui: &mut Ui, on: bool, label: &str, hint: Option<&str>) -> Respons
     let w = ui.available_width();
     // The explanation wraps under the label, inside the clickable row.
     let hint_galley = hint.map(|h| {
-        let job = egui::text::LayoutJob::simple(h.to_string(), crate::theme::regular(text::CAPTION), t.muted, w - size::SWITCH[0] - space::LG);
+        let h = crate::keys::os_label(h).into_owned();
+        let job = egui::text::LayoutJob::simple(h, crate::theme::regular(text::CAPTION), t.muted, w - size::SWITCH[0] - space::LG);
         ui.ctx().fonts_mut(|f| f.layout_job(job))
     });
     let hint_h = hint_galley.as_ref().map_or(0.0, |g| g.size().y + space::XS);

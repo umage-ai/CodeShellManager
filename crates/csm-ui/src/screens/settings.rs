@@ -135,7 +135,7 @@ fn keyboard(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                     "Press keys…".to_owned()
                 } else {
                     let all: Vec<String> = e.chords().iter().map(ToString::to_string).collect();
-                    if all.is_empty() { "None".to_owned() } else { all.join(" or ") }
+                    if all.is_empty() { "None".to_owned() } else { crate::keys::os_label(&all.join(" or ")).into_owned() }
                 };
                 if widgets::button(ui, ButtonKind::Secondary, None, &shown, None).clicked() {
                     app.ui.settings.keymap_capture = Some(e.id().to_owned());
@@ -149,7 +149,8 @@ fn keyboard(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
 
 pub(crate) fn caption(ui: &mut Ui, s: &str) {
     let t = Tokens::get(ui.ctx());
-    ui.add(egui::Label::new(egui::RichText::new(s).font(theme::regular(text::CAPTION)).color(t.muted)).wrap());
+    let s = crate::keys::os_label(s);
+    ui.add(egui::Label::new(egui::RichText::new(s.as_ref()).font(theme::regular(text::CAPTION)).color(t.muted)).wrap());
 }
 
 pub(crate) fn section(ui: &mut Ui, s: &str) {

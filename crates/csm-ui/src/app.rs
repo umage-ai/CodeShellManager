@@ -992,6 +992,8 @@ impl CsmApp {
     }
 
     fn push_toast(&mut self, ctx: &egui::Context, text: String, error: bool) {
+        // Shortcuts in the text as this OS names them (Cmd on a Mac).
+        let text = crate::keys::os_label(&text).into_owned();
         let now = ctx.input(|i| i.time);
         let secs = if error { theme::timing::ERROR_TOAST_SECS } else { theme::timing::TOAST_SECS };
         self.ui.toasts.retain(|t| t.until > now);

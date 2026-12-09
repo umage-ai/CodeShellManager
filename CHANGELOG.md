@@ -54,6 +54,9 @@ replaces 0.x: winget and Chocolatey upgrade it like any other release.
   ignored case everywhere (and turned `/` into `\`), so `~/Src` and `~/src` counted as one folder
   for worktree lists and for keeping a session's Claude conversation when its folder was edited.
   Only Windows ignores case now.
+- **macOS: shortcuts are labelled Cmd and Option.** The shortcuts already took Command, but key
+  caps, tooltips, menus, the help list, Settings › Keyboard, captions and toasts said Ctrl and
+  Alt. Saved shortcuts and `keymap_set` still write `Ctrl`.
 
 ### Upgrade from 0.x: the first start uses the 0.x theme
 

@@ -125,6 +125,39 @@ fn map_key(key: egui::Key) -> Option<Key> {
     })
 }
 
+/// A shortcut as this OS names its keys, for labels, tooltips, captions and toasts. On macOS
+/// `Ctrl` reads `Cmd` (the bindings take Command there: [`chord_of`]) and `Alt` reads `Option`;
+/// elsewhere the text is unchanged. Stored chords (`Keymap`, `keymap_set`) keep `Ctrl`.
+pub fn os_label(text: &str) -> std::borrow::Cow<'_, str> {
+    os_label_on(text, cfg!(target_os = "macos"))
+}
+
+/// [`os_label`], macOS names when `mac`. Whole words only (`Ctrl+T`, `Ctrl T`, `Ctrl-click`).
+pub fn os_label_on(text: &str, mac: bool) -> std::borrow::Cow<'_, str> {
+    if !mac || !(text.contains("Ctrl") || text.contains("Alt")) {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut rest = text;
+    let mut prev: Option<char> = None;
+    while let Some(c) = rest.chars().next() {
+        let boundary_before = prev.is_none_or(|p| !p.is_alphanumeric());
+        let swap = [("Ctrl", "Cmd"), ("Alt", "Option")].into_iter().find(|(word, _)| {
+            boundary_before && rest.starts_with(word) && rest.get(word.len()..).and_then(|r| r.chars().next()).is_none_or(|n| !n.is_alphanumeric())
+        });
+        if let Some((word, mac_word)) = swap {
+            out.push_str(mac_word);
+            rest = rest.get(word.len()..).unwrap_or_default();
+            prev = word.chars().last();
+        } else {
+            out.push(c);
+            rest = rest.get(c.len_utf8()..).unwrap_or_default();
+            prev = Some(c);
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
 /// The chord a key press with these modifiers makes, when the map can name it. Ctrl is the
 /// command key on Windows and Linux, so `command` and `ctrl` count alike.
 pub fn chord_of(key: egui::Key, m: Modifiers) -> Option<Chord> {
@@ -183,6 +216,19 @@ fn typed_text(i: &InputState) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shortcut_labels_name_cmd_and_option_on_a_mac() {
+        assert_eq!(os_label_on("New session  Ctrl+T", true), "New session  Cmd+T");
+        assert_eq!(os_label_on("Ctrl Alt C", true), "Cmd Option C");
+        assert_eq!(os_label_on("Ctrl-click or Shift-click selects.", true), "Cmd-click or Shift-click selects.");
+        assert_eq!(os_label_on("Ctrl+Alt+C copies (Ctrl+Shift+F5)", true), "Cmd+Option+C copies (Cmd+Shift+F5)");
+        // Whole words only.
+        assert_eq!(os_label_on("Alternatively, CtrlX or Salt", true), "Alternatively, CtrlX or Salt");
+        // Windows and Linux: unchanged.
+        assert_eq!(os_label_on("Ctrl+Alt+T", false), "Ctrl+Alt+T");
+        assert!(matches!(os_label_on("Ctrl+T", false), std::borrow::Cow::Borrowed(_)));
+    }
 
     fn press(key: egui::Key, text: Option<&str>) -> egui::RawInput {
         let m = Modifiers { ctrl: true, alt: true, command: true, ..Modifiers::NONE };
