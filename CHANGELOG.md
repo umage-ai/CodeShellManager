@@ -19,6 +19,9 @@ replaces 0.x: winget and Chocolatey upgrade it like any other release.
   for shell shortcuts such as Option+B.
 - **macOS: Cmd+C with nothing selected no longer interrupts.** It sent ^C, which stopped Claude
   mid-reply. On a Mac only Ctrl+C sends ^C; Cmd+X no longer sends ^X either.
+- **macOS: Cmd+Q, Quit in the Dock and logging out save and shut down cleanly.** They ended the
+  process without the shutdown that closing the window runs, so the last changes to sessions
+  could be lost. The same shutdown now runs whichever way the app quits.
 
 ### Upgrade from 0.x: the first start uses the 0.x theme
 
