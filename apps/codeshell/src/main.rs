@@ -448,7 +448,8 @@ impl ApplicationHandler<eframe::UserEvent> for WithMonitors<'_> {
 
 /// What a run needs that differs between the real app and the demo.
 enum Mode {
-    Real { opts: EngineOptions },
+    /// `import`: a first run beside the WPF app, imported once the window listens for events.
+    Real { opts: EngineOptions, import: Option<PathBuf> },
     Demo { live: bool, restore: bool, shell: Vec<OsString> },
 }
 
@@ -915,14 +916,11 @@ fn main() {
             p.attach(engine.clone());
             resume_notice = p.resume();
         }
-        if let Some(path) = first_run_import {
-            import_wpf_on_first_run(&engine, path);
-        }
         if let Some(path) = beta_offer {
             // A tester's beta data beside a stable build with none of its own: offered, never imported silently.
             engine.offer_beta_import(path);
         }
-        (engine, Mode::Real { opts }, theme_kind, start)
+        (engine, Mode::Real { opts, import: first_run_import }, theme_kind, start)
     };
 
     // The IPC bridge (`csm`, `csm mcp`): the real app only; the demo's sessions aren't real.
@@ -985,8 +983,12 @@ fn main() {
             let ctx = cc.egui_ctx.clone();
             let _ = window.set(ctx.clone());
             let real = matches!(mode, Mode::Real { .. });
+            let mut first_run_import = None;
             let backend: Box<dyn csm_ui::Backend> = match mode {
-                Mode::Real { opts } => Box::new(EngineBackend::new(engine.clone(), opts)),
+                Mode::Real { opts, import } => {
+                    first_run_import = import;
+                    Box::new(EngineBackend::new(engine.clone(), opts))
+                }
                 Mode::Demo { live, restore, shell } => {
                     let repaint: csm_ui::terminal::Repaint = Arc::new(move || ctx.request_repaint());
                     let opts = DemoOptions { live, shell, cwd: home(), now_ms: None, repaint: Some(repaint), theme: theme_kind };
@@ -997,7 +999,14 @@ fn main() {
                     Box::new(b)
                 }
             };
+            let import_engine = engine.clone();
             let mut app = csm_ui::CsmApp::new(Box::new(csm_ui::EnginePort::new(engine)), backend, TerminalRenderer::new(fonts));
+            // The 0.x import starts only now that the window listens for events: started earlier,
+            // its setting changes (the theme) were sent before anyone listened, and the first
+            // start drew dark over a light 0.x setup until the next restart.
+            if let Some(path) = first_run_import {
+                import_wpf_on_first_run(&import_engine, path);
+            }
             app.monitors = app_monitors;
             app.window_controls = cfg!(windows);
             if let Some(n) = crash_notice.take() {

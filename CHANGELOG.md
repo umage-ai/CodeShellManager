@@ -11,6 +11,12 @@ with a native, GPU-rendered terminal (egui + wgpu over Windows ConPTY) in place 
 xterm.js, and a redesigned UI. Version numbers jump from 0.11 to 2.0 to mark the new app. It
 replaces 0.x: winget and Chocolatey upgrade it like any other release.
 
+### Upgrade from 0.x: the first start uses the 0.x theme
+
+- **The first start after upgrading from 0.x draws in the 0.x theme.** The import ran before the
+  window listened for setting changes, so a light 0.x setup opened dark until the next restart.
+  Found in the Windows Sandbox upgrade rehearsal (0.11 → dev.27).
+
 ### Remote windows: Overview shows the terminals; the strip names the office
 
 - **Overview in a remote window shows the terminals.** Its previews said "No terminal." because
