@@ -1,16 +1,19 @@
-name: Release (v2 beta, Linux and macOS)
+name: Release (v2, Linux and macOS)
 
-# CodeShellManager (version 2) for Linux and macOS: release builds and packages, uploaded as WORKFLOW
-# ARTIFACTS only. Nothing here creates a GitHub Release, pushes to a package repository or tap,
-# or publishes anywhere: docs/distribution.md is the plan for that.
+# CodeShellManager (version 2) for Linux and macOS: release builds and packages. On a release tag
+# the files are attached to the tag's GitHub release (the one release-v2.yml creates for the
+# Windows MSI and zip), and a final tag then bumps Homebrew, the AUR and npm
+# (publish-packages.yml). docs/distribution.md is the plan; docs/release.md the checklist.
 #
-# macOS runners cost about ten times Linux ones, so macOS is built ONLY when asked for:
-#   - a `vMAJOR.MINOR.PATCH[-beta.N|-rc.N]` tag with MAJOR >= 2 (e.g. v2.0.0-beta.1; the same rule
-#     as release-v2.yml): Linux only, version from the tag (the
-#     Windows MSI comes from release-v2.yml on the same tag).
+# Triggers:
+#   - a `vMAJOR.MINOR.PATCH[-beta.N|-rc.N]` tag with MAJOR >= 2 (e.g. v2.0.0-rc.1; the same rule
+#     as release-v2.yml): Linux (x86_64, aarch64) AND macOS, version from the tag, attached to the
+#     tag's release. Building macOS on every tag was decided on 2026-12-09 (docs/distribution.md,
+#     Decisions): macOS runners cost about ten times Linux ones, which is free while the repository
+#     is public and real money if it ever goes private.
 #   - a push to `release-macos/v2.<version>` (e.g. `git push origin v2.0.0-beta.1:refs/heads/release-macos/v2.0.0-beta.1`):
-#     macOS only, for that release. The tag must exist and point at the same commit. The app is
-#     signed and notarized when the Apple secrets below exist.
+#     macOS only, for that release, as a workflow artifact (nothing is attached). The tag must exist
+#     and point at the same commit. Use it to check signing and notarization without a new tag.
 #   - a push to `release-macos/<anything else>`: a macOS dry run, version 2.0.0-dev.<run number>,
 #     never signed.
 #   - workflow_dispatch, or a push to a `release-dry-run/<name>` branch: a Linux dry run, version
@@ -21,22 +24,35 @@ name: Release (v2 beta, Linux and macOS)
 # The jobs refuse any ref other than the v2 or main branch, a release-dry-run/ or release-macos/
 # branch, or a tag with MAJOR >= 2 (v0.x/v1 tags are skipped).
 #
-# Artifacts (one per platform, named like release-v2.yml's `codeshellmanager-<version>`):
-#   codeshellmanager-<ver>-linux-x86_64   CodeShellManager-<ver>-linux-x86_64.tar.gz
-#                                         CodeShellManager-<ver>-x86_64.AppImage
-#                                         codeshellmanager_<debver>_amd64.deb
-#   codeshellmanager-<ver>-linux-aarch64  the same for aarch64 / arm64
-#   codeshellmanager-<ver>-macos          CodeShellManager-<ver>-macos-universal.dmg (arm64 + x86_64)
+# Files (workflow artifacts on every run; release assets on a tag):
+#   linux-x86_64   CodeShellManager-<ver>-linux-x86_64.tar.gz
+#                  CodeShellManager-<ver>-x86_64.AppImage (+ .AppImage.zsync on a final release)
+#                  codeshellmanager_<ver>_amd64.deb      (package version <debver>, e.g. 2.0.0~beta.3)
+#                  codeshellmanager-<ver>-1.x86_64.rpm   (package version <debver>)
+#                  SHA256SUMS-linux-x86_64.txt
+#   linux-aarch64  the same for aarch64 / arm64
+#   macos          CodeShellManager-<ver>-macos-universal.dmg (arm64 + x86_64)
+#                  CodeShellManager-<ver>-macos-universal.zip (the .app alone; npm uses it)
+#                  SHA256SUMS-macos.txt
+# File names carry the semver (2.0.0-beta.3), never `~`: GitHub renames assets with one.
 #
-# macOS signing and notarization (skipped unless ALL of these secrets exist, and only on a tag):
+# The release and release-v2.yml race for the tag's release: whichever finishes first creates
+# it, the other adds its files. This workflow waits up to 50 minutes for release-v2.yml's release
+# so the title, notes and pre-release flag come from one place, then creates it itself (with the
+# same flags) if it still does not exist.
+#
+# macOS signing and notarization (only on a tag, and only when ALL of these secrets exist; a FINAL
+# tag fails without them, a beta or rc is ad-hoc signed with a warning):
 #   APPLE_CERTIFICATE_P12        base64 of a "Developer ID Application" certificate + key (.p12)
 #   APPLE_CERTIFICATE_PASSWORD   the .p12's password
-#   APPLE_SIGNING_IDENTITY       e.g. "Developer ID Application: umage ApS (TEAMID1234)"
+#   APPLE_SIGNING_IDENTITY       e.g. "Developer ID Application: umage.ai ApS (TEAMID1234)"
 #   APPLE_API_KEY_ID             App Store Connect API key id (notarytool)
 #   APPLE_API_ISSUER_ID          App Store Connect issuer id
 #   APPLE_API_KEY_P8             base64 of the AuthKey_<id>.p8 file
 # Without them the app is ad-hoc signed: it runs, but Gatekeeper blocks the first launch of a
 # downloaded copy (System Settings > Privacy & Security > Open Anyway).
+# Package managers (final tags only; each job is skipped with a notice when its secret is missing):
+#   HOMEBREW_TAP_TOKEN, AUR_SSH_PRIVATE_KEY, NPM_TOKEN: see publish-packages.yml.
 
 on:
   push:
@@ -47,7 +63,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read   # artifacts only; no release is created here
+  contents: read   # the github-release job alone gets contents: write
 
 env:
   CARGO_TERM_COLOR: always
@@ -62,6 +78,10 @@ jobs:
       base: ${{ steps.ver.outputs.base }}
       deb: ${{ steps.ver.outputs.deb }}
       release: ${{ steps.ver.outputs.release }}
+      prerelease: ${{ steps.ver.outputs.prerelease }}
+      final: ${{ steps.ver.outputs.final }}
+      publish: ${{ steps.ver.outputs.publish }}
+      date: ${{ steps.ver.outputs.date }}
     steps:
       # semver (Cargo, file names):  2.0.0-beta.3
       # base (CFBundleShortVersionString, must be numeric): 2.0.0
@@ -97,10 +117,18 @@ jobs:
           if (( 10#${BASH_REMATCH[1]} < 2 )); then echo "::error::The version is below 2.0.0: WPF tags are not built here"; exit 1; fi
           base="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}"
           if [ -n "${BASH_REMATCH[4]}" ]; then deb="${base}~${BASH_REMATCH[5]}.${BASH_REMATCH[6]}"; else deb="$base"; fi
-          { echo "semver=$semver"; echo "base=$base"; echo "deb=$deb"; } >> "$GITHUB_OUTPUT"
-          echo "semver $semver, base $base, deb $deb"
+          # prerelease: the same rule as release-v2.yml (-beta.N and -rc.N are GitHub pre-releases).
+          if [ -n "${BASH_REMATCH[4]}" ]; then prerelease=true; else prerelease=false; fi
+          # final: a real vX.Y.Z tag (Homebrew, AUR and npm are bumped only for these).
+          # publish: a real tag push, the only run that attaches files to the GitHub release (a
+          # release-macos/<tag> branch rebuilds macOS as artifacts only).
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then publish=true; else publish=false; fi
+          if [ "$publish" = "true" ] && [ "$prerelease" = "false" ]; then final=true; else final=false; fi
+          { echo "semver=$semver"; echo "base=$base"; echo "deb=$deb"; echo "prerelease=$prerelease"
+            echo "final=$final"; echo "publish=$publish"; echo "date=$(date -u +%F)"; } >> "$GITHUB_OUTPUT"
+          echo "semver $semver, base $base, deb $deb, pre-release $prerelease, final $final, publish $publish"
 
-  # ── Linux: tar.gz, AppImage, .deb ─────────────────────────────────────────────────────────
+  # ── Linux: tar.gz, AppImage, .deb, .rpm ─────────────────────────────────────────────────────────
   linux:
     name: linux (${{ matrix.arch }})
     needs: version
@@ -119,6 +147,9 @@ jobs:
       DEBVER: ${{ needs.version.outputs.deb }}
       ARCH: ${{ matrix.arch }}
       DEB_ARCH: ${{ matrix.deb_arch }}
+      FINAL: ${{ needs.version.outputs.final }}
+      RELEASE_DATE: ${{ needs.version.outputs.date }}
+      RELEASE_TYPE: ${{ needs.version.outputs.final == 'true' && 'stable' || 'development' }}
       # appimagetool and its type2 runtime, pinned by version and SHA-256 (the runtime is passed
       # with --runtime-file so the tool downloads nothing itself). Hashes: docs/release.md.
       APPIMAGETOOL_VERSION: "1.9.0"
@@ -143,12 +174,14 @@ jobs:
           key: release-${{ matrix.arch }}
 
       # Build: the libraries ci.yml installs (egui / winit / wgpu headers). Packaging: dpkg-dev
-      # (dpkg-shlibdeps), desktop-file-utils (desktop-file-validate), file.
+      # (dpkg-shlibdeps), desktop-file-utils (desktop-file-validate), appstream (appstreamcli),
+      # rpm (rpmbuild), zsync (zsyncmake, for the AppImage's update file), file. All from Ubuntu's
+      # signed archive, so nothing here is pinned by hash.
       - name: System libraries and packaging tools
         run: |
           sudo apt-get update
           sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev libgtk-3-dev \
-            dpkg-dev desktop-file-utils file
+            dpkg-dev desktop-file-utils appstream rpm zsync file
 
       - name: Stamp the workspace version
         shell: bash
@@ -167,7 +200,7 @@ jobs:
         run: |
           set -euo pipefail
           app=stage/app
-          mkdir -p "$app" dist stage/icons
+          mkdir -p "$app" dist
           for f in codeshell csm csm-session-summary csm-review; do
             test -f "target/release/$f" || { echo "::error::missing from the build: $f"; exit 1; }
             install -m 0755 "target/release/$f" "$app/"
@@ -186,8 +219,24 @@ jobs:
             # A theme add-on's fonts/ folder (with the licences) goes along.
             if [ -d "samples/addons/$s/fonts" ]; then cp -r "samples/addons/$s/fonts" "$app/samples/addons/$s/fonts"; fi
           done
-          python3 -I scripts/ico-to-png.py apps/codeshell/assets/codeshell.ico stage/icons/256.png
-          desktop-file-validate installer/linux/ai.umage.CodeShellManager.desktop
+          # The usr/share tree every Linux package ships: the .desktop file, the AppStream metainfo
+          # and the hicolor icons (PNG 16 to 512 px and a scalable SVG, all from the drawn icon).
+          python3 -I scripts/app-icons.py apps/codeshell/assets/codeshell.ico stage/icons
+          share=stage/share
+          id=ai.umage.CodeShellManager
+          install -Dm0644 "installer/linux/$id.desktop" "$share/applications/$id.desktop"
+          desktop-file-validate "$share/applications/$id.desktop"
+          for s in 16 24 32 48 64 128 256 512; do
+            install -Dm0644 "stage/icons/$s.png" "$share/icons/hicolor/${s}x${s}/apps/$id.png"
+          done
+          install -Dm0644 stage/icons/icon.svg "$share/icons/hicolor/scalable/apps/$id.svg"
+          mkdir -p "$share/metainfo"
+          sed -e "s/@VERSION@/${SEMVER}/g" -e "s/@DATE@/${RELEASE_DATE}/g" -e "s/@RELEASE_TYPE@/${RELEASE_TYPE}/g" \
+            "packaging/linux/$id.metainfo.xml" > "$share/metainfo/$id.metainfo.xml"
+          if grep -q '@[A-Z_]*@' "$share/metainfo/$id.metainfo.xml"; then echo "::error::an @PLACEHOLDER@ is left in the metainfo"; exit 1; fi
+          # Errors and warnings fail the build; the one pedantic note (an id with capitals) is expected.
+          appstreamcli validate --no-net "$share/metainfo/$id.metainfo.xml"
+          find "$share" -type f | sort
           # The CLI must run on a machine with no display (it is what `csm mcp` clients start).
           "$app/csm" --help > /dev/null || echo "::warning::csm --help exited non-zero"
 
@@ -197,10 +246,9 @@ jobs:
           set -euo pipefail
           name="CodeShellManager-${SEMVER}-linux-${ARCH}"
           root="stage/tar/$name"
-          mkdir -p "$root/share/applications" "$root/share/icons/hicolor/256x256/apps"
+          mkdir -p "$root/share"
           cp -a stage/app/. "$root/"
-          cp installer/linux/ai.umage.CodeShellManager.desktop "$root/share/applications/"
-          cp stage/icons/256.png "$root/share/icons/hicolor/256x256/apps/ai.umage.CodeShellManager.png"
+          cp -a stage/share/. "$root/share/"
           cp LICENSE "$root/"
           tar -C stage/tar -czf "dist/$name.tar.gz" "$name"
 
@@ -210,15 +258,13 @@ jobs:
           set -euo pipefail
           pkg=stage/deb
           lib="$pkg/usr/lib/codeshellmanager"
-          mkdir -p "$lib" "$pkg/usr/bin" "$pkg/usr/share/applications" \
-                   "$pkg/usr/share/icons/hicolor/256x256/apps" "$pkg/usr/share/doc/codeshellmanager" "$pkg/DEBIAN"
+          mkdir -p "$lib" "$pkg/usr/bin" "$pkg/usr/share/doc/codeshellmanager" "$pkg/DEBIAN"
           cp -a stage/app/. "$lib/"
           # On PATH by symlink: the app resolves its own folder through /proc/self/exe, so it still
           # finds samples/ and csm-review / csm-session-summary under /usr/lib/codeshellmanager.
           ln -s ../lib/codeshellmanager/codeshell "$pkg/usr/bin/codeshell"
           ln -s ../lib/codeshellmanager/csm "$pkg/usr/bin/csm"
-          cp installer/linux/ai.umage.CodeShellManager.desktop "$pkg/usr/share/applications/"
-          install -m 0644 stage/icons/256.png "$pkg/usr/share/icons/hicolor/256x256/apps/ai.umage.CodeShellManager.png"
+          cp -a stage/share/. "$pkg/usr/share/"
           install -m 0644 LICENSE "$pkg/usr/share/doc/codeshellmanager/copyright"
 
           # Libraries the programs link against (normally only libc, libm, libgcc_s)...
@@ -234,7 +280,7 @@ jobs:
           Package: codeshellmanager
           Version: ${DEBVER}
           Architecture: ${DEB_ARCH}
-          Maintainer: umage.ai <https://github.com/umage-ai/CodeShellManager/issues>
+          Maintainer: umage.ai <hello@umage.ai>
           Installed-Size: ${size}
           Depends: ${linked:+$linked, }${dlopened}
           Recommends: libvulkan1, mesa-vulkan-drivers, gnome-keyring | kwalletmanager, git
@@ -247,22 +293,65 @@ jobs:
            (the csm command) for agents.
           EOF
           cat "$pkg/DEBIAN/control"
-          dpkg-deb --root-owner-group --build "$pkg" "dist/codeshellmanager_${DEBVER}_${DEB_ARCH}.deb"
-          dpkg-deb --info "dist/codeshellmanager_${DEBVER}_${DEB_ARCH}.deb"
-          dpkg-deb --contents "dist/codeshellmanager_${DEBVER}_${DEB_ARCH}.deb"
+          dpkg-deb --root-owner-group --build "$pkg" "dist/codeshellmanager_${SEMVER}_${DEB_ARCH}.deb"
+          dpkg-deb --info "dist/codeshellmanager_${SEMVER}_${DEB_ARCH}.deb"
+          dpkg-deb --contents "dist/codeshellmanager_${SEMVER}_${DEB_ARCH}.deb"
+
+      # The .rpm: the same tree as the .deb, built by rpmbuild from packaging/linux/codeshellmanager.spec
+      # (no compiling). Version 2.0.0~beta.3 inside the package; the FILE is named with the semver,
+      # like the .deb, because GitHub renames release assets with a `~` in the name.
+      - name: RPM package
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=stage/rpmroot
+          lib="$root/usr/lib/codeshellmanager"
+          mkdir -p "$lib" "$root/usr/bin" "$root/usr/share/licenses/codeshellmanager"
+          cp -a stage/app/. "$lib/"
+          ln -s ../lib/codeshellmanager/codeshell "$root/usr/bin/codeshell"
+          ln -s ../lib/codeshellmanager/csm "$root/usr/bin/csm"
+          cp -a stage/share/. "$root/usr/share/"
+          install -m 0644 LICENSE "$root/usr/share/licenses/codeshellmanager/LICENSE"
+
+          # Requires, as sonames: what the programs link against (NEEDED), plus what winit and wgpu
+          # dlopen (the .deb's list). `()(64bit)` is how rpm names a 64-bit soname on x86_64 and aarch64.
+          needed="$(for f in codeshell csm csm-session-summary csm-review; do objdump -p "$lib/$f" | awk '/NEEDED/ {print $2}'; done | sort -u)"
+          [ -n "$needed" ] || { echo "::error::objdump found no NEEDED libraries"; exit 1; }
+          dlopened="libxkbcommon.so.0 libxkbcommon-x11.so.0 libX11.so.6 libX11-xcb.so.1 libXcursor.so.1 libXi.so.6 libXrandr.so.2 libwayland-client.so.0 libwayland-cursor.so.0 libwayland-egl.so.1 libEGL.so.1"
+          # shellcheck disable=SC2086  # both lists are split into words on purpose
+          requires="$(printf '%s\n' $needed $dlopened | sort -u | sed 's/$/()(64bit)/' | paste -sd, - | sed 's/,/, /g')"
+          echo "Requires: $requires"
+
+          top="$PWD/stage/rpmbuild"
+          mkdir -p "$top"
+          rpmbuild -bb --nodeps --target "$ARCH" \
+            --define "_topdir $top" \
+            --define "csm_version $DEBVER" \
+            --define "csm_root $PWD/$root" \
+            --define "csm_requires $requires" \
+            packaging/linux/codeshellmanager.spec
+          built="$(find "$top/RPMS" -name '*.rpm' -print)"
+          [ "$(echo "$built" | wc -l)" = 1 ] || { echo "::error::expected one .rpm, found: $built"; exit 1; }
+          out="dist/codeshellmanager-${SEMVER}-1.${ARCH}.rpm"
+          mv "$built" "$out"
+          rpm -qpi "$out"
+          rpm -qpR "$out"
+          rpm -qplv "$out"
+          # Same version and architecture as asked for.
+          [ "$(rpm -qp --qf '%{VERSION} %{ARCH}' "$out")" = "$DEBVER $ARCH" ] || { echo "::error::the .rpm has the wrong version or architecture"; exit 1; }
 
       - name: AppImage
         shell: bash
         run: |
           set -euo pipefail
           appdir=stage/AppDir
-          mkdir -p "$appdir/usr/lib/codeshellmanager" "$appdir/usr/share/applications" "$appdir/usr/share/icons/hicolor/256x256/apps"
+          id=ai.umage.CodeShellManager
+          mkdir -p "$appdir/usr/lib/codeshellmanager" "$appdir/usr/share"
           cp -a stage/app/. "$appdir/usr/lib/codeshellmanager/"
-          cp installer/linux/ai.umage.CodeShellManager.desktop "$appdir/"
-          cp installer/linux/ai.umage.CodeShellManager.desktop "$appdir/usr/share/applications/"
-          cp stage/icons/256.png "$appdir/ai.umage.CodeShellManager.png"
-          cp stage/icons/256.png "$appdir/usr/share/icons/hicolor/256x256/apps/ai.umage.CodeShellManager.png"
-          ln -s ai.umage.CodeShellManager.png "$appdir/.DirIcon"
+          cp -a stage/share/. "$appdir/usr/share/"
+          cp "stage/share/applications/$id.desktop" "$appdir/"
+          cp stage/icons/256.png "$appdir/$id.png"
+          ln -s "$id.png" "$appdir/.DirIcon"
           # AppRun: the app by default; the CLI when called as `<AppImage> csm ...` or through a
           # symlink named csm (so `csm mcp` can point at the AppImage). No LD_LIBRARY_PATH: the
           # programs bundle no libraries, and shells started in the app must not inherit one.
@@ -289,9 +378,24 @@ jobs:
           echo "$tool_sha  $tool" | sha256sum -c -
           echo "$rt_sha  $runtime" | sha256sum -c -
           chmod +x "$tool"
-          # Runners have no FUSE: let the tool unpack itself instead of mounting.
-          APPIMAGE_EXTRACT_AND_RUN=1 ARCH="$ARCH" "$tool" --no-appstream --runtime-file "$runtime" "$appdir" "dist/CodeShellManager-${SEMVER}-${ARCH}.AppImage"
-          chmod +x "dist/CodeShellManager-${SEMVER}-${ARCH}.AppImage"
+          # Self-update (AppImageUpdate, AppImageLauncher, Gear Lever): a FINAL release embeds update
+          # information that points at the newest GitHub release's .zsync file, and appimagetool
+          # writes that .zsync (with zsyncmake) next to the AppImage. Pre-releases embed none: a
+          # beta pointing at "latest" would be offered the older final release as an update.
+          name="CodeShellManager-${SEMVER}-${ARCH}.AppImage"
+          update=()
+          if [ "$FINAL" = "true" ]; then
+            owner="${GITHUB_REPOSITORY%%/*}"; repo="${GITHUB_REPOSITORY#*/}"
+            update=(-u "gh-releases-zsync|${owner}|${repo}|latest|CodeShellManager-*-${ARCH}.AppImage.zsync")
+          fi
+          # Runners have no FUSE: let the tool unpack itself instead of mounting. The metainfo was
+          # validated in the Stage step (--no-appstream: the tool's own check is not repeated).
+          # Run inside dist/: zsyncmake writes the .zsync into the current folder.
+          ( cd dist && APPIMAGE_EXTRACT_AND_RUN=1 ARCH="$ARCH" "../$tool" --no-appstream --runtime-file "../$runtime" "${update[@]}" "../$appdir" "$name" )
+          chmod +x "dist/$name"
+          if [ "$FINAL" = "true" ]; then
+            [ -s "dist/$name.zsync" ] || { echo "::error::appimagetool wrote no dist/$name.zsync"; exit 1; }
+          fi
 
       - name: Checksums
         shell: bash
@@ -307,14 +411,15 @@ jobs:
   # ── macOS: universal .app in a .dmg ───────────────────────────────────────────────────────
   macos:
     needs: version
-    # Only when asked for (see the top of this file).
-    if: startsWith(github.ref, 'refs/heads/release-macos/')
+    # Every release tag, and a release-macos/ branch (see the top of this file).
+    if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/heads/release-macos/')
     runs-on: macos-latest
     env:
       SEMVER: ${{ needs.version.outputs.semver }}
       BASE: ${{ needs.version.outputs.base }}
       BUILD: ${{ github.run_number }}
       IS_TAG: ${{ needs.version.outputs.release }}
+      FINAL: ${{ needs.version.outputs.final }}
       HAS_APPLE_SIGNING: ${{ secrets.APPLE_CERTIFICATE_P12 != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' && secrets.APPLE_SIGNING_IDENTITY != '' && secrets.APPLE_API_KEY_ID != '' && secrets.APPLE_API_ISSUER_ID != '' && secrets.APPLE_API_KEY_P8 != '' }}
       # Matches LSMinimumSystemVersion in installer/macos/Info.plist.
       MACOSX_DEPLOYMENT_TARGET: "11.0"
@@ -330,6 +435,20 @@ jobs:
 
       # No build cache here: this job holds the Apple signing secrets, and a restored cache is
       # attacker-reachable input to what gets signed.
+
+      # A final release goes to everyone (Homebrew, npm): never without Developer ID signing and
+      # notarization. Betas and release candidates may ship ad-hoc signed, with a warning.
+      - name: Refuse an unsigned final release
+        if: env.HAS_APPLE_SIGNING != 'true'
+        shell: bash
+        run: |
+          if [ "$FINAL" = "true" ]; then
+            echo "::error::A final release needs all six APPLE_* secrets (docs/distribution.md, section 3); at least one is missing."
+            exit 1
+          fi
+          if [ "$IS_TAG" = "true" ]; then
+            echo "::warning::The APPLE_* secrets are not all set: this macOS build is ad-hoc signed and not notarized."
+          fi
 
       - name: Stamp the workspace version
         shell: bash
@@ -365,14 +484,17 @@ jobs:
             s="$(basename "$d")"
             mkdir -p "$app/Contents/Resources/samples/addons/$s"
             cp "samples/addons/$s/addon.toml" "$app/Contents/Resources/samples/addons/$s/"
+            # A theme add-on's fonts/ folder (with the licences) goes along, as on Linux and Windows.
+            if [ -d "samples/addons/$s/fonts" ]; then cp -R "samples/addons/$s/fonts" "$app/Contents/Resources/samples/addons/$s/fonts"; fi
           done
 
-          # Icon: the .ico's 256 px image, scaled down for the smaller slots.
-          python3 -I scripts/ico-to-png.py apps/codeshell/assets/codeshell.ico stage/icon-256.png
+          # Icon: every slot of the .icns at its own size, 16 to 1024 px (scripts/app-icons.py copies
+          # the sizes the .ico holds and draws 512 and 1024 from the same drawing).
+          python3 -I scripts/app-icons.py apps/codeshell/assets/codeshell.ico stage/icons
           set_dir=stage/AppIcon.iconset
           mkdir -p "$set_dir"
-          for spec in 16:icon_16x16 32:icon_16x16@2x 32:icon_32x32 64:icon_32x32@2x 128:icon_128x128 256:icon_128x128@2x 256:icon_256x256; do
-            sips -z "${spec%%:*}" "${spec%%:*}" stage/icon-256.png --out "$set_dir/${spec#*:}.png" > /dev/null
+          for spec in 16:icon_16x16 32:icon_16x16@2x 32:icon_32x32 64:icon_32x32@2x 128:icon_128x128 256:icon_128x128@2x 256:icon_256x256 512:icon_256x256@2x 512:icon_512x512 1024:icon_512x512@2x; do
+            cp "stage/icons/${spec%%:*}.png" "$set_dir/${spec#*:}.png"
           done
           iconutil -c icns "$set_dir" -o "$app/Contents/Resources/AppIcon.icns"
 
@@ -455,6 +577,20 @@ jobs:
           xcrun stapler validate "$dmg"
           spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
 
+      # The app on its own, zipped (ditto keeps the bundle's permissions and signature): the npm
+      # package and anyone who wants the .app without a disk image take it from here. Notarizing the
+      # dmg also notarized the app inside it, so its ticket can be stapled to the bundle too.
+      - name: App zip
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="stage/CodeShellManager.app"
+          if [ "$IS_TAG" = "true" ] && [ "$HAS_APPLE_SIGNING" = "true" ]; then
+            xcrun stapler staple "$app" || echo "::warning::could not staple the app bundle (Gatekeeper then checks it online)"
+          fi
+          # No resource forks or extended attributes: they would arrive as ._ files on Linux (npm).
+          ditto -c -k --norsrc --noextattr --keepParent "$app" "dist/CodeShellManager-${SEMVER}-macos-universal.zip"
+
       - name: Remove the signing keychain
         if: always() && env.IS_TAG == 'true' && env.HAS_APPLE_SIGNING == 'true'
         shell: bash
@@ -470,3 +606,79 @@ jobs:
           name: codeshellmanager-${{ needs.version.outputs.semver }}-macos
           path: dist/*
           if-no-files-found: error
+
+  # ── GitHub release: attach the Linux and macOS files to the tag's release ─────────────────
+  github-release:
+    needs: [version, linux, macos]
+    if: needs.version.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # create the release or add files to it (this job only)
+      actions: read     # download this run's artifacts
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+      SEMVER: ${{ needs.version.outputs.semver }}
+      FINAL: ${{ needs.version.outputs.final }}
+    steps:
+      # No checkout: this job runs nothing from the repository.
+      - name: Download this run's packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -D dl
+          mkdir upload
+          find dl -type f -exec mv -n {} upload/ \;
+          ls -la upload
+          # Every file the release must carry, by name (a missing one fails before anything is uploaded).
+          want=(
+            "CodeShellManager-${SEMVER}-macos-universal.dmg" "CodeShellManager-${SEMVER}-macos-universal.zip" SHA256SUMS-macos.txt
+          )
+          for a in x86_64:amd64 aarch64:arm64; do
+            arch="${a%%:*}"; deb="${a#*:}"
+            want+=("CodeShellManager-${SEMVER}-linux-${arch}.tar.gz" "CodeShellManager-${SEMVER}-${arch}.AppImage"
+                   "codeshellmanager_${SEMVER}_${deb}.deb" "codeshellmanager-${SEMVER}-1.${arch}.rpm" "SHA256SUMS-linux-${arch}.txt")
+            if [ "$FINAL" = "true" ]; then want+=("CodeShellManager-${SEMVER}-${arch}.AppImage.zsync"); fi
+          done
+          for f in "${want[@]}"; do [ -f "upload/$f" ] || { echo "::error::missing from the build: $f"; exit 1; }; done
+          # The checksums still match after the trip through artifacts.
+          ( cd upload && for s in SHA256SUMS-*.txt; do sha256sum -c "$s"; done )
+
+      - name: Wait for the Windows release
+        shell: bash
+        run: |
+          for _ in $(seq 1 100); do
+            if gh release view "$TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+              echo "The release for $TAG exists; adding the Linux and macOS files to it."; exit 0
+            fi
+            sleep 30
+          done
+          echo "::warning::release-v2.yml has not created the release for $TAG after 50 minutes; creating it here with the same flags."
+
+      # The same pinned action and the same flags as release-v2.yml, so whichever workflow creates
+      # the release, it looks the same: pre-release for -beta/-rc, otherwise latest.
+      - name: Attach to the GitHub release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          prerelease: ${{ needs.version.outputs.prerelease == 'true' }}
+          make_latest: ${{ needs.version.outputs.prerelease == 'true' && 'false' || 'true' }}
+          name: CodeShellManager ${{ needs.version.outputs.semver }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: upload/*
+
+  # ── Package managers (final releases only): Homebrew tap, AUR, npm ───────────────────────
+  packages:
+    needs: [version, github-release]
+    if: needs.version.outputs.final == 'true'
+    uses: ./.github/workflows/publish-packages.yml
+    permissions:
+      contents: read
+      id-token: write   # npm provenance
+    with:
+      tag: ${{ github.ref_name }}
+    secrets:
+      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+      AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
