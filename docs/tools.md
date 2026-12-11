@@ -43,7 +43,12 @@ MCP clients and paired devices.
   (close a busy session) takes a parameter instead (`force: bool`, default false) and refuses
   with a clear error without it.
 - **Untrusted text into a PTY is pasted, never typed.** `session_send_text` uses bracketed paste;
-  `submit: true` adds the Enter separately.
+  `submit: true` adds the Enter separately. When the program has not turned on bracketed paste (a
+  plain shell), a line break is Enter, so with `submit: false` (`session_send_text`,
+  `session_send_text_many`, `task_assign`) one line loses its trailing line breaks and text with a
+  line break inside is refused (SEC-72). A clipboard paste there drops a single line's trailing
+  line breaks too (several lines ask first), and the paste loses bidi controls, zero-width
+  characters and the BOM, which could make it read differently from what runs.
 
 
 ## Consent
