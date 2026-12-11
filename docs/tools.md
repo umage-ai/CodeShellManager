@@ -298,8 +298,10 @@ process spawns, its running time when it exits or is torn down. `session_send_co
 (session_id, command, force?) types one of the `ClaudeCommands` setting's entries (default /help,
 /clear, /compact, /status, /memory, /init, /remote-control, exit; app-only key) and presses Enter separately; any
 other text is refused (use `session_send_text`, which pastes). File drops onto a pane go through
-`session_send_text` with `csm_core::dropped_paths` quoting (control and format characters
-rejected, Windows double quotes / POSIX single quotes, ≤ 64 paths).
+`session_drop_paths` with `csm_core::dropped_paths` quoting (control and format characters
+rejected, Windows double quotes / POSIX single quotes, ≤ 64 paths). On Windows a path with `"`,
+`$`, a backtick or a curly double quote is left out: PowerShell and Git Bash expand those inside
+double quotes (SEC-71).
 
 **Claude usage** (`tools/usage.rs`, reader in `usage_tail.rs`, parsing and pricing in
 `csm-services::claude_usage`, summaries in `csm_core::claude_usage`; a port of ContextCost). App
