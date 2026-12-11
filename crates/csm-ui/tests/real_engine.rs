@@ -534,9 +534,9 @@ fn an_always_grant_is_listed_in_settings_and_revoked_there() {
     r.until("the PTY", |r| r.pty(0).is_some());
     let caller = Caller::External { client: "test-client".into(), session_id: None };
     let reply = r.engine.submit(caller.clone(), "session_read_screen", json!({"session_id": id}));
-    r.until("the card", |r| r.has("Always allow clients named “test-client”"));
-    r.h.get_by_label("Always allow clients named “test-client”").click();
-    r.until("the answer", |r| !r.has("Always allow clients named “test-client”"));
+    r.until("the card", |r| r.has("Always for clients named “test-client” in no session"));
+    r.h.get_by_label("Always for clients named “test-client” in no session").click();
+    r.until("the answer", |r| !r.has("Always for clients named “test-client” in no session"));
     reply.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
     assert_eq!(r.engine.call(Caller::Ui, "grant_list", json!({})).unwrap().data.as_array().unwrap().len(), 1);
 
@@ -544,8 +544,8 @@ fn an_always_grant_is_listed_in_settings_and_revoked_there() {
     r.h.state_mut().run(&ctx, csm_ui::Action::OpenSettings);
     r.until("the page", |r| r.has("Settings: MCP"));
     r.h.get_by_label("Settings: MCP").click();
-    r.until("the grant", |r| r.has("Revoke test-client · session_read_screen"));
-    r.h.get_by_label("Revoke test-client · session_read_screen").click();
+    r.until("the grant", |r| r.has("Revoke test-client · session_read_screen · none"));
+    r.h.get_by_label("Revoke test-client · session_read_screen · none").click();
     r.until("the empty list", |r| r.h.state().ui.settings.grants.is_empty() && r.h.state().submitted().iter().any(|c| c.id == "grant_revoke"));
     assert_eq!(r.engine.call(Caller::Ui, "grant_list", json!({})).unwrap().data, json!([]));
     // Revoked: the next call asks again.

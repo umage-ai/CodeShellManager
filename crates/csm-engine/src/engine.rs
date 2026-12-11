@@ -123,6 +123,21 @@ struct Pending {
     /// The caller's [`CallGuard`], for a call submitted with [`Engine::submit_watched`]: once the
     /// caller drops it (its client went away), the request is withdrawn and its card goes.
     watch: Option<Weak<()>>,
+    /// Where an "always" answer would hold (SEC-80), taken when the card was raised; `None` when
+    /// the card offers no "always" (a paired device, a form's add-on tool, a tool that turns on
+    /// an extension, a caller naming a session that is not ours).
+    always: Option<GrantScope>,
+    /// The calling session and the sessions the call acts on, as they were when the card was
+    /// raised (SEC-79): kind, host, folder and a short id, so a renamed session cannot pass for
+    /// another.
+    sessions: Value,
+}
+
+/// The scope of a grant, and the words the card's button uses for it.
+#[derive(Debug, Clone)]
+struct GrantScope {
+    key: String,
+    label: String,
 }
 
 /// Held by a remote caller (the IPC bridge, for one `csm` / `csm mcp` call) for as long as it
@@ -174,6 +189,15 @@ impl Engine {
     /// The restore loop starts right away when `state` has sessions to restore.
     pub fn start(state: State, tools: Vec<ToolSpec>) -> Result<Engine, ToolError> {
         let registry = Registry::new(builtin_specs().into_iter().chain(crate::tools::specs()).chain(tools).collect())?;
+        // An "always" for a tool that turns on an extension is never honoured (SEC-76); one kept
+        // by an older version is dropped here.
+        let mut state = state;
+        let before = state.app.mcp_grants.len();
+        state.app.mcp_grants.retain(|g| registry.get(&g.tool).is_none_or(may_always));
+        if state.app.mcp_grants.len() != before {
+            log::info!("dropped {} grant(s) for tools that turn on an extension", before - state.app.mcp_grants.len());
+            state.persist();
+        }
         let (tx, rx) = mpsc::channel::<Msg>();
         let events = Events::default();
         // The process add-ons' host reaches the engine only through these: a job to post, and a
@@ -191,7 +215,8 @@ impl Engine {
                 if tx.send(Msg::Call { caller, id: id.to_string(), params, reply, watch: None }).is_err() {
                     return Err(ToolError::Failed("the engine stopped".into()));
                 }
-                rx.recv_timeout(CONSENT_TIMEOUT + Duration::from_secs(30)).unwrap_or_else(|_| Err(ToolError::TimedOut(format!("`{id}` did not answer"))))
+                rx.recv_timeout(CONSENT_TIMEOUT + Duration::from_secs(30))
+                    .unwrap_or_else(|_| Err(ToolError::TimedOut(format!("`{id}` did not answer"))))
             })
         };
         let host = Arc::new(plugins::Host::start(post, call, events.subscribe(), crate::plugin_screens::ScreenStore::new(events.clone())));
@@ -508,11 +533,19 @@ fn handle(msg: Msg, engine: &Engine, state: &mut State, pending: &mut HashMap<u6
                     // show, so each such call asks, with that tool on the card, and a grant never
                     // covers it: "always allow" on a form means "allow once".
                     let registry = engine.registry();
-                    let target = crate::tools::new_session::consent_target(&state.rt.addons, spec.id, &params, |t| registry.get(t).map(|s| s.effects));
+                    let target =
+                        crate::tools::new_session::consent_target(&state.rt.addons, spec.id, &params, |t| registry.get(t).map(|s| s.effects));
+                    // A grant holds for one client, one tool and one project (SEC-80), never for a
+                    // tool that turns on an extension (SEC-76) or a form's add-on tool.
+                    let always = match &caller {
+                        Caller::External { .. } if target.is_none() && may_always(&spec) => grant_scope(state, &caller),
+                        _ => None,
+                    };
                     let needs = match &caller {
                         Caller::External { client, .. } => {
-                            let granted = target.is_none()
-                                && (state.app.mcp_grants.iter().any(|g| &g.client == client && g.tool == spec.id) || plugins::standing_call(&state.rt.addons, &caller, spec.id));
+                            let granted = always.as_ref().is_some_and(|scope| {
+                                state.app.mcp_grants.iter().any(|g| &g.client == client && g.tool == spec.id && g.scope == scope.key)
+                            }) || (target.is_none() && may_always(&spec) && plugins::standing_call(&state.rt.addons, &caller, spec.id));
                             spec.effects.needs_consent() && !granted
                         }
                         _ => peer_consent_needed(state, &caller, &spec, target.is_some()),
@@ -529,14 +562,32 @@ fn handle(msg: Msg, engine: &Engine, state: &mut State, pending: &mut HashMap<u6
                                 Caller::Peer { name, .. } => name.clone(),
                                 _ => asker.clone(),
                             };
-                            let why = if mine >= MAX_PENDING_PER_CLIENT { format!("{who} already has {MAX_PENDING_PER_CLIENT} requests waiting") } else { format!("{MAX_PENDING_TOTAL} requests are already waiting") };
-                            let _ = reply.send(Err(ToolError::Refused(format!("too many approvals are waiting: {why}. Ask the person to answer them in the app, then try again."))));
+                            let why = if mine >= MAX_PENDING_PER_CLIENT {
+                                format!("{who} already has {MAX_PENDING_PER_CLIENT} requests waiting")
+                            } else {
+                                format!("{MAX_PENDING_TOTAL} requests are already waiting")
+                            };
+                            let _ = reply.send(Err(ToolError::Refused(format!(
+                                "too many approvals are waiting: {why}. Ask the person to answer them in the app, then try again."
+                            ))));
                             return true;
                         }
                         let key = *next_id;
                         *next_id = next_id.saturating_add(1);
                         let preview = if spec.id == "task_assign" { crate::tools::tasks::consent_preview(state, &params) } else { None };
-                        let p = Pending { caller: caller.clone(), spec, params, reply, asked_at: Instant::now(), target, preview, watch };
+                        let sessions = card_sessions(state, &caller, &params);
+                        let p = Pending {
+                            caller: caller.clone(),
+                            spec,
+                            params,
+                            reply,
+                            asked_at: Instant::now(),
+                            target,
+                            preview,
+                            watch,
+                            always,
+                            sessions,
+                        };
                         engine.events.emit(Event::ConsentRequested { request: pending_json(key, &p) });
                         pending.insert(key, p);
                         return true;
@@ -589,12 +640,99 @@ fn asker_of(c: &Caller) -> Option<&str> {
     }
 }
 
+/// What an untrusted paired device is asked about: everything an MCP client is asked about
+/// ([`Effects::needs_consent`]) but reading session content. A device of any level already sees
+/// its sessions' screens through the terminal stream, and the remote window reads notes, search
+/// results and run output through tools as it is used; a card for each would make an untrusted
+/// window unusable without guarding anything the stream does not already show (SEC-77).
+const PEER_ASKS: Effects = Effects::from_bits_truncate(
+    Effects::SENDS_INPUT.bits()
+        | Effects::MAY_DISCARD_DATA.bits()
+        | Effects::LAUNCHES_PROCESS.bits()
+        | Effects::WRITES_FILESYSTEM.bits()
+        | Effects::ENABLES_EXTENSION.bits(),
+);
+
 /// Whether the call of a paired device waits for the person at the office. A trusted device
-/// never does. An untrusted one does when the tool types into a session or starts a process (or
-/// runs an add-on tool a form chose): the two things that make a stolen device key a shell.
+/// never does. An untrusted one does for what types, starts, writes, discards or turns on an
+/// extension ([`PEER_ASKS`]), and for an add-on tool a form chose.
 fn peer_consent_needed(state: &State, caller: &Caller, spec: &ToolSpec, form_target: bool) -> bool {
     let Caller::Peer { device_id, .. } = caller else { return false };
-    (spec.effects.intersects(Effects::SENDS_INPUT | Effects::LAUNCHES_PROCESS) || form_target) && !state.options.peer_host.device_trusted(device_id)
+    (spec.effects.intersects(PEER_ASKS) || form_target) && !state.options.peer_host.device_trusted(device_id)
+}
+
+/// Whether "always" may be answered for this tool: never for one that turns on an extension
+/// (`addon_enable`): one "always" would let an agent write an add-on and switch it on unasked.
+fn may_always(spec: &ToolSpec) -> bool {
+    !spec.effects.contains(Effects::ENABLES_EXTENSION)
+}
+
+/// Where an "always" of this MCP caller holds: the folder of the session it runs in
+/// (`folder_key`; `ssh://host/folder` for an SSH session), or "none" when it runs in none of
+/// ours. `None` (no "always" at all) when it names a session we do not have.
+fn grant_scope(state: &State, caller: &Caller) -> Option<GrantScope> {
+    let Caller::External { session_id, .. } = caller else { return None };
+    let Some(id) = session_id else {
+        return Some(GrantScope { key: Grant::NO_SESSION.to_owned(), label: "no session".to_owned() });
+    };
+    let s = state.app.sessions.iter().find(|s| &s.id == id)?;
+    Some(session_scope(s))
+}
+
+fn session_scope(s: &csm_core::models::ShellSession) -> GrantScope {
+    use csm_core::models::SessionKind;
+    let label_of = |folder: &str| {
+        folder.trim().trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().filter(|n| !n.is_empty()).unwrap_or(folder.trim()).to_owned()
+    };
+    if s.kind == SessionKind::Ssh {
+        let folder = s.ssh_remote_folder.trim();
+        let key = format!("ssh://{}/{}", s.ssh_host.trim().to_lowercase(), folder.trim_start_matches('/'));
+        let label = if folder.is_empty() { s.ssh_host.trim().to_owned() } else { format!("{}:{}", s.ssh_host.trim(), label_of(folder)) };
+        return GrantScope { key, label };
+    }
+    if s.working_folder.trim().is_empty() {
+        return GrantScope { key: format!("session:{}", s.id), label: "this session".to_owned() };
+    }
+    GrantScope { key: csm_core::folder_key::folder_key(&s.working_folder), label: label_of(&s.working_folder) }
+}
+
+/// A session as a consent card shows it, captured when the card is raised (SEC-79).
+fn session_card(s: &csm_core::models::ShellSession) -> Value {
+    use csm_core::models::SessionKind;
+    let (kind, host, folder) = match s.kind {
+        SessionKind::Ssh => {
+            let user = s.ssh_user.trim();
+            let host = if user.is_empty() { s.ssh_host.trim().to_owned() } else { format!("{user}@{}", s.ssh_host.trim()) };
+            ("ssh", Some(host), s.ssh_remote_folder.clone())
+        }
+        SessionKind::Wsl => ("wsl", Some(s.wsl_distro.trim().to_owned()), s.working_folder.clone()),
+        SessionKind::Local => ("local", None, s.working_folder.clone()),
+    };
+    json!({
+        "id": s.id,
+        "short_id": s.id.chars().take(8).collect::<String>(),
+        "name": crate::tools::clean_name(&s.name, 80),
+        "kind": kind,
+        "host": host,
+        "folder": folder,
+    })
+}
+
+/// The calling session and the sessions a call names (`session_id`, `session_ids`), as the card
+/// shows them. A session that is not ours is listed by its id alone.
+fn card_sessions(state: &State, caller: &Caller, params: &Value) -> Value {
+    let card = |id: &str| state.app.sessions.iter().find(|s| s.id == id).map_or_else(|| json!({"id": id, "unknown": true}), session_card);
+    let from = match caller {
+        Caller::External { session_id: Some(id), .. } => card(id),
+        _ => Value::Null,
+    };
+    let mut ids: Vec<&str> = params.get("session_id").and_then(Value::as_str).into_iter().collect();
+    if let Some(list) = params.get("session_ids").and_then(Value::as_array) {
+        ids.extend(list.iter().filter_map(Value::as_str));
+    }
+    let mut seen = std::collections::HashSet::new();
+    let targets: Vec<Value> = ids.into_iter().filter(|id| seen.insert(*id)).take(16).map(card).collect();
+    json!({"from": from, "targets": targets})
 }
 
 /// A paired device at the Full level that the person trusts: the person at another screen. An
@@ -625,6 +763,9 @@ fn pending_json(key: u64, p: &Pending) -> Value {
         "summary": p.spec.summary,
         "effects": p.spec.effects,
         "params": p.params,
+        "sessions": p.sessions,
+        // The "always" button, when there is one: what it holds for, in the card's words.
+        "always": p.always.as_ref().map(|s| json!({"scope": s.key, "label": s.label})),
     });
     // A card carries a bounded copy: a flood of parameters must not freeze the window or push the
     // question off screen. The text is cut by characters, with the full length said.
@@ -715,19 +856,26 @@ fn answer(caller: &Caller, params: Value, pending: &mut HashMap<u64, Pending>, s
     let Some(req) = pending.remove(&p.request_id) else {
         return Err(ToolError::NotFound(format!("no waiting request {}", p.request_id)));
     };
-    state.options.peer_host.audit(crate::peer_host::AuditEvent::ConsentAnswered { by: caller.describe(), request_id: p.request_id, allow: p.answer != ConsentChoice::Deny, answer: p.answer.name() });
+    state.options.peer_host.audit(crate::peer_host::AuditEvent::ConsentAnswered {
+        by: caller.describe(),
+        request_id: p.request_id,
+        allow: p.answer != ConsentChoice::Deny,
+        answer: p.answer.name(),
+    });
     engine.events.emit(Event::ConsentResolved { request_id: p.request_id });
     match p.answer {
         ConsentChoice::Deny => {
             let _ = req.reply.send(Err(ToolError::Declined(format!("`{}` was not allowed", req.spec.id))));
         }
         choice => {
-            // A form's add-on tool is never granted for good (see the consent check in `handle`).
+            // Kept only where the card offered it (not for a form's add-on tool, a paired device or
+            // a tool that turns on an extension: there "always" is "once"), for the project the
+            // card named (see the consent check in `handle`).
             if choice == ConsentChoice::AllowAlways
-                && req.target.is_none()
+                && let Some(scope) = &req.always
                 && let Caller::External { client, .. } = &req.caller
             {
-                let g = Grant { client: client.clone(), tool: req.spec.id.to_string() };
+                let g = Grant { client: client.clone(), tool: req.spec.id.to_string(), scope: scope.key.clone() };
                 if !state.app.mcp_grants.contains(&g) {
                     state.app.mcp_grants.push(g);
                     state.persist();

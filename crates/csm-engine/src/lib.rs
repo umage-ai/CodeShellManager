@@ -62,6 +62,7 @@ pub use remote_windows::{RemoteWindows, WindowSpawner};
 pub use peer_host::{AuditEvent, DeviceInfo, EnableRequest, NetInterface, NoPeerHost, PairAnswer, PairingStarted, PeerHost, PeerStatus, PendingPair, RelayInfo, RelaySetRequest, Revoke};
 pub use plugins::{PluginRuntime, RemoteView, RunState};
 pub use tools::new_session::{Choice, NewSessionView};
+pub use tools::peer::INPUT_REQUEST as PEER_INPUT_REQUEST;
 pub use registry::{DynamicTool, Registry};
 pub use runs::{RunOutputHandle, RunPhase, RunView};
 pub use reconnect::ReconnectView;

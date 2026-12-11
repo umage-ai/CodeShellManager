@@ -699,7 +699,7 @@ fn mcp(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         actions,
     );
     section(ui, "Always allowed");
-    caption(ui, "Clients that answered “Always for this client” on a consent card. Revoke one and it asks again.");
+    caption(ui, "Clients that answered “Always” on a consent card, each for one project. Revoke one and it asks again.");
     let grants = app.ui.settings.grants.clone();
     widgets::card_frame(&t).inner_margin(egui::Margin::symmetric(space::MD as i8, space::XS as i8)).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -717,6 +717,8 @@ fn mcp(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         for (i, g) in grants.iter().enumerate() {
             let client = g["client"].as_str().unwrap_or_default().to_string();
             let tool = g["tool"].as_str().unwrap_or_default().to_string();
+            let scope = g["scope"].as_str().unwrap_or_default().to_string();
+            let place = if scope == "none" { "outside any session".to_owned() } else { format!("in {scope}") };
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), size::CONTROL_LG), Sense::hover());
             if i > 0 {
                 ui.painter().hline(r.x_range(), r.min.y, Stroke::new(size::HAIRLINE, t.surface0));
@@ -728,12 +730,12 @@ fn mcp(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                 ui,
                 pos2(cr.max.x + space::SM, r.center().y),
                 Align2::LEFT_CENTER,
-                &format!("may run {title} ({tool})"),
+                &format!("may run {title} ({tool}) {place}"),
                 theme::regular(text::CAPTION),
                 t.muted,
                 b.min.x - cr.max.x - space::LG,
             );
-            let label = format!("Revoke {client} · {tool}");
+            let label = format!("Revoke {client} · {tool} · {scope}");
             let resp = ui
                 .scope_builder(UiBuilder::new().max_rect(b).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
                     widgets::button(ui, ButtonKind::Danger, None, "Revoke", None)
@@ -741,7 +743,7 @@ fn mcp(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                 .inner;
             resp.widget_info(move || egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label.clone()));
             if resp.clicked() {
-                actions.push(Action::Tool("grant_revoke", json!({"client": client, "tool": tool})));
+                actions.push(Action::Tool("grant_revoke", json!({"client": client, "tool": tool, "scope": scope})));
             }
         }
     });

@@ -1739,6 +1739,19 @@ fn qfocus(ctx: &egui::Context, resp: &egui::Response, mine: Slot) {
     }
 }
 
+/// Whether Enter is still held back for a command someone else filled in (`now`: `ctx` time).
+pub(crate) fn prefill_held(q: &QuickOpenState, now: f64) -> bool {
+    q.prefill_by.as_ref().is_some_and(|(_, at)| now - at < crate::app::PREFILL_ENTER_HOLD)
+}
+
+/// "Filled in by ...", for a command someone other than the person filled in. The name is shown
+/// without control or format characters, so it cannot reorder the line.
+pub(crate) fn prefill_note(q: &QuickOpenState) -> Option<String> {
+    let (by, _) = q.prefill_by.as_ref()?;
+    let by: String = by.chars().filter(|c| !c.is_control() && !csm_core::program_status_payload::is_format_char(*c)).take(80).collect();
+    Some(format!("Filled in by {by}. Read the command before you start it."))
+}
+
 fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) {
     scrim(ctx, "quick-scrim", actions);
     let editing = app.ui.quick.edit.clone();
@@ -1771,7 +1784,11 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
             i.consume_key(Modifiers::ALT, Key::R),
         )
     });
-    let enter = enter || stop_starts;
+    // A command someone else filled in is not started by an Enter the person meant for whatever
+    // had the focus before the window came forward (SEC-75); a click on Start still works.
+    let held = prefill_held(&app.ui.quick, ctx.input(|i| i.time));
+    let enter = (enter || stop_starts) && !held;
+    let ctrl_enter = ctrl_enter && !held;
     if let Some(i) = alt_tab {
         select_tab(&mut app.ui.quick, &new_forms, i, actions);
     }
@@ -2170,6 +2187,9 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
                             q.cmd = (cur + len - 1) % len;
                         }
                     }
+                    if let Some(note) = prefill_note(&q) {
+                        ui.label(egui::RichText::new(note).font(theme::regular(text::CAPTION)).color(t.yellow));
+                    }
                     if q.cmd >= commands.len() {
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = vec2(space::MD, space::SM);
@@ -2459,6 +2479,16 @@ mod tests {
 
     use super::*;
     use crate::backend::Call;
+
+    #[test]
+    fn a_command_filled_in_by_someone_else_is_named_and_enter_waits_a_moment() {
+        let mut q = QuickOpenState::default();
+        assert!(!prefill_held(&q, 0.0) && prefill_note(&q).is_none(), "the person's own dialog: no hold, no note");
+        q.prefill_by = Some(("add-on NEXUS\u{202E}evil".into(), 10.0));
+        assert!(prefill_held(&q, 10.0) && prefill_held(&q, 10.9));
+        assert!(!prefill_held(&q, 11.0), "after a second a bare Enter starts it");
+        assert_eq!(prefill_note(&q).unwrap(), "Filled in by add-on NEXUSevil. Read the command before you start it.");
+    }
 
     #[test]
     fn a_picked_add_on_profile_replaces_the_command_and_args() {
