@@ -79,10 +79,19 @@ the branch afterwards.
 **Attaching to the release.** Two workflows run on the same tag: `release-v2.yml` (Windows) and
 `release-v2-unix.yml`. The `github-release` job (the only job with `contents: write`) waits up to
 50 minutes for `release-v2.yml` to create the release, then adds its files with the same pinned
-`softprops/action-gh-release` and the same flags (pre-release for `-beta`/`-rc`, otherwise
-latest). If the Windows release never appears, it creates the release itself with those flags,
-and `release-v2.yml` adds its files to it later. It needs both Linux builds and macOS to succeed;
-re-run the failed jobs to finish a release.
+`softprops/action-gh-release` and the same flags (pre-release for `-beta`/`-rc`; "latest" only
+when the tag is the highest final version released, so a hotfix on an older line does not move
+it back). If the Windows release never appears, it fails rather than create a release without the
+Windows files; re-run it once the release exists. Both workflows first check that the tag still
+names the commit they built (SEC-93). It needs both Linux builds and macOS to succeed; re-run the
+failed jobs to finish a release.
+
+**Build and sign are separate jobs (SEC-91).** macOS is compiled in the `macos` job, which holds no
+secret and uploads the unsigned `.app` (as a tar, to keep its executable bits); `macos-sign`, on a
+fresh runner that never checks out or builds anything, signs (a temporary keychain usable by
+`codesign` only, locked after 15 idle minutes), makes and notarizes the dmg and uploads the packages.
+It takes the `APPLE_*` secrets from the `release-signing` environment (docs/release.md, "Manual
+hardening"). The Linux jobs hold no secrets; a tag build of them restores no build cache (SEC-92).
 
 **macOS on every tag: the cost.** A macOS runner minute counts as ten Linux minutes. While the
 repository is public, standard GitHub-hosted runners (macOS included) are free; if it ever goes
@@ -347,6 +356,10 @@ from the user's PATH, reads `~/.claude`, and serves the `csm` CLI over a socket 
 
 All repository secrets live on `umage-ai/CodeShellManager`. Every job that uses one is skipped
 with a notice when it is missing, except macOS signing on a final tag, which fails.
+Once GitHub environments are set up (docs/release.md, "Manual hardening"), the signing secrets
+(`AZURE_*`, `APPLE_*`) live in `release-signing` and the publishing ones (`WINGET_TOKEN`,
+`CHOCO_API_KEY`, `NPM_TOKEN`, `AUR_SSH_PRIVATE_KEY`, `HOMEBREW_TAP_TOKEN`) in `package-publish`.
+`WINGET_TOKEN` should belong to a dedicated bot account (same section).
 
 | Secret | Used by | What it is |
 |---|---|---|

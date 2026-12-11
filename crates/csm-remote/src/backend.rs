@@ -19,7 +19,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use csm_engine::{Effects, Event, Reply, ToolOutput};
@@ -106,7 +106,7 @@ pub struct RemoteBackend {
     host_name: String,
     address: String,
     /// The link's channel, kept for the clipboard thread (`upload_clipboard_image`).
-    up_tx: Sender<Up>,
+    up_tx: SyncSender<Up>,
     /// The id of the next drop this window starts.
     next_drop: u64,
     /// Upload events the link reported and the UI has not taken yet.
@@ -131,7 +131,7 @@ impl RemoteBackend {
     /// Starts connecting. Returns at once: the worker thread does the network I/O, and the state
     /// is in [`RemoteBackend::link_state`].
     pub fn connect(p: ConnectParams) -> Result<Self, String> {
-        let (up_tx, up_rx) = mpsc::channel();
+        let (up_tx, up_rx) = mpsc::sync_channel(link::UP_QUEUE);
         let latest = Arc::new(Latest::default());
         let wake = Arc::new(Wake::default());
         let window_tx = up_tx.clone();

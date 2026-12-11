@@ -11,6 +11,73 @@ with a native, GPU-rendered terminal (egui + wgpu over Windows ConPTY) in place 
 xterm.js, and a redesigned UI. Version numbers jump from 0.11 to 2.0 to mark the new app. It
 replaces 0.x: winget and Chocolatey upgrade it like any other release.
 
+### Security: installer log, remote limits, private data folder
+
+- **The installer's close helper no longer logs to a shared folder** (SEC-82). The MSI may run it
+  elevated, and any user can make `%ProgramData%\umage.ai` first and plant a link there. Each run
+  now writes a new, randomly named `csm-installer-close-*.log` in the temp folder of the account it
+  runs as, made only if the name is free, and nothing is renamed any more.
+- **A paired device cannot pile up terminal threads** (SEC-83). Subscribing again to a terminal
+  whose first screen is still being sent starts no new thread, and a connection may subscribe 16
+  times at once, then 4 times a second. Before, each subscribe started a thread and copied the
+  whole screen, so a device that looped on it could exhaust the office.
+- **A device cannot make a session huge or resize it in a loop** (SEC-84). Sizes from a device are
+  capped at 500 columns by 300 rows, and each terminal takes at most one size change from a
+  device every 100 ms; the latest one waits and is applied then.
+- **A hostile office cannot fill the laptop's memory** (SEC-85). The connection queues at most 128
+  frames for the remote window and then stops reading, so a fast office meets TCP backpressure.
+  Approval cards from an office are de-duplicated, at most 32 per link are open and at most 10
+  new ones a second come in; the window holds at most 128 cards in all. A card's parameters over
+  16 KiB are shown cut, never formatted whole, and are not kept on the card.
+- **Linux and macOS: your data folders are private** (SEC-86). The state folder, the index folder,
+  logs, crash reports and add-on data folders are made 0700, and `state.json`, its snapshots,
+  logs, crash reports and `index.db` (with its `-wal` and `-shm`) 0600, whatever the umask. A
+  folder an older build left readable by other accounts is tightened at start, and so is an old
+  `index.db`. Windows is unchanged: the profile's folders are already per-user.
+- **Imports check what they bring in** (SEC-87). Importing a 0.x `state.json` from somewhere other
+  than 0.x's own location no longer takes its default command and launch commands unless you ask
+  (`adopt_launch_settings: true`), as for a `.csm` backup. The 0.x and beta imports refuse sessions
+  whose SSH config or key file is a relative or network path. Importing 0.x notes refuses a
+  network path, needs a real `project_notes` table, does not trust the file's schema, and reads at
+  most 100,000 notes of up to 1 MiB each.
+- **The add-on Enable dialog says what an add-on can really do** (SEC-88). A process add-on runs a
+  program with your full user rights, and the app cannot limit what it reads, writes or runs; the
+  dialog now says so first instead of promising it keeps to its own folder. An add-on may no
+  longer run the app's own `csm` or `codeshell` program, whose calls reach the app as the CLI and
+  never ask.
+
+### Consent: grants per project, untrusted devices ask before typing
+
+- **"Always" now holds in one project** (SEC-80). A grant is for one client, one tool and the
+  folder of the session the client runs in (or "no session"), and the button says where: "Always
+  for clients named X in api". Grants saved by earlier builds held everywhere; they are dropped, so
+  you are asked once more. Settings › MCP lists each grant's project.
+- **No "always" for enabling an add-on** (SEC-76). The card for `addon_enable` has no "Always"
+  button, an "always" answer counts as once, and such a grant kept from before is dropped.
+- **A card shows who is who** (SEC-79). The calling session and the sessions a call acts on are
+  shown by kind (local, SSH, WSL), host, folder and a short id, as they were when the card came up,
+  not only by a name an agent can change. Session names lose bidi and zero-width characters
+  (`session_rename`, `group_rename` and the OSC 9001 title).
+- **Untrusted devices ask before typing into a session** (SEC-78). Their first keystroke into a
+  session raises one card on the office; the remote window says it waits. Allow lets the held
+  typing through, in order, until the device disconnects; Don't allow blocks typing into that
+  session for the connection. Trusted devices are unchanged.
+- **Untrusted devices ask for more tool calls** (SEC-77). Writing files, discarding data and
+  enabling an add-on now need a card too, as typing and launching did; reads still do not. An
+  untrusted device may revoke only its own pairing.
+- **Agents and devices cannot make the app reach another machine** (SEC-74). `folder_probe`,
+  `session_new_dialog`, `notes_import_wpf`, `state_export` and the git folder tools refuse a
+  network path (`\\host\share`, WebDAV) from MCP clients and paired devices before looking at it,
+  which could have sent your Windows credentials to that host. The app and `csm` still may.
+- **An agent cannot stage a command in the New session dialog** (SEC-75). `session_new_dialog`
+  refuses `command` from MCP clients (`session_new` asks instead). A staged command with invisible
+  formatting characters, odd whitespace or long runs of spaces is refused. A command filled in by
+  an add-on's button or a `csm` command says "Filled in by ...", and Enter does not start it in the
+  first second after the dialog opened.
+- **`csm mcp` knows its session without `--session`** (SEC-81). It uses `CSM_SESSION_ID` when
+  `CSM_INSTANCE` names the app it talks to, so the "no typing into your own session" rule and
+  per-project grants work for the `csm mcp` that `csm setup` registers.
+
 ### macOS and Linux releases, and more ways to install
 
 - **Every release ships Windows, macOS and Linux together.** The tag's GitHub release now also
@@ -246,7 +313,7 @@ replaces 0.x: winget and Chocolatey upgrade it like any other release.
   of running programs for 2 seconds, ending `csm` MCP servers again each time a client starts one;
   programs it does not know are waited for, never ended. A client that keeps starting its server
   for longer than that can still cause it, and the log now says so.
-- **Every close is logged** to `%ProgramData%\umage.ai\CodeShellManager\installer-close.log`: the
+- **Every close is logged** to a new `%TEMP%\csm-installer-close-*.log` (SEC-82): the
   account and elevation the installer ran it as, the instances it found, each quit request and
   the app's answer, every process seen in the install folder and when it went, and what was left.
   An app it cannot ask to quit (another account's, or one the installer's context cannot reach)
@@ -567,6 +634,12 @@ file drop; Claude slash-command menu; `--clean`.
 - **The per-session MCP config folder** (SEC-26) is per-user (local app data, or `XDG_RUNTIME_DIR`), never the shared temp folder; 0700, refused if owned by someone else, files made new with 0600.
 - **A beta's first-run copy** of the stable app's data leaves out remote access (`peer`), paired hosts (`peer-client`) and the Claude config backups (SEC-49).
 - **Cleanup batch** (SEC-29, SEC-61 to SEC-65, COR-4, COR-9, COR-14, COR-17, COR-18, COR-46 to COR-49): a link in a remote window that points at a private network (192.168.x, 10.x, `.local`, a bare host name, link-local, IPv6 unique-local) asks before it opens, like a loopback link; `peer_status` hides the pairing check code from everyone but the app's window; a remote window will not mirror more than about 4 million terminal cells in all; add-on tool text reaching MCP clients is labelled as written by the add-on; the add-on confirm shows deeply nested parameters in full; on Windows the discovery folder `Craft` is limited to your account when it is created. A custom Shift+punctuation chord is no longer shadowed by the same chord without Shift. An agent can no longer edit a task after handing it in for review. The quit's start gaps are measured from the real previous start. The Windows environment block keeps `=C:`-style variables, a failed exit-monitor duplicate or a failed reader or writer now kills the new process instead of reporting it exited, and a failed Job Object is logged as an error.
+- **A hardened release pipeline** (SEC-89 to SEC-94): building and signing run on separate runners, so the Windows and Apple signing keys never share a machine with the compiler or third-party build code; signing and package publishing sit behind protected GitHub environments; the winget submission uses one komac release checked against a pinned SHA-256 instead of an action that installed the newest one unchecked; tag builds no longer restore build caches.
+- **Releases only publish what was built from the tag**, and a hotfix on an older line (2.0.1 after 2.1.0) no longer takes the "latest" release from the newer one (SEC-93).
+- **A repository's filter programs no longer run while the app reads it** (SEC-70): a repo's config can name a program for a filter driver, and git ran it on a plain `git status` once a file's timestamp changed. The app's own status, diff and file reads now switch off every driver the repository's config sets (your own global ones, such as Git LFS, stay on). Pull, switch and other operations you start keep them.
+- **A dropped file's name can no longer run code** (SEC-71): on Windows a dropped path is put in double quotes, and PowerShell and Git Bash still run `$(...)`, `$var` and backticks there. A path with `$`, a backtick or a curly double quote is now left out of the drop, like one with a `"`; the other dropped paths still go in.
+- **Pasted text no longer runs without your OK in a plain shell** (SEC-72): a program that has not turned on bracketed paste (cmd, Windows PowerShell 5.1, plain `sh`) reads a line break as Enter. Pasting one line that ends in a line break now leaves the break out, so the line waits at the prompt; several lines still ask first. `session_send_text`, `session_send_text_many` and `task_assign` without `submit` leave out a trailing line break there and refuse text with a line break inside. Such a paste also drops bidi controls, zero-width characters and the BOM, which could make it read differently from what runs.
+- **Tokens printed in a session stay out of the search index** (SEC-73): every line of output is stored on disk for search, and `claude setup-token` (run by the NEXUS add-on) prints a long-lived token. Anthropic, OpenAI, GitHub, AWS and Slack tokens are now stored as their prefix and `…[redacted]`, and a private key's body is not stored at all. The terminal itself still shows them.
 
 
 ### Fixed

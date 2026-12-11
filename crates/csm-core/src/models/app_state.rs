@@ -495,13 +495,30 @@ pub struct WindowPlacementState {
     pub dpi: i32,
 }
 
-/// An MCP client allowed to call one tool without the consent card ("Always for this client").
-/// Revocable in Settings → MCP (`grant_revoke`).
+/// An MCP client allowed to call one tool without the consent card, in one project ("Always for
+/// this client in this folder"). Revocable in Settings → MCP (`grant_revoke`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct McpGrant {
     pub client: String,
     pub tool: String,
+    /// Where it holds: the `folder_key` of the calling session's folder (`ssh://host/folder` for an
+    /// SSH session), or [`McpGrant::NO_SESSION`] for a client that runs in none of our sessions.
+    /// A grant saved before grants had a scope has none, and is dropped when the state is loaded.
+    pub scope: String,
+}
+
+impl McpGrant {
+    /// The scope of a call from a client that runs in none of our sessions.
+    pub const NO_SESSION: &'static str = "none";
+}
+
+/// `McpGrants`, read leniently, without grants saved before they had a scope (SEC-80): those
+/// held in every project, and the person is asked once more instead.
+fn scoped_grants<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<McpGrant>, D::Error> {
+    let mut v: Vec<McpGrant> = nd(d)?;
+    v.retain(|g| !g.scope.trim().is_empty());
+    Ok(v)
 }
 
 fn default_layout() -> String {
@@ -534,7 +551,7 @@ pub struct AppState {
     pub window_maximized: bool,
 
     /// "Always for this client" answers to MCP consent cards. Absent in WPF files.
-    #[serde(deserialize_with = "nd", skip_serializing_if = "Vec::is_empty")]
+    #[serde(deserialize_with = "scoped_grants", skip_serializing_if = "Vec::is_empty")]
     pub mcp_grants: Vec<McpGrant>,
 
     /// Open with entries imported from CodeShellManager 0.x, waiting for the person's yes or no
@@ -603,6 +620,17 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grants_saved_before_they_had_a_scope_are_dropped_on_load() {
+        let json = r#"{"McpGrants":[{"Client":"c","Tool":"git_pull"},{"Client":"c","Tool":"git_pull","Scope":" "},{"Client":"c","Tool":"git_pull","Scope":"c:\\src\\app"},{"Client":"d","Tool":"t","Scope":"none"}]}"#;
+        let s: AppState = serde_json::from_str(json).unwrap();
+        let kept: Vec<(&str, &str)> = s.mcp_grants.iter().map(|g| (g.client.as_str(), g.scope.as_str())).collect();
+        assert_eq!(kept, vec![("c", r"c:\src\app"), ("d", McpGrant::NO_SESSION)]);
+        let back: AppState = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.mcp_grants, s.mcp_grants, "a scoped grant survives a save");
+        assert!(serde_json::from_str::<AppState>(r#"{"McpGrants":null}"#).unwrap().mcp_grants.is_empty());
+    }
 
     #[test]
     fn osc52_copy_is_on_by_default_and_written_only_when_off() {

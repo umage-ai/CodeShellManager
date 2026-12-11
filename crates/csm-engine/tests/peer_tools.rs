@@ -12,9 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::{H, test_app};
-use csm_engine::{
-    AuditEvent, Caller, DeviceInfo, EnableRequest, Event, PairAnswer, PairingStarted, PeerHost, PeerStatus, Revoke, ToolError,
-};
+use csm_engine::{AuditEvent, Caller, DeviceInfo, EnableRequest, Event, PairAnswer, PairingStarted, PeerHost, PeerStatus, Revoke, ToolError};
 use csm_peer_proto::msg::Level;
 use serde_json::{Value, json};
 
@@ -86,7 +84,13 @@ impl PeerHost for Recorder {
         self.0.lock().unwrap().audit.push(event);
     }
     fn interfaces(&self) -> Vec<csm_engine::NetInterface> {
-        vec![csm_engine::NetInterface { name: "wg0".into(), address: "10.8.0.2".into(), network: Some("10.8.0.0/24".into()), wireguard: true, loopback: false }]
+        vec![csm_engine::NetInterface {
+            name: "wg0".into(),
+            address: "10.8.0.2".into(),
+            network: Some("10.8.0.0/24".into()),
+            wireguard: true,
+            loopback: false,
+        }]
     }
     fn shutdown(&self) {}
 }
@@ -115,7 +119,14 @@ fn params(s: &str) -> Value {
 #[test]
 fn the_tools_that_open_a_way_in_are_refused_for_every_caller_but_the_ui() {
     let (h, rec) = rig();
-    let callers = [Caller::Cli, mcp(), Caller::External { client: "x".into(), session_id: None }, peer(Level::Full), peer(Level::Viewer), peer(Level::Operator)];
+    let callers = [
+        Caller::Cli,
+        mcp(),
+        Caller::External { client: "x".into(), session_id: None },
+        peer(Level::Full),
+        peer(Level::Viewer),
+        peer(Level::Operator),
+    ];
     for caller in callers {
         for (tool, p) in [
             ("peer_server_enable", params(ENABLE)),
@@ -215,7 +226,9 @@ fn the_address_is_checked_before_the_host_hears_of_it() {
         let r = h.ui("peer_server_enable", bad.clone());
         assert!(matches!(r, Err(ToolError::Refused(_))), "{bad}: {r:?}");
     }
-    for bad in [json!({"address": "office.example"}), json!({"address": ""}), json!({"address": "1.2.3"}), json!({"address": "10.0.0.1", "port": 70000})] {
+    for bad in
+        [json!({"address": "office.example"}), json!({"address": ""}), json!({"address": "1.2.3"}), json!({"address": "10.0.0.1", "port": 70000})]
+    {
         assert!(h.ui("peer_server_enable", bad.clone()).is_err(), "{bad}");
     }
     assert!(h.ui("peer_server_enable", json!({"address": "10.0.0.1", "unknown": 1})).is_err());
@@ -412,4 +425,66 @@ fn trusting_a_device_is_the_persons_alone() {
     assert!(!rec.device_trusted(&device_id()));
     h.ui("peer_device_trust", json!({"device_id": device_id(), "trusted": true})).unwrap();
     assert!(rec.device_trusted(&device_id()));
+}
+
+#[test]
+fn an_untrusted_device_is_asked_before_enabling_an_add_on_or_writing_files() {
+    let (h, rec) = rig();
+    rec.distrust(&device_id());
+    let events = h.engine.subscribe();
+    for (tool, p) in [("addon_enable", json!({"id": "nope"})), ("addon_install_samples", json!({}))] {
+        let call = call_in_background(&h, peer(Level::Full), tool, p);
+        let card = next_card(&events).unwrap_or_else(|| panic!("{tool}: an untrusted device must get a consent card"));
+        assert_eq!(card["tool"], tool);
+        assert!(card["always"].is_null(), "{tool}: a device is never offered \"always\"");
+        h.ui("consent_answer", json!({"request_id": card["request_id"], "answer": "deny"})).unwrap();
+        assert!(matches!(call.join().unwrap(), Err(ToolError::Declined(_))), "{tool}");
+    }
+    // Reading session content goes through the terminal stream anyway: no card for tool reads.
+    let sid = h.session("sh");
+    let r = h.engine.call(peer(Level::Full), "session_read_screen", json!({"session_id": sid}));
+    assert!(r.is_ok(), "{r:?}");
+    assert!(next_card(&events).is_none());
+}
+
+#[test]
+fn an_untrusted_device_may_revoke_only_itself() {
+    let (h, rec) = rig();
+    rec.distrust(&device_id());
+    let r = h.engine.call(peer(Level::Full), "peer_device_revoke", json!({"id": "someone-else"}));
+    assert!(matches!(r, Err(ToolError::Refused(_))), "{r:?}");
+    assert!(rec.calls().is_empty());
+    h.engine.call(peer(Level::Full), "peer_device_revoke", json!({"id": device_id()})).unwrap();
+    assert_eq!(rec.calls().len(), 1);
+    // A trusted device may still close another door (as before).
+    let (h, rec) = rig();
+    h.engine.call(peer(Level::Full), "peer_device_revoke", json!({"id": "someone-else"})).unwrap();
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn the_typing_question_is_a_card_for_an_untrusted_operator_and_nothing_for_a_trusted_one() {
+    let (h, rec) = rig();
+    let sid = h.session("sh");
+    let events = h.engine.subscribe();
+    // Only the peer server's connection asks it.
+    for caller in [Caller::Ui, Caller::Cli, mcp()] {
+        let r = h.engine.call(caller.clone(), csm_engine::PEER_INPUT_REQUEST, json!({"session_id": sid}));
+        assert!(matches!(r, Err(ToolError::Refused(_))), "{caller:?}: {r:?}");
+    }
+    assert!(next_card(&events).is_none(), "refused before any card");
+    // A Viewer may not type at all.
+    let r = h.engine.call(peer(Level::Viewer), csm_engine::PEER_INPUT_REQUEST, json!({"session_id": sid}));
+    assert!(matches!(r, Err(ToolError::Refused(_))), "{r:?}");
+    // Trusted: allowed at once.
+    h.engine.call(peer(Level::Operator), csm_engine::PEER_INPUT_REQUEST, json!({"session_id": sid})).unwrap();
+    assert!(next_card(&events).is_none());
+    // Untrusted Operator: one card, naming the session; the person decides.
+    rec.distrust(&device_id());
+    let call = call_in_background(&h, peer(Level::Operator), csm_engine::PEER_INPUT_REQUEST, json!({"session_id": sid}));
+    let card = next_card(&events).expect("a card");
+    assert_eq!(card["client"], "Paired device Laptop");
+    assert_eq!(card["sessions"]["targets"][0]["id"], sid);
+    h.ui("consent_answer", json!({"request_id": card["request_id"], "answer": "allow_once"})).unwrap();
+    assert!(call.join().unwrap().is_ok());
 }

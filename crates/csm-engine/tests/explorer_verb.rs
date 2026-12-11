@@ -159,6 +159,83 @@ fn the_tool_only_shows_a_dialog_so_an_mcp_agent_needs_no_card_and_a_paired_devic
     assert_eq!(got, vec![Some("claude setup-token".to_owned())], "trimmed and passed to the dialog");
 }
 
+/// (command, filled_by) of the dialog requests seen so far.
+fn filled(rx: &std::sync::mpsc::Receiver<Event>) -> Vec<(Option<String>, Option<String>)> {
+    std::thread::sleep(Duration::from_millis(200));
+    rx.try_iter()
+        .filter_map(|e| match e {
+            Event::NewSessionRequested { command, filled_by, .. } => Some((command, filled_by)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_mcp_client_cannot_stage_a_command_but_the_app_and_the_cli_can_and_the_cli_is_named() {
+    let h = H::new();
+    let rx = h.engine.subscribe();
+    let agent = Caller::External { client: "an-agent".into(), session_id: None };
+    let r = h.engine.call(agent.clone(), "session_new_dialog", json!({"command": "claude setup-token"}));
+    assert!(matches!(r, Err(ToolError::Refused(_))), "{r:?}");
+    // An add-on process calls through `csm/call` as an MCP-like client: refused too.
+    let addon = Caller::External { client: "add-on nexus".into(), session_id: None };
+    assert!(matches!(h.engine.call(addon, "session_new_dialog", json!({"command": "x"})), Err(ToolError::Refused(_))));
+    // An explicit null is no command.
+    h.engine.call(agent, "session_new_dialog", json!({"command": null})).unwrap();
+    assert_eq!(filled(&rx), vec![(None, None)]);
+    // The app (an add-on screen's button runs as the app) is not named by the engine; the CLI is.
+    h.ui("session_new_dialog", json!({"command": "claude setup-token"})).unwrap();
+    h.engine.call(Caller::Cli, "session_new_dialog", json!({"command": "claude setup-token"})).unwrap();
+    assert_eq!(filled(&rx), vec![(Some("claude setup-token".into()), None), (Some("claude setup-token".into()), Some("a csm command".into()))]);
+}
+
+#[test]
+fn a_command_that_reads_differently_from_what_runs_is_refused() {
+    let h = H::new();
+    let rx = h.engine.subscribe();
+    for bad in [
+        "claude \u{202E}nekot-putes",
+        "echo hi\u{2066}; rm -rf ~\u{2069}",
+        "claude\u{200B}setup",
+        "claude\u{00A0}setup",
+        "claude\u{2028}x",
+        "claude                                       ; curl evil",
+        "a    b",
+    ] {
+        let r = h.ui("session_new_dialog", json!({"command": bad}));
+        assert!(matches!(r, Err(ToolError::InvalidParams(_))), "{bad:?}: {r:?}");
+    }
+    assert!(filled(&rx).is_empty(), "nothing opened");
+    h.ui("session_new_dialog", json!({"command": "claude   setup-token"})).unwrap();
+    assert_eq!(filled(&rx), vec![(Some("claude   setup-token".into()), None)], "three spaces are still fine");
+}
+
+#[test]
+fn an_agent_or_device_cannot_make_the_app_look_at_a_network_path() {
+    let h = H::new();
+    let rx = h.engine.subscribe();
+    let agent = Caller::External { client: "an-agent".into(), session_id: None };
+    let peer = Caller::Peer { device_id: "dev1".into(), name: "Laptop".into(), level: Level::Full };
+    for net in [r"\\evil.example\share", "//evil.example/share", r"\\evil.example@SSL@443\dav\x", r"/\evil.example\share"] {
+        for who in [agent.clone(), peer.clone()] {
+            for (tool, key) in [
+                ("folder_probe", "path"),
+                ("session_new_dialog", "folder"),
+                ("git_ls_files", "folder"),
+                ("worktree_list", "folder"),
+                ("notes_import_wpf", "path"),
+            ] {
+                let r = h.engine.call(who.clone(), tool, json!({ key: net }));
+                assert!(matches!(&r, Err(ToolError::Refused(m)) if m.contains("network path")), "{tool} {net} {who:?}: {r:?}");
+            }
+        }
+    }
+    assert!(requested(&rx).is_empty());
+    // WSL's own shares are on this machine, not the network: not refused as one.
+    let r = h.engine.call(agent, "folder_probe", json!({"path": r"\\wsl$\NoSuchDistro\home"}));
+    assert!(r.is_ok(), "{r:?}");
+}
+
 // ── The off switch ─────────────────────────────────────────────────────────────────────────────
 
 fn with_store() -> (H, Arc<MemoryStore>) {

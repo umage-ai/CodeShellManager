@@ -148,7 +148,10 @@ fn command(target: &GitTarget, git_args: &[String], read_only: bool) -> Result<C
             // Issue #123: the distro comes from a folder (state.json, imports); `-d -x` would be
             // read as an option whatever the quoting.
             if distro.trim_start().starts_with('-') || distro.chars().any(char::is_control) {
-                return Err(format!("The WSL distro name `{}` starts with '-' or contains a control character; git was not run.", distro.escape_debug()));
+                return Err(format!(
+                    "The WSL distro name `{}` starts with '-' or contains a control character; git was not run.",
+                    distro.escape_debug()
+                ));
             }
             let mut c = Command::new(system32("wsl.exe"));
             c.raw_arg(args::build_wsl_git_command_line(distro, linux, &refs));
@@ -219,12 +222,136 @@ fn kill_tree(child: &mut Child) {
 }
 
 /// Runs git for `folder` with a deadline. Never panics; a failure to start is in the result.
+///
+/// `read_only` marks the reads the app makes on its own (the poll, the diff and file views):
+/// those also switch off the filter drivers the repository's own config defines (SEC-70,
+/// [`filter_guard`]). Operations the person starts (`read_only == false`: pull, switch,
+/// worktree add) keep them, as git would run them from a terminal.
 #[must_use]
 pub fn run_git(folder: &str, git_args: &[String], timeout: Duration, read_only: bool) -> GitRun {
     let Some(target) = GitTarget::of(folder) else {
         return GitRun { spawn_error: Some("no folder".into()), ..GitRun::default() };
     };
-    run_target(&target, git_args, timeout, read_only)
+    if !read_only {
+        return run_target(&target, git_args, timeout, read_only);
+    }
+    match filter_guard(folder, &target) {
+        Ok(disarm) if disarm.is_empty() => run_target(&target, git_args, timeout, read_only),
+        Ok(mut disarm) => {
+            disarm.extend(git_args.iter().cloned());
+            run_target(&target, &disarm, timeout, read_only)
+        }
+        Err(e) => GitRun { spawn_error: Some(e), ..GitRun::default() },
+    }
+}
+
+// ── SEC-70: the repository's filter drivers ────────────────────────────────────────────────
+
+/// One config file's identity for the cache: its path and, when it exists, mtime and length.
+type FileStamp = (PathBuf, Option<(std::time::SystemTime, u64)>);
+
+struct CachedScan {
+    stamp: Vec<FileStamp>,
+    disarm: Vec<String>,
+}
+
+/// Scans by folder. Bounded: cleared when it grows past [`SCAN_CACHE_MAX`].
+static SCAN_CACHE: std::sync::Mutex<Option<std::collections::HashMap<String, CachedScan>>> = std::sync::Mutex::new(None);
+const SCAN_CACHE_MAX: usize = 512;
+
+fn file_stamp(p: PathBuf) -> FileStamp {
+    let meta = std::fs::metadata(&p).ok().and_then(|m| Some((m.modified().ok()?, m.len())));
+    (p, meta)
+}
+
+/// The repository-local config files git would read for `folder`, stamped. Walks up the way git
+/// discovers a repository: a `.git` folder or file first, then the folder itself as a git
+/// directory (a bare repository, which may name a work tree with `core.worktree`). The common
+/// directory of a linked worktree is included. Disk I/O only.
+fn local_config_stamp(folder: &str) -> Vec<FileStamp> {
+    let mut stamp = Vec::new();
+    let mut dir = PathBuf::from(folder.trim());
+    for _ in 0..64 {
+        let gd = if dir.join(".git").exists() {
+            git_dir(&dir.to_string_lossy())
+        } else if dir.join("HEAD").is_file() && dir.join("config").is_file() {
+            Some(dir.clone())
+        } else {
+            None
+        };
+        if let Some(gd) = gd {
+            stamp.push(file_stamp(gd.join("config")));
+            stamp.push(file_stamp(gd.join("config.worktree")));
+            if let Ok(common) = std::fs::read_to_string(gd.join("commondir")) {
+                let common = common.trim();
+                let c = if Path::new(common).is_absolute() { PathBuf::from(common) } else { gd.join(common) };
+                stamp.push(file_stamp(c.join("config")));
+            }
+            return stamp;
+        }
+        if !dir.pop() {
+            break;
+        }
+    }
+    // Not in a repository: the stamp says so, and changes when one appears.
+    stamp
+}
+
+/// The `-c` pairs that switch off the filter drivers the repository at `folder` defines for
+/// itself (SEC-70). A repo's config may name a program for a driver and its `.gitattributes`
+/// apply it to every file; git then runs it on a plain `git status` once a file's timestamp
+/// changes. Cached per folder until a local config file changes.
+///
+/// `Err` (git is not run) when the config cannot be read or names a driver `-c` cannot reach.
+fn filter_guard(folder: &str, target: &GitTarget) -> Result<Vec<String>, String> {
+    let stamp = local_config_stamp(folder);
+    {
+        let cache = SCAN_CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(hit) = cache.as_ref().and_then(|m| m.get(folder)).filter(|c| c.stamp == stamp) {
+            return Ok(hit.disarm.clone());
+        }
+    }
+    let scan = scan_filters(target)?;
+    if scan.cacheable {
+        let mut cache = SCAN_CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let map = cache.get_or_insert_with(Default::default);
+        if map.len() >= SCAN_CACHE_MAX {
+            map.clear();
+        }
+        map.insert(folder.to_owned(), CachedScan { stamp, disarm: scan.disarm.clone() });
+    }
+    Ok(scan.disarm)
+}
+
+/// Runs the scan: `--show-scope` first, and without it (git older than 2.26, an old WSL
+/// distro) the plain listing, which then switches off every driver but Git LFS.
+fn scan_filters(target: &GitTarget) -> Result<args::FilterScan, String> {
+    let mut detail = String::new();
+    for scoped in [true, false] {
+        let r = run_target(target, &args::filter_scan_args(scoped), QUERY_TIMEOUT, true);
+        detail = r.output();
+        if r.ok() {
+            return args::parse_filter_scan(&r.stdout, scoped);
+        }
+        if r.spawn_error.is_some() || r.timed_out {
+            break;
+        }
+        // 1: nothing matched. Outside a repository `git config` still reads the person's own
+        // files, so this is the answer, not a failure.
+        if r.code == Some(1) && r.stdout.trim_matches('\0').trim().is_empty() {
+            return Ok(args::FilterScan { disarm: Vec::new(), cacheable: true });
+        }
+        // 129: an option this git does not know (`--show-scope`); try without it.
+        if r.code != Some(129) {
+            break;
+        }
+    }
+    let mut msg = "Could not read this folder's git config to switch off its filter programs, so git was not run.".to_owned();
+    if !detail.trim().is_empty() {
+        msg.push('\n');
+        msg.push_str(detail.trim());
+    }
+    Err(msg)
 }
 
 fn run_target(target: &GitTarget, git_args: &[String], timeout: Duration, read_only: bool) -> GitRun {

@@ -66,7 +66,9 @@ fn strip_controls(input: &str) -> Option<String> {
     if input.trim().is_empty() {
         return None;
     }
-    let stripped: String = input.chars().filter(|c| !c.is_control()).collect();
+    // Format characters (bidi overrides and isolates, zero-width ones) too: a session name is shown on
+    // consent cards, where they could make one session read as another (SEC-79).
+    let stripped: String = input.chars().filter(|c| !c.is_control() && !crate::program_status_payload::is_format_char(*c)).collect();
     let result = stripped.trim();
     (!result.is_empty()).then(|| result.to_owned())
 }
@@ -135,7 +137,9 @@ mod tests {
             ("tab\there", "tabhere"),           // control chars stripped
             ("esc\u{1b}[31mred", "esc[31mred"), // ESC stripped, printable remainder kept
             ("multi\r\nline", "multiline"),
-            ("ünïcödé ⎇ ok", "ünïcödé ⎇ ok"), // non-ASCII printable is fine
+            ("ünïcödé ⎇ ok", "ünïcödé ⎇ ok"),       // non-ASCII printable is fine
+            ("api\u{202E}gnp.exe", "apignp.exe"),   // bidi override stripped (SEC-79)
+            ("a\u{2066}b\u{2069}\u{200B}c", "abc"), // isolates and zero-width stripped
         ] {
             assert_eq!(sanitize_title(input).as_deref(), Some(expected), "{input:?}");
         }

@@ -72,17 +72,31 @@ app's own window only).
 - **Trusted** devices act without prompts: typing into a session, starting a session or a program,
   and everything else the Full level allows run at once. Use it for a laptop you sit at.
 - **Untrusted** devices still read, browse and use the remote window, but a call that types into a
-  session (`session_send_text`...) or starts a process (`session_new`, run commands...) waits for
-  you: a card on the **office's** screen says "Paired device *name* wants to ...", and nothing runs
-  until you allow it on the office. An untrusted device cannot see or answer cards, and "always allow" does not
-  exist for it.
+  session (`session_send_text`...), starts a process (`session_new`, run commands...), writes files
+  (`addon_install_samples`, `state_export`...), may discard data (closing a session...) or turns on an
+  extension (`addon_enable`) waits for you: a card on the **office's** screen says "Paired device
+  *name* wants to ...", and nothing runs until you allow it on the office. An untrusted device cannot
+  see or answer cards, and "always allow" does not exist for it.
+- Reads do not ask, also reads of what a session shows (`session_read_screen`, search, notes, run
+  output). A device of any level already sees its sessions through the terminal stream, and the
+  remote window reads these as it is used: a card for each would make the window unusable and guard
+  nothing the stream does not show.
+- An untrusted device may revoke only its own pairing, not the office's other devices. Turning
+  remote access off is never open to a device.
 - At pairing, the **Trust this device (no prompts)** box next to **Allow** is off unless you tick
   it. A device paired before this existed was migrated as trusted, so it keeps working. Pairing the
   same device again resets it to what you tick then. The **Trusted** box beside each paired device
   changes it later, at once, even while it is connected.
-- The keystrokes of a remote window or `csm attach` are not tool calls (they go straight to the
-  session's terminal stream, like typing at the office) and never ask. For an untrusted device that
-  is the one input path left open; the cards guard the tools an agent would use to drive the office.
+- The keystrokes of a remote window or `csm attach` are not tool calls: they go to the session's
+  terminal stream. A trusted device types at once. An untrusted device asks first, once per session
+  per connection: its first key or paste into a session raises one card on the office ("Paired device
+  *name* wants to run Type into a session", naming the session). The remote window shows "Waiting for
+  the office to allow typing into ..." as a toast. While the card is up, the first 4 KiB of typing
+  are held and the rest is dropped; mouse reports are dropped. **Allow** writes the held typing in
+  order, and the device types freely into that session until it disconnects. **Don't allow** blocks
+  typing into that session for the rest of that connection; connect again to ask again. A card
+  nobody answers times out after 120 s, and the next keystroke asks again. Focus reports and resizes
+  never ask.
 - Anyone who can use the laptop's user account can use its device key (`peer-client/device.key` is a
   file readable by that account) and `csm attach`, so a trusted laptop is exactly as safe as its user
   account. Trust only a machine you would hand the office's keyboard to.
@@ -92,7 +106,8 @@ app's own window only).
 When you allow a pairing you choose the device's level, and the device is told it in the answer:
 
 - **Full** (the default): everything the office's own window can do; an untrusted device still needs a
-  card for typing and launching (see below). Uploads and consent cards are Full only.
+  card for typing, launching, writing files and enabling add-ons (see above). Uploads and consent
+  cards are Full only.
 - **Operator**: watches sessions and types into a session's terminal and resizes it; tool calls that
   change anything are refused.
 - **Viewer**: only watches; it cannot type, resize or change anything.
@@ -134,7 +149,8 @@ of its own.
   are the office's. Focusing a session or switching a group tab on the laptop does not move the office's
   own window: the office only wakes the session when it is asleep and marks its results seen.
 - **Consent cards** raised by agents on the office show on the laptop as well. The first answer
-  (on either machine) wins, and the card closes everywhere.
+  (on either machine) wins, and the card closes everywhere. A laptop shows at most 32 open cards
+  from one office (a card it already shows is not shown twice); answer any others on the office.
 - **Quit** in a remote window disconnects. It never quits the office. To quit the office, use
   **Quit CodeShellManager on OFFICE…**; it asks first.
 - Closing a remote window (its ✕ or Alt+F4) disconnects the same way. A window that has lost its host shows its last
@@ -230,7 +246,7 @@ program from you at the keyboard. Only pair laptops you trust, and forget an off
 - A remote session's links and run URLs open in the laptop's browser; port forwarding is planned.
 - There is one office per window; several offices are shown as several windows.
 - A remote window has no tray icon, no system notifications and does not remember its window position. The office's own tray and notifications work as before.
-- At the Full level a paired laptop can do everything the office's own window can do (an untrusted one asks first for typing and launching; see Trusted and untrusted devices). See *Levels* for Operator and Viewer.
+- At the Full level a paired laptop can do everything the office's own window can do (an untrusted one asks first for typing, launching, writing files and enabling add-ons; see Trusted and untrusted devices). See *Levels* for Operator and Viewer.
 - Anything that can run `csm` on this laptop can type into the offices it is paired with (see the trust
   note under `csm attach`).
 

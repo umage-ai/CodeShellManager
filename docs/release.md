@@ -96,7 +96,7 @@ for the stable channel.
 | Uninstall | removes program files and shortcuts; leaves `%APPDATA%\CodeShellManager` | same; leaves both data folders; removes the PATH entry | OK. |
 | Update check | GitHub `releases/latest` of `umage-ai/CodeShellManager`, compared as `Version` | the same endpoint (a pre-release build reads the release list), a title-bar badge, `update_check`, setting `CheckForUpdates` (see "Update check") | A v2 final published as "latest" makes every running WPF app say "Update available 2.0.0" (pre-releases do not). 0.x's releases (below 2.0.0) are never offered to version 2. |
 | Authenticode signing | Azure Trusted Signing (`azure/trusted-signing-action@v2.0.0`) on `CodeShellManager.exe` and the MSI; secrets `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_SIGNING_ENDPOINT`, `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_PROFILE` | same action and secrets, on `codeshell.exe`, `csm.exe`, `csm-session-summary.exe`, `csm-review.exe`, the MSI's close helper `csm-installer-close.exe` and the MSI (never Microsoft's ConPTY files) | Already ported. Added: signatures verified (and the signer subject checked) before publishing; any tag build (beta, rc, final) refuses to publish unsigned. The Chocolatey workflow checks the signer subject too. |
-| winget | `UmageAI.CodeShellManager`, MSI, `installers-regex '\.msi$'`, komac via `vedantmgoyal9/winget-releaser@v2`, secret `WINGET_TOKEN` (classic PAT, `public_repo` + `workflow`), fork sync of `umage-ai/winget-pkgs` | same workflow, same id and secret; refuses pre-release and pre-2.0 tags | komac reads ProductCode, UpgradeCode, scope and installer type from the new MSI. Same UpgradeCode keeps `winget upgrade` working. |
+| winget | `UmageAI.CodeShellManager`, MSI, `installers-regex '\.msi$'`, komac via `vedantmgoyal9/winget-releaser@v2`, secret `WINGET_TOKEN` (classic PAT, `public_repo` + `workflow`), fork sync of `umage-ai/winget-pkgs` | same id and secret; refuses pre-release and pre-2.0 tags; komac 2.17.2 pinned by SHA-256 and run directly (no winget-releaser, SEC-89); checks the MSI's signer; fork owner from the `WINGET_FORK_OWNER` variable (default `umage-ai`) | komac reads ProductCode, UpgradeCode, scope and installer type from the new MSI. Same UpgradeCode keeps `winget upgrade` working. |
 | Chocolatey | `codeshellmanager`, wraps the release MSI (`Install-ChocolateyPackage`, `/qn /norestart`), secret `CHOCO_API_KEY`, WebView2 check | same id, secret and MSI name pattern (`CodeShellManager-<ver>-Setup.msi`); WebView2 check dropped; uninstall matches exactly `CodeShellManager` (not a beta); package files taken from the tag; MSI signature checked | `choco upgrade` runs the new MSI, which major-upgrades the WPF app. |
 | Release assets | `CodeShellManager-<ver>-Setup.msi`, `CodeShellManager-<ver>-win-x64.zip` | same names | Matches (Chocolatey and winget depend on the MSI name/extension). |
 | Exe version resource | ProductName CodeShellManager (from .NET) | ProductName/FileDescription `CodeShellManager`, CompanyName `umage.ai` (set in `apps/codeshell/build.rs`) | Fixed on this branch (was the crate name). |
@@ -109,6 +109,10 @@ for the stable channel.
 Nothing here runs without the maintainer's say-so. Tags are created by hand.
 
 1. **Before the first stable build:** merge `v2` into `main` (see "Merging into main" below).
+   - [ ] **Merge #203 (v2 into main) before tagging 2.0.0.** Until then `main` holds the old,
+     unhardened `winget.yml` / `chocolatey.yml`, which a dispatch without `--ref` runs.
+   - [ ] The GitHub settings in "Manual hardening" below (environments, reviewers, secrets moved,
+     the winget bot token, the tag ruleset).
 2. Release candidate: tag `v2.0.0-rc.1`. `release-v2.yml` builds the **stable** channel, signs,
    and publishes a GitHub **pre-release**. Test on a machine (or VM) with the WPF app installed:
    - by MSI: install `CodeShellManager-2.0.0-rc.1-Setup.msi`. Expect one "CodeShellManager" in
@@ -138,12 +142,17 @@ Nothing here runs without the maintainer's say-so. Tags are created by hand.
 3. Final: tag `v2.0.0`. The release is a normal release, marked latest.
 4. Dispatch the package workflows with the tag (they never run on their own; see the comments
    in each file for why the `release` trigger does not fire):
-   - `gh workflow run winget.yml -f tag=v2.0.0`
-   - `gh workflow run chocolatey.yml -f tag=v2.0.0`
+   - `gh workflow run winget.yml --ref v2 -f tag=v2.0.0`
+   - `gh workflow run chocolatey.yml --ref v2 -f tag=v2.0.0`
+
+   `--ref v2` runs v2's hardened copies; without it GitHub runs `main`'s, which are the WPF line's
+   old files until #203 is merged. Drop `--ref v2` once `main` has v2's workflows. Once the
+   `package-publish` environment allows `v*` tags only ("Manual hardening"), dispatch on the tag
+   itself instead: `--ref v2.0.0`. Each run waits for a reviewer's approval of `package-publish`.
 5. After the winget PR is merged: `winget upgrade UmageAI.CodeShellManager` on a machine with
    0.11.0 installed; and `choco upgrade codeshellmanager` likewise.
 
-Dry run at any time (signed like a release when the signing secrets are set; artifact only, nothing published): `gh workflow run release-v2.yml --ref v2 -f channel=stable`.
+Dry run at any time (artifact only, nothing published): `gh workflow run release-v2.yml --ref v2 -f channel=stable`. It uses no environment, so it is signed only while the `AZURE_*` secrets are also repository secrets, and unsigned once they live in `release-signing` alone (recommended; "Manual hardening").
 
 ### Version numbers
 
@@ -232,8 +241,13 @@ section 6, in that order). Each package job is skipped with a notice while its s
 
 On every tag (beta, rc or final):
 
-1. Watch both runs: *Release (Windows)* and *Release (v2, Linux and macOS)*. The second one waits
-   up to 50 minutes for the first to create the release, then adds:
+1. Watch both runs: *Release (Windows)* and *Release (v2, Linux and macOS)*. Each waits for a
+   reviewer to approve its signing job (`release-signing`) once the environment is protected.
+   *Release (Windows)* alone creates the release; the second run waits up to 50 minutes for it
+   (and fails, rather than create one itself, if it never appears: re-run that job once the
+   release exists). Both refuse to publish if the tag no longer names the commit they built, and
+   a final release becomes "latest" only if it is the highest final version (a 2.0.1 hotfix after
+   2.1.0 does not take "latest"). The second run then adds:
    - per Linux architecture (x86_64, aarch64): `CodeShellManager-<ver>-linux-<arch>.tar.gz`,
      `CodeShellManager-<ver>-<arch>.AppImage`, `codeshellmanager_<ver>_<amd64|arm64>.deb`,
      `codeshellmanager-<ver>-1.<arch>.rpm`, `SHA256SUMS-linux-<arch>.txt`, and on a final release
@@ -267,8 +281,10 @@ On every tag (beta, rc or final):
    - **Scoop** (from the first release after 2.0.0): the bucket's Excavator picks the release up
      within hours; or run `.\bin\checkver.ps1 -App codeshellmanager -Update` in the bucket.
    A job that was skipped (missing secret) or failed: fix the cause, then
-   `gh workflow run publish-packages.yml -f tag=v<ver>` (needs a copy of the file on `main`, like
-   `winget.yml`). Every job skips what is already published.
+   `gh workflow run publish-packages.yml --ref v2 -f tag=v<ver>` (needs a copy of the file on `main`, like
+   `winget.yml`; `--ref v2` as there, or `--ref v<ver>` once `package-publish` allows tags only).
+   It checks that the tag still names the commit a release run built. Every job skips what is
+   already published.
 6. winget and Chocolatey as in the Windows checklist (step 4 there).
 
 ## Merging into main
@@ -455,14 +471,13 @@ installing user, not `%LOCALAPPDATA%`, which a custom action may inherit from th
 
 ### The installer-close log
 
-Every run appends to **`%ProgramData%\umage.ai\CodeShellManager\installer-close.log`**
-(`C:\ProgramData\...`; one file for both channels, each line carries the time in UTC and the
-helper's pid). It is written whatever account or token the installer runs the helper as. When
-that file cannot be written (it was made by another account and this one may not change it), the
-log is `%TEMP%\csm-installer-close.log` of the account the helper ran as (`C:\Windows\Temp` for
-the installer service). Past 256 KB the file is moved to `installer-close.old.log` and started
-afresh. A link (symlink or junction) in place of the file or its two folders is refused, since the
-helper may run elevated.
+Every run writes a **new file in the temp folder of the account the helper ran as**:
+`%TEMP%\csm-installer-close-<UTC time>-<pid>-<random>.log` (`C:\Windows\Temp` when the installer
+service or SYSTEM runs it, as under Intune). Each line carries the time in UTC and the helper's
+pid. Sort by name to find the latest run. The helper may run elevated, so it never writes to a
+folder a standard user could make first (such as one under `%ProgramData%`), never opens a file
+that is already there, and never renames or rotates a file (SEC-82). `--log FILE` appends to a
+file you name instead, for running it by hand. Windows' temp clean-up removes old logs.
 
 A run records: the helper's version, app id and folders; the account, integrity level and
 whether the Administrators group is active (`whoami`), and the environment the installer gave it;
@@ -690,31 +705,87 @@ Decided on 2026-11-22 (12 on 2026-11-24): 1 (keep `codeshell.exe`), 12 (umage.ai
 
 ## Manual hardening (maintainer) (GitHub settings; not done by any workflow)
 
-The workflows are pinned and least-privilege as far as files can make them (actions pinned to full
-commit SHAs, no build cache where secrets are held, tag names only through `env:`, the Chocolatey
-publish checks the signer). These settings live in GitHub and only a repository admin can change them:
+The workflows are pinned and least-privilege as far as files can make them: actions pinned to full
+commit SHAs, tag names only through `env:`, build and signing in separate jobs (the signing
+secrets never reach a runner that ran cargo or a build script, SEC-91), no build cache in any job
+whose output ships, the signing action's own caches off (SEC-92), komac pinned by SHA-256
+(SEC-89), the tag checked against the built commit before anything is published, "latest" only for
+the highest final version (SEC-93), and the Chocolatey and winget publishes check the MSI's signer.
 
-1. **GitHub Environments.** Create `release-signing` (the Azure Trusted Signing secrets) and
-   `release-publish` (`WINGET_TOKEN`, `CHOCO_API_KEY`), move those secrets out of repository
-   secrets into them, restrict each to **deployment tags `v*`** (Deployment branches and tags >
-   Selected > Add rule > Tag `v*`) and add **required reviewers** (the maintainers). Then add
-   `environment: release-signing` to the `release` job in `release-v2.yml` and
-   `environment: release-publish` to the jobs in `winget.yml` / `chocolatey.yml` (one line each;
-   do it together with the settings change so no run is left without its secrets). Note that a
-   dispatch dry run of `release-v2.yml` from a branch would then need a reviewer approval and an
-   environment that allows that branch, or it builds unsigned.
-2. **OIDC for Azure signing.** Replace the client secret (`AZURE_CLIENT_SECRET`) with a federated
-   credential on the app registration (subject
-   `repo:umage-ai/CodeShellManager:environment:release-signing`), give the job
-   `permissions: id-token: write`, and drop the secret. Then sign through `azure/login` (OIDC) with
-   `azure/trusted-signing-action` using its default credential chain.
-3. **A fine-grained bot token for winget.** `winget-releaser` documents a classic PAT. Use a
-   dedicated bot account (not a person) with a token limited to that purpose, rotate it, keep it
-   only in the `release-publish` environment; if a fine-grained token (contents and pull requests
-   on the `winget-pkgs` fork) works with the action's current version, use that instead.
-4. **A tag ruleset.** Settings > Rules > Rulesets > New tag ruleset on `v*`: restrict creation to
-   the maintainers (bypass list), block updates and deletions, so a release tag cannot be moved or
-   re-created to re-run a signing build on different content.
-5. **Dependabot** (`.github/dependabot.yml`) already updates the pinned action SHAs weekly; review
-   those pull requests like code (the diff is the new commit).
-6. Optional: a CODEOWNERS entry for `.github/` so workflow changes need a maintainer's review.
+The jobs already name two environments: `release-signing` (the `sign` job of `release-v2.yml` on a
+tag; `macos-sign` of `release-v2-unix.yml` on a tag or `release-macos/<tag>` branch) and
+`package-publish` (`winget.yml`, `chocolatey.yml`, and the three publishing jobs of
+`publish-packages.yml`). This works before anything below is done: GitHub creates an environment
+that a workflow names but that does not exist, **with no protection rules and no secrets**, and a
+job in an environment still reads the repository secrets. Until the steps below are done the
+environments protect nothing. Only a repository admin can do them, in this order:
+
+1. **Create the environments** (Settings > Environments > New environment, or open the ones the
+   first run created): `release-signing` and `package-publish`.
+2. **Required reviewers** on both: the maintainers (one approval is enough; tick *Prevent
+   self-review* if there are two or more maintainers). Every tag run then waits for an approval
+   before signing, and every package publish before it runs.
+3. **Deployment branches and tags:** *Selected branches and tags* > Add rule > **Tag** `v*`, on
+   both. Consequences:
+   - A `release-v2.yml` dry run (dispatched on `v2` or `main`) uses no environment: it is signed
+     only while the `AZURE_*` repository secrets still exist, and **unsigned** after step 4.
+     Recommended: let dry runs be unsigned (a signed stable dry-run MSI upgrades a real WPF install).
+     If dry runs must sign, add a **Branch** rule `v2` to `release-signing` and change the `sign`
+     job's `environment:` expression to name the environment for that branch too.
+   - A `release-macos/<tag>` branch (checking macOS signing without a new tag) asks for
+     `release-signing`; it is refused under a tags-only rule. Add a **Branch** rule
+     `release-macos/v*` if you want that check (it still needs a reviewer's approval, and the
+     version job refuses a branch whose tag is not the same commit), or rely on real tags.
+   - A dispatched `winget.yml`, `chocolatey.yml` or `publish-packages.yml` runs on the ref it is
+     dispatched with: under a tags-only rule, dispatch it **on the release tag**,
+     `gh workflow run winget.yml --ref v2.0.0 -f tag=v2.0.0`, not `--ref v2` (the tag's commit
+     carries v2's workflows, so this also avoids main's old copies).
+4. **Move the secrets** into the environments (add each as an environment secret, then delete
+   the repository secret):
+   - `release-signing`: `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`,
+     `AZURE_SIGNING_ENDPOINT`, `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_PROFILE`,
+     `APPLE_CERTIFICATE_P12`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`,
+     `APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID`, `APPLE_API_KEY_P8`.
+   - `package-publish`: `CHOCO_API_KEY`, `WINGET_TOKEN`, `NPM_TOKEN`, `AUR_SSH_PRIVATE_KEY`,
+     `HOMEBREW_TAP_TOKEN`. (`release-v2-unix.yml` still passes the repository secrets to
+     `publish-packages.yml`; once those are gone the called jobs read the environment's.)
+5. **A bot account for `WINGET_TOKEN`** (SEC-89). komac needs a *classic* token (`public_repo`
+   and `workflow`; it cannot open the winget-pkgs pull request with a fine-grained one), and those
+   scopes reach every public repository the account can write to. So: create a dedicated GitHub
+   account (not a person's, not a member of `umage-ai` with write access), fork
+   `microsoft/winget-pkgs` to it, create the classic token there (`public_repo`, `workflow`, an
+   expiry), put it in `package-publish` as `WINGET_TOKEN`, and set the repository **variable**
+   `WINGET_FORK_OWNER` to the bot's login (Settings > Secrets and variables > Actions > Variables).
+   Without the variable the workflow keeps using `umage-ai/winget-pkgs`. Revoke the old token.
+6. **A tag ruleset** (Settings > Rules > Rulesets > New tag ruleset): target `v*`, restrict
+   **creation**, **update** and **deletion**, bypass list: repository admins only. A release tag can
+   then not be created by a writer, moved or re-created to run a signing build on other content
+   (the workflows also refuse to publish when the tag no longer names the built commit).
+7. **Protect `v2`** (unprotected today; the `baseline` ruleset covers the default branch only, with
+   no-deletion and no-force-push): add `v2` to that ruleset or a new one, with pull requests
+   required, no force pushes, no deletion. The tag runs the workflow files of its commit, so `v2`'s
+   history is what signs.
+8. **Immutable releases** (Settings > General > Releases, *Enable release immutability*; off today):
+   a published release's assets and tag can then not be changed. **Not yet compatible:** the Linux
+   and macOS files are attached to the release after `release-v2.yml` publishes it, which an
+   immutable release refuses. Enabling it needs the release created as a draft, both workflows
+   attaching to the draft, and a last step (or the maintainer) publishing it. Until then, leave it
+   off; the tag ruleset covers the tag.
+
+Follow-ups (described, not implemented):
+
+- **OIDC for Azure signing.** Replace `AZURE_CLIENT_SECRET` with a federated credential on the app
+  registration (subject `repo:umage-ai/CodeShellManager:environment:release-signing`), give the
+  `sign` job `permissions: id-token: write`, sign in with `azure/login` (`client-id`, `tenant-id`,
+  `subscription-id` or `allow-no-subscriptions: true`, no secret) and let
+  `azure/trusted-signing-action` use the Azure CLI credential (drop its `azure-client-secret`
+  input). No long-lived signing secret is then stored anywhere.
+- **npm trusted publishing.** On npmjs.com, add this repository and `publish-packages.yml` (and the
+  `package-publish` environment) as a trusted publisher for `codeshellmanager` and each
+  `@umage-ai/codeshellmanager-*` package; `npm publish` then authenticates with the job's OIDC
+  token (`id-token: write`, already granted), and `NPM_TOKEN` can be deleted. Needs npm 11.5 or
+  later on the runner.
+- **Dependabot** (`.github/dependabot.yml`) already updates the pinned action SHAs weekly; review
+  those pull requests like code (the diff is the new commit). komac is not covered: bump
+  `KOMAC_VERSION` and `KOMAC_SHA256` in `winget.yml` by hand.
+- Optional: a CODEOWNERS entry for `.github/` so workflow changes need a maintainer's review.

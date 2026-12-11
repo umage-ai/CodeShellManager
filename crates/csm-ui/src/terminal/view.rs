@@ -120,11 +120,22 @@ const PREVIEW_MIN_ZOOM: f32 = 0.66;
 enum Op {
     Scroll(i32),
     ScrollBottom,
-    SelStart { col: usize, row: usize, right_half: bool, clicks: u8 },
-    SelUpdate { col: usize, row: usize, right_half: bool },
+    SelStart {
+        col: usize,
+        row: usize,
+        right_half: bool,
+        clicks: u8,
+    },
+    SelUpdate {
+        col: usize,
+        row: usize,
+        right_half: bool,
+    },
     SelClear,
     /// Copy the selection; `raw`: as it is, never cleaned (Alt held).
-    Copy { raw: bool },
+    Copy {
+        raw: bool,
+    },
 }
 
 struct RenderCache {
@@ -188,6 +199,10 @@ pub struct PasteRequest {
 
 /// Decides what a clipboard paste becomes: `Ok(text)` is safe to send from the frame now,
 /// `Err(request)` goes up to the app.
+///
+/// Without bracketed paste a line break is Enter. One line followed only by line breaks loses
+/// them (SEC-72, Windows Terminal's trimPaste), so it waits at the prompt; more than one line
+/// asks first.
 pub fn plan_paste(mut text: String, mode: TermMode) -> Result<String, PasteRequest> {
     let truncated = text.len() > PASTE_MAX_BYTES;
     if truncated {
@@ -197,7 +212,12 @@ pub fn plan_paste(mut text: String, mode: TermMode) -> Result<String, PasteReque
         }
         text.truncate(at);
     }
-    let confirm = !mode.contains(TermMode::BRACKETED_PASTE) && text.trim_end_matches(['\r', '\n']).contains(['\r', '\n']);
+    let bracketed = mode.contains(TermMode::BRACKETED_PASTE);
+    let body_len = text.trim_end_matches(['\r', '\n']).len();
+    let confirm = !bracketed && text.get(..body_len).is_some_and(|b| b.contains(['\r', '\n']));
+    if !bracketed && !confirm {
+        text.truncate(body_len);
+    }
     if confirm || truncated || text.len() > PASTE_INLINE_BYTES { Err(PasteRequest { text, confirm, truncated }) } else { Ok(text) }
 }
 
@@ -637,7 +657,16 @@ impl TerminalView {
         if false {
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "terminal"));
         }
-        ViewResponse { response: resp, grid, focused, clicked, open_link, copy_reply: std::mem::take(&mut self.copy_reply), image_paste: std::mem::take(&mut self.image_paste), paste: self.paste_req.take() }
+        ViewResponse {
+            response: resp,
+            grid,
+            focused,
+            clicked,
+            open_link,
+            copy_reply: std::mem::take(&mut self.copy_reply),
+            image_paste: std::mem::take(&mut self.image_paste),
+            paste: self.paste_req.take(),
+        }
     }
 
     /// The state text to draw over an empty view (`None` while running).

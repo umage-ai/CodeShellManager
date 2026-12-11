@@ -11,16 +11,32 @@ name: Publish to WinGet
 # workflows, and CI / Release creates the Release with exactly that token. So
 # **dispatching this manually is the release process**, not a fallback:
 #
-#     gh workflow run winget.yml -f tag=vX.Y.Z
+#     gh workflow run winget.yml --ref v2 -f tag=vX.Y.Z
+#
+# (`--ref v2` runs v2's copy of this file rather than main's older one; drop it once main has
+# v2's workflows. Once the package-publish environment allows `v*` tags only, use `--ref vX.Y.Z`.)
 #
 # To make the automatic trigger real, CI / Release would need to create the Release
 # with a PAT instead of GITHUB_TOKEN. Left as-is deliberately (docs/release.md).
 #
-# Requires repo secret WINGET_TOKEN: a classic PAT (winget-releaser does not support
-# fine-grained tokens) with BOTH scopes:
+# komac, not winget-releaser (SEC-89): winget-releaser installs cargo-binstall from a moving
+# branch (`cargo-bins/cargo-binstall@main`) and then whatever komac release is newest, unchecked,
+# and hands it WINGET_TOKEN. Here one komac release is downloaded and checked against a SHA-256
+# written below before it runs. To update it: take the Windows x64 exe of a newer release
+# (github.com/russellbanks/Komac/releases), check its SHA-256 against the release's SHA256SUMS,
+# and change KOMAC_VERSION and KOMAC_SHA256 together.
+#
+# Requires secret WINGET_TOKEN, kept in the `package-publish` environment (docs/release.md,
+# "Manual hardening"; the repository secret until then). komac needs a CLASSIC token (it cannot
+# open the winget-pkgs pull request with a fine-grained one, komac#310) with BOTH scopes:
 #
 #   public_repo  — submit the manifest PR to microsoft/winget-pkgs
-#   workflow     — sync our fork, which copies upstream's .github/workflows/*.yml
+#   workflow     — sync the fork, which copies upstream's .github/workflows/*.yml
+#
+# Those scopes reach every public repository the token's account can write to, so the token must
+# belong to a DEDICATED BOT ACCOUNT whose only write access is its own fork of winget-pkgs (not a
+# maintainer, not a member of umage-ai with write access). Set the repository variable
+# WINGET_FORK_OWNER to that account's login; without it the fork is umage-ai/winget-pkgs, as before.
 #
 # The `workflow` scope is the non-obvious one and its absence does NOT look like a
 # scope problem: the sync fails with HTTP 422, the fork goes stale, and the SUBMIT
@@ -42,18 +58,77 @@ permissions:
 
 jobs:
   publish:
-    runs-on: ubuntu-latest
+    environment: package-publish
+    runs-on: windows-latest
+    env:
+      PACKAGE_ID: UmageAI.CodeShellManager
+      TAG: ${{ inputs.tag || github.event.release.tag_name }}
+      # The fork komac pushes its branch to (see the sync step).
+      FORK_OWNER: ${{ vars.WINGET_FORK_OWNER || github.repository_owner }}
+      # komac, pinned: komac-2.17.2-x86_64-pc-windows-msvc.exe from
+      # https://github.com/russellbanks/Komac/releases/tag/v2.17.2 (2026-11-03). The hash matches the
+      # release's SHA256SUMS file and the asset digest GitHub reports.
+      KOMAC_VERSION: "2.17.2"
+      KOMAC_SHA256: 38a5a53b2291e959157a46a9ed2f20c1c66e9e238666780519650fcc8d37ad58
+      # The subject the MSI's signature must carry (as in chocolatey.yml and release-v2.yml).
+      EXPECTED_SIGNER_SUBJECT: 'CN=umage.ai ApS, O=umage.ai ApS, L=2830, S=Capital Region, C=DK'
     steps:
       # A final release of version 2 or later only: pre-releases never reach winget, and an
       # old WPF tag published from this file would pair the wrong installer with the package.
       - name: Check the tag
-        env:
-          TAG: ${{ inputs.tag || github.event.release.tag_name }}
+        id: ver
+        shell: bash
         run: |
-          if ! [[ "$TAG" =~ ^v([0-9]+)\.[0-9]+\.[0-9]+$ ]] || (( BASH_REMATCH[1] < 2 )); then
+          set -euo pipefail
+          if ! [[ "$TAG" =~ ^v([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,5})$ ]] || (( 10#${BASH_REMATCH[1]} < 2 )); then
             echo "::error::$TAG is not a final release tag vMAJOR.MINOR.PATCH with MAJOR >= 2"
             exit 1
           fi
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      # The installer komac submits: the release's one MSI, which must be a published, non-pre
+      # release, and signed by umage.ai (komac downloads it again from the same URL to hash it).
+      - name: Find and check the MSI
+        id: msi
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $rel = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$env:TAG" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw "No release for $env:TAG." }
+          if ($rel.draft -or $rel.prerelease) { throw "$env:TAG is a draft or a pre-release." }
+          $name = "CodeShellManager-$env:VERSION-Setup.msi"
+          $msis = @($rel.assets | Where-Object { $_.name -match '\.msi$' })
+          if ($msis.Count -ne 1 -or $msis[0].name -ne $name) { throw "Expected exactly one MSI, $name, on the $env:TAG release." }
+          $url = $msis[0].browser_download_url
+          if ($url -ne "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:TAG/$name") { throw "Unexpected download URL: $url" }
+          New-Item -ItemType Directory -Force msi | Out-Null
+          gh release download $env:TAG -R $env:GITHUB_REPOSITORY -p $name -D msi
+          if ($LASTEXITCODE -ne 0) { throw "Download of $name failed." }
+          $sig = Get-AuthenticodeSignature "msi\$name"
+          if ($sig.Status -ne 'Valid') { throw "$name is not validly signed ($($sig.Status))." }
+          # Valid is not enough: any publicly trusted certificate would pass. It must be ours.
+          if ($sig.SignerCertificate.Subject -ne $env:EXPECTED_SIGNER_SUBJECT) { throw "$name is signed by '$($sig.SignerCertificate.Subject)', not the expected umage.ai identity." }
+          "url=$url" | Out-File $env:GITHUB_OUTPUT -Append
+          Write-Host "$name ($url) is signed by $($sig.SignerCertificate.Subject)"
+
+      # Downloaded, checked against the pinned hash BEFORE it ever runs.
+      - name: Install komac (pinned)
+        id: komac
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'komac'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $exe = Join-Path $dir 'komac.exe'
+          $asset = "komac-$env:KOMAC_VERSION-x86_64-pc-windows-msvc.exe"
+          Invoke-WebRequest -Uri "https://github.com/russellbanks/Komac/releases/download/v$env:KOMAC_VERSION/$asset" -OutFile $exe
+          $sha = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($sha -ne $env:KOMAC_SHA256) { Remove-Item $exe; throw "$asset has SHA-256 $sha, expected $env:KOMAC_SHA256." }
+          "exe=$exe" | Out-File $env:GITHUB_OUTPUT -Append
+          & $exe --version
 
       # ── Sync the fork before submitting ─────────────────────────────────────
       # komac creates its release branch in OUR fork of winget-pkgs. Upstream lands
@@ -80,23 +155,34 @@ jobs:
       # and only the misleading downstream error was ever seen. A failed sync means
       # the submit is about to fail anyway, so fail here where the message is honest.
       #
-      # NOTE the fork komac uses is the one under the SAME OWNER as this repo —
-      # umage-ai/winget-pkgs — not a maintainer's personal fork. A personal fork of
-      # winget-pkgs may also exist; syncing that one does nothing. Override with the
-      # `fork-user` input if this ever needs to point elsewhere.
-      - name: Sync umage-ai/winget-pkgs with upstream
+      # NOTE the fork komac uses is FORK_OWNER's (KOMAC_FORK_OWNER below): by default the
+      # one under the SAME OWNER as this repo — umage-ai/winget-pkgs — not a maintainer's
+      # personal fork. With a bot account, set the repository variable WINGET_FORK_OWNER to
+      # its login so the sync and the submit both use the bot's fork.
+      - name: Sync the winget-pkgs fork with upstream
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.WINGET_TOKEN }}
-          OWNER: ${{ github.repository_owner }}
         run: |
-          gh api -X POST "repos/$OWNER/winget-pkgs/merge-upstream" \
+          gh api -X POST "repos/$FORK_OWNER/winget-pkgs/merge-upstream" \
             -f branch=master \
             --jq '"sync: \(.merge_type) - \(.message)"'
 
+      # The token reaches komac through GITHUB_TOKEN only (never on the command line). komac
+      # copies the rest of the manifest (description, tags, locale) from the previous version
+      # and takes the release notes from the GitHub release, as winget-releaser did.
       - name: Submit to winget-pkgs
-        uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54 # v2
-        with:
-          identifier: UmageAI.CodeShellManager
-          installers-regex: '\.msi$'
-          release-tag: ${{ inputs.tag || github.event.release.tag_name }}
-          token: ${{ secrets.WINGET_TOKEN }}
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          KOMAC_FORK_OWNER: ${{ vars.WINGET_FORK_OWNER || github.repository_owner }}
+          KOMAC: ${{ steps.komac.outputs.exe }}
+          VERSION: ${{ steps.ver.outputs.version }}
+          MSI_URL: ${{ steps.msi.outputs.url }}
+          FORCE_HYPERLINK: '0'
+        run: |
+          & $env:KOMAC update $env:PACKAGE_ID --version $env:VERSION --urls $env:MSI_URL --submit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Delete the fork's branches whose pull requests were merged (as winget-releaser did).
+          & $env:KOMAC cleanup --only-merged
+          if ($LASTEXITCODE -ne 0) { Write-Host "::warning::komac cleanup failed (exit $LASTEXITCODE); the submission itself succeeded." }

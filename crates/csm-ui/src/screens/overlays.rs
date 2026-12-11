@@ -3,9 +3,9 @@
 //! the restore rail. A native renderer can draw these over live panes; WebView2 never could.
 
 use csm_core::addons::screen::{clean_label, reveal};
+use csm_core::keymap::Keymap;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Align2, Color32, CornerRadius, Id, Order, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
-use csm_core::keymap::Keymap;
 use serde_json::{Value, json};
 
 use crate::app::{Action, CsmApp, Overlay};
@@ -166,7 +166,8 @@ fn confirm_dialog(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Actio
                 {
                     picked = Some(1);
                 }
-                if dialog_button(ui, id, no, Some(def), ButtonKind::Ghost, &c.no_label, Some(if def == no { "Enter, Esc" } else { "Esc" })).clicked() {
+                if dialog_button(ui, id, no, Some(def), ButtonKind::Ghost, &c.no_label, Some(if def == no { "Enter, Esc" } else { "Esc" })).clicked()
+                {
                     picked = Some(no);
                 }
             });
@@ -397,15 +398,19 @@ fn open_with_offer(ctx: &egui::Context, app: &CsmApp, actions: &mut Vec<Action>)
                 });
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new("Your Open with list from CodeShellManager 0.x. Each one runs the program shown when you open a folder with it.")
-                            .font(theme::regular(text::CAPTION))
-                            .color(t.muted),
+                        egui::RichText::new(
+                            "Your Open with list from CodeShellManager 0.x. Each one runs the program shown when you open a folder with it.",
+                        )
+                        .font(theme::regular(text::CAPTION))
+                        .color(t.muted),
                     )
                     .wrap(),
                 );
-                egui::Frame::new().fill(t.crust).corner_radius(CornerRadius::same(radius::md())).inner_margin(egui::Margin::same(space::SM as i8)).show(
-                    ui,
-                    |ui| {
+                egui::Frame::new()
+                    .fill(t.crust)
+                    .corner_radius(CornerRadius::same(radius::md()))
+                    .inner_margin(egui::Margin::same(space::SM as i8))
+                    .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         for e in pending {
                             let name = if e.is_default { format!("{} (default)", e.label) } else { e.label.clone() };
@@ -417,8 +422,7 @@ fn open_with_offer(ctx: &egui::Context, app: &CsmApp, actions: &mut Vec<Action>)
                                 }
                             }
                         }
-                    },
-                );
+                    });
                 ui.add_space(space::XS);
                 ui.horizontal(|ui| {
                     if widgets::button(ui, ButtonKind::Primary, None, "Allow", None).clicked() {
@@ -468,16 +472,58 @@ pub fn card_params_text(request: &Value) -> String {
         Value::Null => String::new(),
         Value::String(s) => s.chars().take(CARD_TEXT_MAX + 80).collect(),
         v => {
-            let pretty = serde_json::to_string_pretty(v).unwrap_or_default();
-            if pretty.chars().count() > CARD_TEXT_MAX {
-                let mut cut: String = pretty.chars().take(CARD_TEXT_MAX).collect();
+            // An office's card can carry megabytes (SEC-85): only parameters whose compact form
+            // fits in CARD_JSON_MAX are pretty-printed; larger ones show the start of that form.
+            let (compact, whole) = compact_capped(v);
+            let text = if whole { serde_json::to_string_pretty(v).unwrap_or_default() } else { compact };
+            if !whole || text.chars().count() > CARD_TEXT_MAX {
+                let mut cut: String = text.chars().take(CARD_TEXT_MAX).collect();
                 cut.push_str("\n… not all shown");
                 cut
             } else {
-                pretty
+                text
             }
         }
     }
+}
+
+/// Parameters larger than this (as compact JSON) are not pretty-printed or kept whole on a card.
+pub const CARD_JSON_MAX: usize = 16 * 1024;
+
+/// A writer that keeps at most `left` bytes, then fails, which stops `serde_json` early.
+struct Capped {
+    buf: Vec<u8>,
+    left: usize,
+}
+
+impl std::io::Write for Capped {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        if b.len() > self.left {
+            self.buf.extend(b.iter().take(self.left));
+            self.left = 0;
+            return Err(std::io::Error::other("over the card limit"));
+        }
+        self.buf.extend_from_slice(b);
+        self.left -= b.len();
+        Ok(b.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// `v` as compact JSON, at most [`CARD_JSON_MAX`] bytes, and whether that is all of it. Never
+/// formats more than the limit, however large `v` is.
+fn compact_capped(v: &Value) -> (String, bool) {
+    let mut w = Capped { buf: Vec::new(), left: CARD_JSON_MAX };
+    let whole = serde_json::to_writer(&mut w, v).is_ok();
+    (String::from_utf8_lossy(&w.buf).into_owned(), whole)
+}
+
+/// Whether a card's parameters are small enough to keep whole on the card (see [`CARD_JSON_MAX`]).
+pub fn params_fit(params: &Value) -> bool {
+    compact_capped(params).1
 }
 
 /// The oldest waiting request, as one card; "+N waiting" says how many are behind it. One card at
@@ -491,9 +537,21 @@ fn consent_cards(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action
     let delay = arm_delay(app);
     let id = req["request_id"].as_u64().unwrap_or(0);
     let client = req["client"].as_str().unwrap_or("An MCP client").to_string();
-    let from = req["from_session_id"].as_str().and_then(|s| app.model.session(s)).map(|s| s.name.clone());
-    // The session the call acts on, by name: the id alone says nothing to a person.
-    let acts_on = req["params"]["session_id"].as_str().and_then(|s| app.model.session(s)).map(|s| s.name.clone());
+    // The calling session and the ones the call acts on, as the engine saw them when it raised the
+    // card (SEC-79): kind, host, folder and a short id, not only a name anyone can rename.
+    let from_card = Some(&req["sessions"]["from"]).filter(|v| v.is_object()).cloned();
+    // A card without the snapshot (an older engine) names sessions from this window's model.
+    let named = |key: &Value| key.as_str().and_then(|s| app.model.session(s)).map(|s| s.name.clone());
+    let from = from_card.as_ref().and_then(|s| s["name"].as_str().map(str::to_owned)).or_else(|| named(&req["from_session_id"]));
+    let lines: Vec<String> = if req["sessions"].is_object() {
+        from_card
+            .iter()
+            .map(|s| format!("from {}", session_line(s)))
+            .chain(req["sessions"]["targets"].as_array().into_iter().flatten().map(|s| format!("on {}", session_line(s))))
+            .collect()
+    } else {
+        named(&req["params"]["session_id"]).map(|name| format!("on session {name}")).into_iter().collect()
+    };
     let title = req["title"].as_str().unwrap_or("a tool").to_string();
     let tool = req["tool"].as_str().unwrap_or("").to_string();
     let summary = req["summary"].as_str().unwrap_or("").to_string();
@@ -504,65 +562,107 @@ fn consent_cards(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action
         Some(f) => format!("{client} in {f}"),
         None => client.clone(),
     };
-    // The grant is by the client's name, which the client chose: the button says so.
-    let always = format!("Always allow clients named “{}”", clean_label(&client, 24));
+    // The grant is by the client's name, which the client chose, and holds in one project (SEC-80):
+    // the button says both. No button where the engine keeps no grant (a device, a form's add-on
+    // tool, a tool that turns on an extension).
+    let always =
+        req["always"]["label"].as_str().map(|label| format!("Always for clients named “{}” in {}", clean_label(&client, 24), clean_label(label, 32)));
     let card_id = Id::new(("consent", id));
     let armed = dialog_keys::armed(ctx, card_id, delay);
-    egui::Area::new(card_id).order(Order::Foreground).pivot(Align2::RIGHT_BOTTOM).fixed_pos(pos2(screen.max.x - space::LG, start_y)).show(ctx, |ui| {
-        widgets::pop_frame(&t).inner_margin(egui::Margin::same(space::LG as i8)).show(ui, |ui| {
-            ui.set_width(size::CONSENT_W);
-            ui.horizontal(|ui| {
-                icons::status(ui, Status::Approval, icon::XL);
-                let head = revealed(&t, &format!("{who} wants to run “{title}”"), semibold(text::BODY), t.fg);
-                ui.add(egui::Label::new(head).wrap());
+    egui::Area::new(card_id).order(Order::Foreground).pivot(Align2::RIGHT_BOTTOM).fixed_pos(pos2(screen.max.x - space::LG, start_y)).show(
+        ctx,
+        |ui| {
+            widgets::pop_frame(&t).inner_margin(egui::Margin::same(space::LG as i8)).show(ui, |ui| {
+                ui.set_width(size::CONSENT_W);
+                ui.horizontal(|ui| {
+                    icons::status(ui, Status::Approval, icon::XL);
+                    let head = revealed(&t, &format!("{who} wants to run “{title}”"), semibold(text::BODY), t.fg);
+                    ui.add(egui::Label::new(head).wrap());
+                });
+                if waiting > 0 {
+                    ui.label(egui::RichText::new(format!("+{waiting} waiting")).font(theme::regular(text::CAPTION)).color(t.yellow));
+                }
+                ui.add(egui::Label::new(revealed(&t, &summary, theme::regular(text::CAPTION), t.muted)).wrap());
+                ui.add(egui::Label::new(revealed(&t, &tool, theme::mono(text::MONO_SM), t.fg2)).wrap());
+                for line in &lines {
+                    ui.add(egui::Label::new(revealed(&t, line, theme::regular(text::CAPTION), t.fg2)).wrap());
+                }
+                // A New session form runs an add-on tool: the card names it and its effects.
+                if let Some(target) = target.as_ref() {
+                    let line =
+                        format!("runs {} ({})", target["tool"].as_str().unwrap_or("?"), target["effects"].as_str().unwrap_or("unknown effects"));
+                    ui.add(egui::Label::new(revealed(&t, &line, theme::regular(text::CAPTION), t.muted)).wrap());
+                }
+                if !will_type.is_empty() {
+                    ui.label(egui::RichText::new("Will be typed into the session:").font(theme::regular(text::CAPTION)).color(t.muted));
+                    card_box(ui, &t, ("will-type", id), &will_type);
+                }
+                if !params.is_empty() {
+                    card_box(ui, &t, ("params", id), &params);
+                }
+                ui.add_space(space::XS);
+                ui.horizontal_wrapped(|ui| {
+                    if widgets::button(ui, ButtonKind::Primary, None, "Allow once", None).clicked() && armed {
+                        actions.push(Action::Consent { request_id: id, answer: "allow_once" });
+                    }
+                    if let Some(always) = &always
+                        && widgets::button(ui, ButtonKind::Secondary, None, always, None).clicked()
+                        && armed
+                    {
+                        actions.push(Action::Consent { request_id: id, answer: "allow_always" });
+                    }
+                    if widgets::button(ui, ButtonKind::Ghost, None, "Don't allow", None).clicked() {
+                        actions.push(Action::Consent { request_id: id, answer: "deny" });
+                    }
+                });
             });
-            if waiting > 0 {
-                ui.label(egui::RichText::new(format!("+{waiting} waiting")).font(theme::regular(text::CAPTION)).color(t.yellow));
-            }
-            ui.add(egui::Label::new(revealed(&t, &summary, theme::regular(text::CAPTION), t.muted)).wrap());
-            ui.add(egui::Label::new(revealed(&t, &tool, theme::mono(text::MONO_SM), t.fg2)).wrap());
-            if let Some(name) = &acts_on {
-                let line = format!("on session {name}");
-                ui.add(egui::Label::new(revealed(&t, &line, theme::regular(text::CAPTION), t.fg2)).wrap());
-            }
-            // A New session form runs an add-on tool: the card names it and its effects.
-            if let Some(target) = target.as_ref() {
-                let line = format!("runs {} ({})", target["tool"].as_str().unwrap_or("?"), target["effects"].as_str().unwrap_or("unknown effects"));
-                ui.add(egui::Label::new(revealed(&t, &line, theme::regular(text::CAPTION), t.muted)).wrap());
-            }
-            if !will_type.is_empty() {
-                ui.label(egui::RichText::new("Will be typed into the session:").font(theme::regular(text::CAPTION)).color(t.muted));
-                card_box(ui, &t, ("will-type", id), &will_type);
-            }
-            if !params.is_empty() {
-                card_box(ui, &t, ("params", id), &params);
-            }
-            ui.add_space(space::XS);
-            ui.horizontal_wrapped(|ui| {
-                if widgets::button(ui, ButtonKind::Primary, None, "Allow once", None).clicked() && armed {
-                    actions.push(Action::Consent { request_id: id, answer: "allow_once" });
-                }
-                // Never offered for a form's add-on tool: the engine does not keep such a grant.
-                if target.is_none() && !req["device"].is_object() && widgets::button(ui, ButtonKind::Secondary, None, &always, None).clicked() && armed {
-                    actions.push(Action::Consent { request_id: id, answer: "allow_always" });
-                }
-                if widgets::button(ui, ButtonKind::Ghost, None, "Don't allow", None).clicked() {
-                    actions.push(Action::Consent { request_id: id, answer: "deny" });
-                }
-            });
-        });
-    });
+        },
+    );
+}
+
+/// One session as a consent card names it: name, kind (and host), the folder's last two levels and
+/// a short id, from the snapshot the engine took when it raised the card (SEC-79).
+pub fn session_line(s: &Value) -> String {
+    let id = s["id"].as_str().unwrap_or("?");
+    if s["unknown"].as_bool() == Some(true) {
+        return format!("a session that is not open here ({})", clean_label(id, 12));
+    }
+    let name = s["name"].as_str().unwrap_or("?");
+    let kind = match (s["kind"].as_str().unwrap_or("local"), s["host"].as_str().filter(|h| !h.is_empty())) {
+        ("ssh", Some(h)) => format!("SSH {h}"),
+        ("wsl", Some(d)) => format!("WSL {d}"),
+        ("ssh", None) => "SSH".to_owned(),
+        ("wsl", None) => "WSL".to_owned(),
+        _ => "local".to_owned(),
+    };
+    let folder = s["folder"].as_str().unwrap_or("");
+    let parts: Vec<&str> = folder.split(['\\', '/']).filter(|p| !p.is_empty()).collect();
+    let short = match parts.len() {
+        0 => String::new(),
+        1 | 2 => folder.to_owned(),
+        n => format!("…/{}/{}", parts[n - 2], parts[n - 1]),
+    };
+    let short_id = s["short_id"].as_str().unwrap_or(id);
+    let mut line = format!("{} · {kind}", clean_label(name, 40));
+    if !short.is_empty() {
+        line.push_str(&format!(" · {short}"));
+    }
+    line.push_str(&format!(" · #{short_id}"));
+    line
 }
 
 /// A bounded, scrolling box of monospace text: it never grows past `size::CONSENT_PARAMS_H`, so
 /// the lines above it and the buttons below it stay on screen.
 fn card_box(ui: &mut Ui, t: &Tokens, id: (&str, u64), body: &str) {
-    egui::Frame::new().fill(t.crust).corner_radius(CornerRadius::same(radius::md())).inner_margin(egui::Margin::same(space::SM as i8)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        egui::ScrollArea::vertical().id_salt(id).max_height(size::CONSENT_PARAMS_H).auto_shrink([false, true]).show(ui, |ui| {
-            ui.add(egui::Label::new(revealed(t, body, theme::mono(text::MONO_SM), t.fg2)).wrap());
-        });
-    });
+    egui::Frame::new().fill(t.crust).corner_radius(CornerRadius::same(radius::md())).inner_margin(egui::Margin::same(space::SM as i8)).show(
+        ui,
+        |ui| {
+            ui.set_width(ui.available_width());
+            egui::ScrollArea::vertical().id_salt(id).max_height(size::CONSENT_PARAMS_H).auto_shrink([false, true]).show(ui, |ui| {
+                ui.add(egui::Label::new(revealed(t, body, theme::mono(text::MONO_SM), t.fg2)).wrap());
+            });
+        },
+    );
 }
 
 fn scrim(ctx: &egui::Context, id: &str) {
@@ -716,14 +816,7 @@ fn shutdown_board(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Actio
             });
             ui.label(egui::RichText::new(summary).font(theme::medium(text::BODY)).color(t.fg2));
             widgets::bar(ui, done as f32 / total.max(1) as f32, t.blue, size::BAR);
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(board_explanation(board.slots()))
-                    .font(theme::regular(text::CAPTION))
-                    .color(t.muted),
-                )
-                .wrap(),
-            );
+            ui.add(egui::Label::new(egui::RichText::new(board_explanation(board.slots())).font(theme::regular(text::CAPTION)).color(t.muted)).wrap());
             ui.add_space(space::SM);
             let header_h = ui.cursor().min.y - top;
             let list_h = (max_h - header_h - footer_h - space::SM).max(size::ROW * 2.0);
@@ -846,7 +939,37 @@ fn shutdown_row(ui: &mut Ui, t: &Tokens, row: &crate::model::ShutdownRow, s: &cr
 
 #[cfg(test)]
 mod tests {
-    use super::board_explanation;
+    use super::{CARD_JSON_MAX, CARD_TEXT_MAX, board_explanation, card_params_text, params_fit, session_line};
+    use serde_json::json;
+
+    #[test]
+    fn huge_card_parameters_are_clipped_before_they_are_formatted() {
+        let small = json!({"params": {"session_id": "s1", "text": "hello"}});
+        let text = card_params_text(&small);
+        assert!(text.contains("\"session_id\": \"s1\""), "small parameters are pretty-printed: {text}");
+        assert!(params_fit(&small["params"]));
+        // 4 MiB of parameters: the text is the start of the compact form, cut and marked.
+        let big = json!({"params": {"items": vec!["x".repeat(1000); 4096]}});
+        assert!(!params_fit(&big["params"]));
+        let text = card_params_text(&big);
+        assert!(text.starts_with("{\"items\":[\"xxx"), "{}", &text[..40]);
+        assert!(text.ends_with("… not all shown"));
+        assert!(text.chars().count() <= CARD_TEXT_MAX + 20);
+        // Just over the limit is not whole either.
+        let edge = json!({"params": "y".repeat(CARD_JSON_MAX)});
+        assert!(!params_fit(&json!({"v": edge["params"]})));
+    }
+
+    #[test]
+    fn a_card_names_a_session_by_kind_host_folder_and_id_not_only_its_name() {
+        let local = json!({"id": "1234567890", "short_id": "12345678", "name": "api", "kind": "local", "host": null, "folder": r"C:\src\work\api"});
+        assert_eq!(session_line(&local), "api · local · …/work/api · #12345678");
+        let ssh = json!({"id": "x", "short_id": "x", "name": "box", "kind": "ssh", "host": "me@build", "folder": "/srv"});
+        assert_eq!(session_line(&ssh), "box · SSH me@build · /srv · #x");
+        let spoof = json!({"id": "y", "short_id": "y", "name": "api\u{202E}x", "kind": "wsl", "host": "Ubuntu", "folder": ""});
+        assert_eq!(session_line(&spoof), "apix · WSL Ubuntu · #y");
+        assert!(session_line(&json!({"id": "zz", "unknown": true})).contains("not open here"));
+    }
 
     #[test]
     fn the_board_explains_how_many_claude_sessions_exit_at_once() {

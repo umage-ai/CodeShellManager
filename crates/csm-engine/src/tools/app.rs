@@ -74,7 +74,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         t(
             "state_import_wpf",
             "Import from CodeShellManager 0.x…",
-            "Import sessions, groups and settings from CodeShellManager 0.x's state.json (default: its usual location; the file is only read). Imported sessions arrive asleep; existing ones are kept. Its Open with list is not applied: it waits for the person's answer (open_with_pending). App and CLI only.",
+            "Import sessions, groups and settings from CodeShellManager 0.x's state.json (default: its usual location; the file is only read). Imported sessions arrive asleep; existing ones are kept. Its Open with list is not applied: it waits for the person's answer (open_with_pending). From a file other than 0.x's own, its default command and launch commands are taken only with adopt_launch_settings: true; sessions naming a relative or network SSH file are refused. App and CLI only.",
             Toolset::App,
             Effects::MUTATES_STATE,
             schema_of::<ImportParams>,
@@ -119,7 +119,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         t(
             "grant_list",
             "MCP grants",
-            "Clients allowed to call a tool without asking (\"Always for this client\" on a consent card).",
+            "Clients allowed to call a tool without asking (\"Always\" on a consent card), each in one project: `scope` is the folder of the session the client ran in, or `none`.",
             Toolset::App,
             Effects::READ_ONLY,
             empty_schema,
@@ -128,7 +128,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         t(
             "grant_revoke",
             "Revoke an MCP grant",
-            "Make a client ask again before calling a tool (or, without `tool`, before calling any tool).",
+            "Make a client ask again before calling a tool (or, without `tool`, before calling any tool), in one `scope` or, without it, everywhere.",
             Toolset::App,
             Effects::MUTATES_STATE.union(Effects::IDEMPOTENT),
             schema_of::<RevokeParams>,
@@ -519,6 +519,9 @@ fn recently_closed_list(ctx: &mut Ctx<'_>, _p: Value) -> Reply {
 struct ImportParams {
     /// Path to the WPF app's state.json. Default: %AppData%\CodeShellManager\state.json.
     path: Option<String>,
+    /// Take the file's DefaultCommand and LaunchCommands even though `path` is not 0.x's own
+    /// state file (they decide what runs). Always taken from the default location.
+    adopt_launch_settings: bool,
 }
 
 /// A state file bigger than this is not a CodeShellManager state file.
@@ -592,6 +595,7 @@ fn state_import_beta(ctx: &mut Ctx<'_>, params: Value) -> Reply {
         engine.post(Box::new(move |ctx| {
             let r = match result {
                 Err(msg) => Err(ToolError::Failed(msg)),
+                Ok(imported) if let Some(why) = super::backup::refuse_unsafe_sessions(&imported.sessions) => Err(ToolError::Refused(why)),
                 Ok(mut imported) => {
                     let (sessions, groups) = merge_sessions(ctx, &mut imported);
                     ctx.state.rt.beta_offer = None;
@@ -624,10 +628,14 @@ fn state_import_wpf(ctx: &mut Ctx<'_>, params: Value) -> Reply {
         return Err(refused_for_mcp());
     }
     let p: ImportParams = parse_params(params)?;
+    let default = crate::persist::wpf_state_path();
     let path = match p.path.filter(|s| !s.trim().is_empty()) {
         Some(s) => PathBuf::from(s.trim()),
-        None => crate::persist::wpf_state_path().ok_or_else(|| ToolError::NotFound("no default location on this platform; pass `path`".into()))?,
+        None => default.clone().ok_or_else(|| ToolError::NotFound("no default location on this platform; pass `path`".into()))?,
     };
+    // Another file than 0.x's own (any file someone was handed) gives its launch settings only
+    // when asked, as a `.csm` backup does (SEC-87).
+    let take_launch = p.adopt_launch_settings || default.as_deref() == Some(path.as_path());
     let reply = ctx.park();
     let engine = ctx.engine.clone();
     let worker = move || {
@@ -635,7 +643,9 @@ fn state_import_wpf(ctx: &mut Ctx<'_>, params: Value) -> Reply {
         engine.post(Box::new(move |ctx| {
             let r = match result {
                 Err(msg) => Err(ToolError::Failed(msg)),
-                Ok(read) => Ok(merge(ctx, read)),
+                // The same check a `.csm` backup gets: SSH files must be absolute local paths.
+                Ok(read) if let Some(why) = super::backup::refuse_unsafe_sessions(&read.state.sessions) => Err(ToolError::Refused(why)),
+                Ok(read) => Ok(merge(ctx, read, take_launch)),
             };
             crate::lifecycle::after_step(ctx.state, ctx.engine);
             if let Some(reply) = reply {
@@ -675,13 +685,24 @@ fn merge_sessions(ctx: &mut Ctx<'_>, imported: &mut csm_core::models::AppState) 
     (sessions, groups)
 }
 
+/// Puts our default command and launch commands back over the mapped ones (they were not asked
+/// for). True when the file had different ones.
+fn keep_launch_settings(mapped: &mut csm_core::wpf_settings::WpfSettingsImport, ours: &csm_core::models::AppSettings) -> bool {
+    let differs = mapped.settings.default_command != ours.default_command || mapped.settings.launch_commands != ours.launch_commands;
+    mapped.settings.default_command.clone_from(&ours.default_command);
+    mapped.settings.launch_commands.clone_from(&ours.launch_commands);
+    mapped.changed.retain(|k| !matches!(*k, "DefaultCommand" | "LaunchCommands"));
+    differs
+}
+
 /// Adds the imported groups and sessions that are not here yet (by id; sessions arrive asleep),
 /// takes the 0.x settings that map onto ours, and offers its Open with list for consent.
-fn merge(ctx: &mut Ctx<'_>, read: WpfRead) -> ToolOutput {
+fn merge(ctx: &mut Ctx<'_>, read: WpfRead, take_launch: bool) -> ToolOutput {
     let WpfRead { state: mut imported, settings, open_with } = read;
     let (sessions, groups) = merge_sessions(ctx, &mut imported);
     // Settings: value by value; anything unusable is skipped and logged, never fatal.
-    let mapped = csm_core::wpf_settings::map(&settings, &ctx.state.app.settings);
+    let mut mapped = csm_core::wpf_settings::map(&settings, &ctx.state.app.settings);
+    let launch_kept = !take_launch && keep_launch_settings(&mut mapped, &ctx.state.app.settings);
     for line in &mapped.skipped {
         log::warn!("import 0.x settings: {line}");
     }
@@ -701,6 +722,9 @@ fn merge(ctx: &mut Ctx<'_>, read: WpfRead) -> ToolOutput {
         msg.push_str(&format!(", and {} settings", mapped.changed.len()));
     }
     msg.push('.');
+    if launch_kept {
+        msg.push_str(" Its default command and launch commands were not taken (adopt_launch_settings: true takes them).");
+    }
     if offered > 0 {
         msg.push_str(&format!(" {offered} editors from CodeShellManager 0.x are waiting for your OK."));
     }
@@ -711,6 +735,7 @@ fn merge(ctx: &mut Ctx<'_>, read: WpfRead) -> ToolOutput {
             "groups": groups,
             "settings": {"changed": mapped.changed, "skipped": mapped.skipped},
             "open_with_pending": offered,
+            "launch_settings_adopted": !launch_kept,
             "launch_commands": ctx.state.app.settings.launch_commands,
         }),
     )
@@ -747,7 +772,7 @@ fn notification_test(ctx: &mut Ctx<'_>, _p: Value) -> Reply {
 }
 
 fn grant_list(ctx: &mut Ctx<'_>, _p: Value) -> Reply {
-    let list: Vec<Value> = ctx.state.app.mcp_grants.iter().map(|g| json!({"client": g.client, "tool": g.tool})).collect();
+    let list: Vec<Value> = ctx.state.app.mcp_grants.iter().map(|g| json!({"client": g.client, "tool": g.tool, "scope": g.scope})).collect();
     Ok(ToolOutput::new(format!("{} grants", list.len()), json!(list)))
 }
 
@@ -759,12 +784,18 @@ struct RevokeParams {
     /// One tool id; omit to revoke every grant this client has.
     #[serde(default)]
     tool: Option<String>,
+    /// One scope (a project folder key, or `none`), as `grant_list` shows it; omit for every scope.
+    #[serde(default)]
+    scope: Option<String>,
 }
 
 fn grant_revoke(ctx: &mut Ctx<'_>, params: Value) -> Reply {
     let p: RevokeParams = parse_params(params)?;
     let before = ctx.state.app.mcp_grants.len();
-    ctx.state.app.mcp_grants.retain(|g| !(g.client == p.client && p.tool.as_ref().is_none_or(|t| &g.tool == t)));
+    ctx.state
+        .app
+        .mcp_grants
+        .retain(|g| !(g.client == p.client && p.tool.as_ref().is_none_or(|t| &g.tool == t) && p.scope.as_ref().is_none_or(|s| &g.scope == s)));
     let removed = before - ctx.state.app.mcp_grants.len();
     if removed > 0 {
         ctx.state.persist();

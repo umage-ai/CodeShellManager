@@ -29,7 +29,7 @@ own after the command name.
 | Command | What it does |
 |---|---|
 | `csm tools [--toolset SET] [--json]` | List the tools (alias: `csm commands`). |
-| `csm mcp [--session ID] [--all-tools]` | Serve the tools over MCP on stdio. MCP clients see a core set and turn on more toolsets as they need them; `--all-tools` lists every tool and ignores toolsets. `--session` names the session the server runs inside, so an agent cannot type into its own session. `--auto-allow` (only with `--in-process`) answers every consent request, because there is no app to ask. |
+| `csm mcp [--session ID] [--all-tools]` | Serve the tools over MCP on stdio. MCP clients see a core set and turn on more toolsets as they need them; `--all-tools` lists every tool and ignores toolsets. `--session` names the session the server runs inside, so an agent cannot type into its own session and an "Always" grant holds in that session's project. Without it, `CSM_SESSION_ID` is used when `CSM_INSTANCE` (both set by the app in each session) names the app `csm` talks to. `--auto-allow` (only with `--in-process`) answers every consent request, because there is no app to ask. |
 | `csm events` | Print the running app's engine events as JSON lines until interrupted. |
 | `csm attach` | Show a session of a paired office in this console. See [remote-access.md](remote-access.md). |
 | `csm setup [--client ID] [--command PATH] [--dry-run] [--json]` | Add `csm mcp` to Claude Code, Claude Desktop, Codex and Cursor. Keeps comments, makes a backup, verifies. |

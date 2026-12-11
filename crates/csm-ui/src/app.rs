@@ -219,6 +219,10 @@ pub enum Overlay {
 /// A running run asked to restart for longer than this many seconds asks first.
 const RESTART_CONFIRM_AFTER_SECS: u64 = 5;
 
+/// Approval cards the window holds at once, from every source (SEC-85). Each link to an office
+/// already keeps to `csm_remote`'s 32, and the engine caps each local client's queue.
+const MAX_CONSENT_CARDS: usize = 128;
+
 /// A yes/no question: "Restart now?" after an edit that needs a new process.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConfirmState {
@@ -558,7 +562,14 @@ pub struct QuickOpenState {
     /// An enabled add-on's launch profile (`addon-id.name`) the new session starts with; the
     /// engine takes the command from it (`session_new` `profile`).
     pub addon_profile: Option<String>,
+    /// Who filled the command in when it was not the person (an add-on's button, a `csm`
+    /// command), and when (`ctx` time): the dialog names them, and a bare Enter does not start
+    /// it during [`PREFILL_ENTER_HOLD`] after it opened (a click on Start does).
+    pub prefill_by: Option<(String, f64)>,
 }
+
+/// How long after a command was filled in by someone else the dialog ignores Enter, in seconds.
+pub const PREFILL_ENTER_HOLD: f64 = 1.0;
 
 /// What the quick-open's Profile picker says about the session's look.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -722,6 +733,9 @@ pub struct UiState {
     pub screens: Arc<Mutex<screens::addon_screen::ScreenUi>>,
     /// The add-on screens open this frame (fetched once per frame).
     pub screen_infos: Vec<csm_engine::ScreenInfo>,
+    /// The add-on whose screen button last asked for the New session dialog with a command, so
+    /// the dialog can say who filled it in (the engine sees the button as the app itself).
+    pub dialog_filled_by_addon: Option<String>,
 }
 
 impl UiState {
@@ -1411,9 +1425,24 @@ impl CsmApp {
         for e in events {
             match &e {
                 csm_engine::Event::ConsentRequested { request } => {
-                    let mut card = request.clone();
-                    card["params_text"] = Value::String(screens::overlays::card_params_text(&card));
-                    self.ui.consents.push(card);
+                    // One card per request, and a bounded stack (SEC-85): a card past the cap is
+                    // not shown, and its caller's request times out as unanswered.
+                    let id = request["request_id"].as_u64();
+                    let shown = self.ui.consents.iter().any(|r| r["request_id"].as_u64() == id);
+                    let full = self.ui.consents.len() >= MAX_CONSENT_CARDS;
+                    if full && !shown {
+                        log::warn!("approval card {id:?} not shown: {MAX_CONSENT_CARDS} are already waiting");
+                    }
+                    if !shown && !full {
+                        let mut card = request.clone();
+                        card["params_text"] = Value::String(screens::overlays::card_params_text(&card));
+                        // Huge parameters are not kept on the card (it is copied every frame):
+                        // only the session they act on, which the card names.
+                        if !screens::overlays::params_fit(&card["params"]) {
+                            card["params"] = serde_json::json!({"session_id": card["params"]["session_id"].clone()});
+                        }
+                        self.ui.consents.push(card);
+                    }
                 }
                 csm_engine::Event::ConsentResolved { request_id } => {
                     self.ui.consents.retain(|r| r["request_id"].as_u64() != Some(*request_id));
@@ -1428,15 +1457,21 @@ impl CsmApp {
                 // and the dialog opens with the folder typed in. Nothing starts until the person confirms.
                 // A screen button may also fill the command row (`claude setup-token`): the listed
                 // command when it is one, otherwise "Other…" with the command typed in.
-                csm_engine::Event::NewSessionRequested { folder, command } => {
+                // A command someone else filled in says who did, and a bare Enter does not start it
+                // for a moment (SEC-75): the window jumped forward under the person's typing.
+                csm_engine::Event::NewSessionRequested { folder, command, filled_by } => {
                     crate::notify::show_window(ctx);
                     self.shown();
                     self.run(ctx, Action::OpenQuickOpen { group: None });
                     if let Some(f) = folder {
                         self.ui.quick.query = f.clone();
                     }
+                    let addon = self.ui.dialog_filled_by_addon.take();
                     if let Some(c) = command {
                         self.fill_quick_command(c);
+                        if let Some(by) = filled_by.clone().or(addon) {
+                            self.ui.quick.prefill_by = Some((by, ctx.input(|i| i.time)));
+                        }
                     }
                 }
                 // A setting changed by the CLI or an MCP client: follow it as if set here.
@@ -2123,6 +2158,16 @@ impl CsmApp {
     /// parameters, because the button's label is the plugin's.
     fn screen_tool(&mut self, ctx: &egui::Context, instance: &str, tool: String, params: Value, confirm: bool) {
         if !confirm {
+            // The engine sees a button as the app; the dialog names the add-on itself.
+            if tool == "session_new_dialog" && params.get("command").is_some_and(|c| !c.is_null()) {
+                let name = self
+                    .ui
+                    .screen_infos
+                    .iter()
+                    .find(|i| i.instance == instance)
+                    .map_or_else(|| "an add-on".to_owned(), |i| format!("add-on {}", i.addon_name));
+                self.ui.dialog_filled_by_addon = Some(name);
+            }
             self.dispatch.submit(&tool, params);
             return;
         }

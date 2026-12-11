@@ -112,10 +112,20 @@ fn cell_pos(cw: f32, ch: f32, col: f32, row: f32) -> egui::Pos2 {
 fn plan_paste_asks_for_several_lines_without_bracketed_paste() {
     let off = TermMode::default();
     let on = TermMode::BRACKETED_PASTE;
-    // One line (a trailing newline is not a second line), or bracketed: sent at once.
+    // One line, or bracketed: sent at once.
     assert_eq!(plan_paste("ls -la".into(), off), Ok("ls -la".into()));
-    assert_eq!(plan_paste("ls -la\n".into(), off), Ok("ls -la\n".into()));
     assert_eq!(plan_paste("a\nb\nc".into(), on), Ok("a\nb\nc".into()));
+    // SEC-72: one line and then line breaks would run without a yes (the break is Enter), so the
+    // breaks are dropped. Bracketed paste keeps them: the program sees them as pasted text.
+    for text in ["ls -la\n", "ls -la\r\n", "ls -la\r", "ls -la\n\n\r\n"] {
+        assert_eq!(plan_paste(text.into(), off), Ok("ls -la".into()), "{text:?}");
+    }
+    assert_eq!(plan_paste("ls -la\n".into(), on), Ok("ls -la\n".into()));
+    assert_eq!(plan_paste("\n".into(), off), Ok(String::new()));
+    // A big single line that goes to a worker is trimmed too.
+    let big = format!("{}\n", "x".repeat(100 * 1024));
+    let r = plan_paste(big, off).unwrap_err();
+    assert!(!r.confirm && !r.text.ends_with('\n'));
     // Several lines into a program that did not ask for bracketed paste: ask.
     for text in ["a\nb", "a\r\nb", "a\rb\r"] {
         let r = plan_paste(text.into(), off).unwrap_err();

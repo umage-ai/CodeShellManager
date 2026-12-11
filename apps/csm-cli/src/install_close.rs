@@ -25,7 +25,8 @@
 //! servers, and the reverse. A `--clean` or dev build running from elsewhere is never touched.
 //! The app itself is never ended: it is asked to quit, or left to the installer.
 //!
-//! Every run is written to a log ([`log_candidates`]): the account and integrity it ran as, the
+//! Every run is written to a new log file in the temp folder of the account it runs as
+//! ([`log_path`]; never a shared folder, since it may run elevated): the account and integrity it ran as, the
 //! runtime folder, the instances, every quit call and its answer, every process seen in the
 //! folders, what was ended and what was left.
 //!
@@ -45,9 +46,6 @@ use crate::run::{EXIT_OK, EXIT_USAGE, Env};
 /// The default `--timeout`: a quit closes Claude sessions 4 at a time, each in 2-5 s (at most 15),
 /// so 70 sessions take about a minute and a half; this leaves room for slow ones.
 pub const DEFAULT_TIMEOUT_SECS: u64 = 240;
-
-/// The log file is started afresh (the previous one kept as `.old.log`) past this size.
-pub const LOG_CAP: u64 = 256 * 1024;
 
 /// One running process, as far as this command cares.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -449,55 +447,51 @@ impl AppLink for IpcLink {
     }
 }
 
-/// Where the log goes, in order: `%ProgramData%\umage.ai\CodeShellManager\installer-close.log`
-/// (one place for every account and token the installer runs this as), else the temp folder of
-/// the account it runs as (`%TEMP%`; `C:\Windows\Temp` for the installer service).
-pub fn log_candidates(program_data: Option<&Path>, temp: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    if let Some(pd) = program_data.filter(|p| p.is_absolute()) {
-        out.push(pd.join("umage.ai").join("CodeShellManager").join("installer-close.log"));
+/// Where a run's log goes (SEC-82): a NEW file in the temp folder of the account the helper runs
+/// as (`%TEMP%`; `C:\Windows\Temp` for the installer service or SYSTEM), named
+/// `csm-installer-close-<UTC time>-<pid>-<random>.log`. Never a folder a standard user can make or
+/// own, such as one under `%ProgramData%`: the MSI runs this helper elevated (winget, Chocolatey,
+/// Intune), and a folder another user owns can be swapped for a junction between any check and
+/// the open, which turns the log into an elevated write to any file. The name is unguessable and
+/// the file is made with `create_new` (an existing name, link or hard link, is never opened), so
+/// nothing can be planted in its place; nothing is renamed or rotated. `None` for a relative temp
+/// path (a broken environment).
+pub fn log_path(temp: &Path, since_epoch: Duration, pid: u32, nonce: u64) -> Option<PathBuf> {
+    if !temp.is_absolute() {
+        return None;
     }
-    if temp.is_absolute() {
-        out.push(temp.join("csm-installer-close.log"));
-    }
-    out
+    let stamp: String = utc_stamp(since_epoch).chars().take(19).filter(char::is_ascii_digit).collect();
+    Some(temp.join(format!("csm-installer-close-{stamp}-{pid}-{nonce:016x}.log")))
 }
 
-fn is_link(p: &Path) -> bool {
-    std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink())
+/// 64 unpredictable bits without a random-number crate: std's `RandomState` keys come from the
+/// operating system's random source.
+fn nonce() -> u64 {
+    use std::hash::{BuildHasher as _, Hasher as _};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u128(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos());
+    h.finish()
 }
 
-/// Opens `path` for appending, making its folder. Refuses a link (a symlink or junction) as the
-/// file or as any of the folders it makes or passes below the base (`ProgramData` lets any user
-/// create a folder there, and this may run elevated). Past [`LOG_CAP`] the file is moved to
-/// `.old.log` first.
-fn open_log(path: &Path) -> std::io::Result<std::fs::File> {
-    let refuse = |p: &Path| std::io::Error::other(format!("{} is a link", p.display()));
-    let Some(dir) = path.parent() else { return Err(std::io::Error::other("no folder")) };
-    // The two levels this creates (umage.ai\CodeShellManager), or the temp folder itself.
-    for d in [dir.parent(), Some(dir)].into_iter().flatten() {
-        if is_link(d) {
-            return Err(refuse(d));
-        }
-    }
-    std::fs::create_dir_all(dir)?;
-    for d in [dir.parent(), Some(dir)].into_iter().flatten() {
-        if is_link(d) {
-            return Err(refuse(d));
-        }
-    }
-    if is_link(path) {
-        return Err(refuse(path));
-    }
-    if std::fs::metadata(path).is_ok_and(|m| m.len() > LOG_CAP) {
-        let _ = std::fs::rename(path, path.with_extension("old.log"));
-    }
+/// This run's log file in `temp` ([`log_path`]).
+pub fn default_log(temp: &Path) -> Option<PathBuf> {
+    log_path(temp, SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default(), std::process::id(), nonce())
+}
+
+/// Opens the log. `fresh`: the file must not exist yet (the default log). Otherwise (`--log FILE`,
+/// a file the person named) it is appended to, made if missing. Never makes a folder, and on
+/// Windows never follows a link in place of the file.
+fn open_log(path: &Path, fresh: bool) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
-    options.append(true).create(true);
+    if fresh {
+        options.write(true).create_new(true);
+    } else {
+        options.append(true).create(true);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        // FILE_FLAG_OPEN_REPARSE_POINT: a link put there since the check is not followed.
+        // FILE_FLAG_OPEN_REPARSE_POINT: a link in place of the file is not followed.
         options.custom_flags(0x0020_0000);
     }
     options.open(path)
@@ -522,23 +516,22 @@ pub fn utc_stamp(since_epoch: Duration) -> String {
     format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}.{ms:03}Z", rem / 3600, rem % 3600 / 60, rem % 60)
 }
 
-/// The run's log: the first of [`log_candidates`] that opens, shared with the quit threads.
-/// Lines also go to stdout. A log that cannot be written is never an error.
+/// The run's log ([`log_path`], or `--log FILE`), shared with the quit threads. Lines also go to
+/// stdout. A log that cannot be written is never an error.
 #[derive(Clone)]
 pub struct Logger {
     inner: Arc<Mutex<(Option<std::fs::File>, Option<PathBuf>)>>,
 }
 
 impl Logger {
-    pub fn open(candidates: &[PathBuf]) -> (Logger, Vec<String>) {
-        let mut problems = Vec::new();
-        for c in candidates {
-            match open_log(c) {
-                Ok(f) => return (Logger { inner: Arc::new(Mutex::new((Some(f), Some(c.clone())))) }, problems),
-                Err(e) => problems.push(format!("cannot write {}: {e}", c.display())),
-            }
+    /// `fresh`: see [`open_log`]. The second value says why no file is written, if none is.
+    pub fn open(path: Option<&Path>, fresh: bool) -> (Logger, Option<String>) {
+        let none = |why: String| (Logger { inner: Arc::new(Mutex::new((None, None))) }, Some(why));
+        let Some(path) = path else { return none("no usable temp folder; logging to stdout only".into()) };
+        match open_log(path, fresh) {
+            Ok(f) => (Logger { inner: Arc::new(Mutex::new((Some(f), Some(path.to_path_buf())))) }, None),
+            Err(e) => none(format!("cannot write {}: {e}", path.display())),
         }
-        (Logger { inner: Arc::new(Mutex::new((None, None))) }, problems)
     }
 
     pub fn path(&self) -> Option<PathBuf> {
@@ -613,7 +606,7 @@ pub fn command() -> Command {
             Arg::new("log")
                 .long("log")
                 .value_name("FILE")
-                .help("Write the log here instead of %ProgramData%\\umage.ai\\CodeShellManager\\installer-close.log"),
+                .help("Append the log to this file instead of a new %TEMP%\\csm-installer-close-*.log"),
         )
 }
 
@@ -624,8 +617,7 @@ pub fn run_standalone(argv: &[String], env: &Env) -> i32 {
     match command().try_get_matches_from(argv) {
         Ok(m) => run(&m, env),
         Err(e) => {
-            let pd = std::env::var_os("ProgramData").filter(|v| !v.is_empty()).map(PathBuf::from);
-            let (log, _) = Logger::open(&log_candidates(pd.as_deref(), &std::env::temp_dir()));
+            let (log, _) = Logger::open(default_log(&std::env::temp_dir()).as_deref(), true);
             log.line(&format!("csm-installer-close: bad arguments {:?}: {}", argv.get(1..).unwrap_or_default(), e.render()));
             if e.use_stderr() { EXIT_USAGE } else { EXIT_OK }
         }
@@ -639,14 +631,10 @@ pub(crate) fn run(m: &ArgMatches, env: &Env) -> i32 {
         eprintln!("error: installer-close needs --dir");
         return EXIT_USAGE;
     }
-    let candidates = match m.get_one::<String>("log") {
-        Some(f) => vec![PathBuf::from(f)],
-        None => {
-            let pd = std::env::var_os("ProgramData").filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| cfg!(windows).then(|| PathBuf::from(r"C:\ProgramData")));
-            log_candidates(pd.as_deref(), &std::env::temp_dir())
-        }
+    let (log, problem) = match m.get_one::<String>("log") {
+        Some(f) => Logger::open(Some(Path::new(f)), false),
+        None => Logger::open(default_log(&std::env::temp_dir()).as_deref(), true),
     };
-    let (log, problems) = Logger::open(&candidates);
     let started = Instant::now();
     log.line(&format!(
         "installer-close {} (app id {}) from {} starts; folders {dirs:?}",
@@ -654,7 +642,7 @@ pub(crate) fn run(m: &ArgMatches, env: &Env) -> i32 {
         csm_mcp::APP_ID,
         std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default()
     ));
-    for p in problems {
+    if let Some(p) = problem {
         log.line(&p);
     }
     for l in identity() {
@@ -957,44 +945,58 @@ mod tests {
     }
 
     #[test]
-    fn the_log_goes_to_program_data_then_temp() {
-        let c = log_candidates(Some(Path::new(r"C:\ProgramData")), Path::new(r"C:\Windows\Temp"));
+    fn the_log_is_a_new_unguessable_file_in_temp() {
+        let at = Duration::from_millis(1_796_661_675_250);
         if cfg!(windows) {
             assert_eq!(
-                c,
-                vec![PathBuf::from(r"C:\ProgramData\umage.ai\CodeShellManager\installer-close.log"), PathBuf::from(r"C:\Windows\Temp\csm-installer-close.log")]
+                log_path(Path::new(r"C:\Windows\Temp"), at, 42, 0xabc),
+                Some(PathBuf::from(r"C:\Windows\Temp\csm-installer-close-20261207164115-42-0000000000000abc.log"))
             );
         }
+        // Directly in the temp folder: never a folder this makes, never ProgramData.
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(log_path(tmp.path(), at, 42, 1).unwrap().parent(), Some(tmp.path()));
         // A relative value (a broken environment) is skipped.
-        let c = log_candidates(Some(Path::new("ProgramData")), Path::new("tmp"));
-        assert!(c.is_empty());
+        assert_eq!(log_path(Path::new("tmp"), at, 42, 1), None);
+        // Two runs get different names.
+        assert_ne!(default_log(tmp.path()), default_log(tmp.path()));
     }
 
     #[test]
-    fn the_log_appends_falls_back_and_is_capped() {
+    fn the_default_log_never_opens_an_existing_file() {
         let tmp = tempfile::tempdir().unwrap();
-        let first = tmp.path().join("pd").join("umage.ai").join("CodeShellManager").join("installer-close.log");
-        // The first candidate cannot be made (a file where its folder should be).
-        let blocked = tmp.path().join("blocked");
-        std::fs::write(&blocked, b"x").unwrap();
-        let bad = blocked.join("installer-close.log");
-        let (log, problems) = Logger::open(&[bad, first.clone()]);
-        assert_eq!(problems.len(), 1);
-        assert_eq!(log.path(), Some(first.clone()));
+        // A file planted under the name (or a hard link to another file) is not written through.
+        let planted = tmp.path().join("csm-installer-close-x.log");
+        std::fs::write(&planted, b"planted").unwrap();
+        let (log, problem) = Logger::open(Some(&planted), true);
+        assert!(problem.is_some());
+        assert_eq!(log.path(), None);
         log.line("one");
-        drop(log);
-        let (log, _) = Logger::open(std::slice::from_ref(&first));
+        assert_eq!(std::fs::read(&planted).unwrap(), b"planted");
+        // No folder is made for it.
+        let (log, problem) = Logger::open(Some(&tmp.path().join("made").join("x.log")), true);
+        assert!(problem.is_some() && log.path().is_none());
+        assert!(!tmp.path().join("made").exists());
+        // A fresh name is made and written.
+        let fresh = default_log(tmp.path()).unwrap();
+        let (log, problem) = Logger::open(Some(&fresh), true);
+        assert!(problem.is_none());
         log.line("two");
         drop(log);
-        let text = std::fs::read_to_string(&first).unwrap();
+        assert!(std::fs::read_to_string(&fresh).unwrap().contains("] two"));
+    }
+
+    #[test]
+    fn a_named_log_is_appended_to() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("close.log");
+        for word in ["one", "two"] {
+            let (log, problem) = Logger::open(Some(&path), false);
+            assert!(problem.is_none());
+            log.line(word);
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("] one") && text.contains("] two"), "{text}");
-        // Past the cap the file starts again, the old one kept beside it.
-        std::fs::write(&first, vec![b'x'; usize::try_from(LOG_CAP).unwrap() + 1]).unwrap();
-        let (log, _) = Logger::open(std::slice::from_ref(&first));
-        log.line("three");
-        drop(log);
-        assert!(std::fs::read_to_string(&first).unwrap().contains("] three"));
-        assert!(first.with_extension("old.log").exists());
     }
 
     #[test]

@@ -864,6 +864,11 @@ fn main() {
         for line in persist::prepare_data_dirs(args.config_dir.as_deref(), args.clean) {
             log::info!("data folder: {line}");
         }
+        // Unix: the data folders are this account's alone (0700), also when an older build made them
+        // readable by others.
+        for line in persist::secure_data_dirs(args.config_dir.as_deref(), args.clean) {
+            log::warn!("data folder: {line}");
+        }
         // Remote access (another CSM connecting to this one): a server whose files live beside the
         // state, off until the person turns it on in the app. Not for `--clean`, which writes nothing,
         // and not for an isolated run with no state folder: they get no host, so nothing can listen.

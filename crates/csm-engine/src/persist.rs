@@ -124,6 +124,30 @@ pub fn prepare_data_dirs(cli_config_dir: Option<&Path>, clean: bool) -> Vec<Stri
     prepare_data_dirs_in(csm_core::channel::CURRENT, is_default_location(cli_config_dir), clean, roaming.as_deref(), local.as_deref())
 }
 
+/// Limits the app's data folders to this account at start-up (SEC-86; Unix only, see
+/// [`crate::private_fs`]): the state folder ([`config_dir`]) and, for the default location, the
+/// local one that holds the index. Each is made 0700 if missing and tightened to 0700 if it is
+/// this user's and looser. Nothing for `--clean` or an isolated run. One line per change or
+/// problem, for the log. Never fails.
+pub fn secure_data_dirs(cli_config_dir: Option<&Path>, clean: bool) -> Vec<String> {
+    if clean {
+        return Vec::new();
+    }
+    let mut roots = Vec::new();
+    if let ConfigDir::Dir(d) = config_dir(cli_config_dir) {
+        roots.push(d);
+    }
+    if is_default_location(cli_config_dir)
+        && let Some(local) = dirs::data_local_dir()
+    {
+        let local = local.join(APP_DIR);
+        if !roots.contains(&local) {
+            roots.push(local);
+        }
+    }
+    crate::private_fs::secure_roots(&roots.iter().map(PathBuf::as_path).collect::<Vec<_>>())
+}
+
 /// [`prepare_data_dirs`] for a channel over the given parent folders (tests).
 pub fn prepare_data_dirs_in(
     channel: csm_core::channel::Channel,
@@ -213,7 +237,7 @@ fn seed_skips_file(name: &std::ffi::OsStr) -> bool {
 /// level the [`SEED_SKIP_DIRS`] folders too). Returns the number of files copied; unreadable files
 /// are reported in `problems` and skipped.
 fn copy_tree(from: &Path, to: &Path, problems: &mut Vec<String>, top: bool) -> io::Result<usize> {
-    fs::create_dir_all(to)?;
+    crate::private_fs::create_private_dir(to)?;
     let mut n = 0;
     for entry in fs::read_dir(from)? {
         let entry = match entry {
@@ -464,7 +488,7 @@ pub fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
 /// disk or a file another program holds still fail, and say so.
 pub fn write_atomic_checked(path: &Path, text: &str) -> Result<(), SaveError> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        fs::create_dir_all(dir).map_err(SaveError::at(dir, "create"))?;
+        crate::private_fs::create_private_dir(dir).map_err(SaveError::at(dir, "create"))?;
     }
     let tmp = temp_path(path);
     write_temp(&tmp, text.as_bytes())?;
@@ -483,7 +507,9 @@ pub fn write_atomic_checked(path: &Path, text: &str) -> Result<(), SaveError> {
 /// Writes `bytes` to a fresh `tmp` (a leftover read-only one is cleared first) and syncs it.
 fn write_temp(tmp: &Path, bytes: &[u8]) -> Result<(), SaveError> {
     clear_read_only(tmp);
-    let mut f = fs::File::create(tmp).map_err(SaveError::at(tmp, "create"))?;
+    let mut f = crate::private_fs::private_file(fs::OpenOptions::new().write(true).create(true).truncate(true))
+        .open(tmp)
+        .map_err(SaveError::at(tmp, "create"))?;
     f.write_all(bytes).map_err(SaveError::at(tmp, "write"))?;
     f.sync_all().map_err(SaveError::at(tmp, "write"))
 }
@@ -570,11 +596,11 @@ pub fn snapshot_outgoing(path: &Path, now_ms: i64) -> io::Result<Option<PathBuf>
         return Ok(None);
     }
     let dir = snapshots_dir(path);
-    fs::create_dir_all(&dir)?;
+    crate::private_fs::create_private_dir(&dir)?;
     let target = dir.join(state::snapshot_file_name(now_ms));
     let tmp = dir.join(format!("{}.tmp", state::snapshot_file_name(now_ms)));
     {
-        let mut f = fs::File::create(&tmp)?;
+        let mut f = crate::private_fs::private_file(fs::OpenOptions::new().write(true).create(true).truncate(true)).open(&tmp)?;
         f.write_all(&current)?;
         f.sync_all()?;
     }

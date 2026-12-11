@@ -70,13 +70,13 @@ pub fn render_report(f: &PanicFacts<'_>) -> String {
 
 /// Writes `crash-<UTC>.log` into `dir` (created if missing) and prunes to [`KEEP_CRASH_LOGS`].
 pub fn write_crash_log(dir: &Path, report: &str) -> std::io::Result<PathBuf> {
-    std::fs::create_dir_all(dir)?;
+    crate::private_fs::create_private_dir(dir)?;
     let stamp = utc_stamp();
     let mut n = 0u32;
     let (path, mut file) = loop {
         let name = if n == 0 { format!("crash-{stamp}.log") } else { format!("crash-{stamp}-{n:02}.log") };
         let path = dir.join(name);
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+        match crate::private_fs::private_file(std::fs::OpenOptions::new().write(true).create_new(true)).open(&path) {
             Ok(f) => break (path, f),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 99 => n += 1,
             Err(e) => return Err(e),
@@ -168,9 +168,9 @@ impl RotatingFile {
 
     fn open(&mut self) -> std::io::Result<()> {
         if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent)?;
+            crate::private_fs::create_private_dir(parent)?;
         }
-        let f = std::fs::OpenOptions::new().create(true).append(true).open(&self.path)?;
+        let f = crate::private_fs::private_file(std::fs::OpenOptions::new().create(true).append(true)).open(&self.path)?;
         self.size = f.metadata().map_or(0, |m| m.len());
         self.file = Some(f);
         Ok(())
@@ -356,7 +356,7 @@ pub fn begin_run(dir: &Path) -> LastRun {
             }
         }
     };
-    let _ = std::fs::create_dir_all(dir);
+    let _ = crate::private_fs::create_private_dir(dir);
     let _ = std::fs::write(&marker, "running");
     result
 }

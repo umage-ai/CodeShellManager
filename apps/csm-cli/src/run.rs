@@ -28,13 +28,30 @@ pub struct Env {
     pub app: Option<PathBuf>,
     /// `CSM_INSTANCE`: the instance to use (a pid, or its state file); `--instance` wins.
     pub instance: Option<String>,
+    /// `CSM_SESSION_ID`: the session this process runs in, set by the app in each of its sessions.
+    /// `csm mcp` names it when `--session` is absent (see [`session_from_env`]).
+    pub session_id: Option<String>,
 }
 
 impl Env {
     pub fn from_process() -> Env {
         let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-        Env { runtime_dir: var("CSM_RUNTIME_DIR"), app: var("CSM_APP"), instance: var("CSM_INSTANCE").map(|p| p.to_string_lossy().into_owned()) }
+        let text = |k: &str| var(k).map(|p| p.to_string_lossy().into_owned());
+        Env { runtime_dir: var("CSM_RUNTIME_DIR"), app: var("CSM_APP"), instance: text("CSM_INSTANCE"), session_id: text("CSM_SESSION_ID") }
     }
+}
+
+/// The session `csm mcp` runs in when `--session` is not given: `CSM_SESSION_ID`, but only when the
+/// app that set it (`CSM_INSTANCE`, set beside it) is the one this `csm` talks to. A session id of
+/// one app means nothing to another, and `csm setup` registers a bare `csm mcp` (SEC-81).
+pub fn session_from_env(flag_instance: Option<&str>, env: &Env) -> Option<String> {
+    let set_by = env.instance.as_deref()?;
+    if flag_instance.is_some_and(|f| f != set_by) {
+        return None;
+    }
+    let id = env.session_id.as_deref()?.trim();
+    let plausible = !id.is_empty() && id.len() <= 128 && !id.chars().any(|c| c.is_control() || c.is_whitespace());
+    plausible.then(|| id.to_owned())
 }
 
 /// The tools an engine started inside this process has: those of the app. Until the engine's tool
@@ -184,7 +201,7 @@ pub fn run(argv: &[String], env: &Env) -> i32 {
             let _ = cmd.print_help();
             EXIT_OK
         }
-        Some(("mcp", m)) => run_mcp(m, backend, &mode),
+        Some(("mcp", m)) => run_mcp(m, backend, &mode, session_from_env(pre.instance.as_deref(), env)),
         Some(("tools", m)) => run_tools(m, &tools, note.as_deref()),
         Some(("events", _)) => run_events(&pre, env),
         Some(("setup", m)) => setup_cmd::run_setup(m),
@@ -318,7 +335,7 @@ fn run_events(pre: &Pre, env: &Env) -> i32 {
     }
 }
 
-fn run_mcp(m: &ArgMatches, backend: Box<dyn Backend>, mode: &Mode) -> i32 {
+fn run_mcp(m: &ArgMatches, backend: Box<dyn Backend>, mode: &Mode, env_session: Option<String>) -> i32 {
     let auto_allow = m.get_flag("auto_allow");
     match (auto_allow, mode) {
         (true, Mode::InProcess(engine)) => spawn_auto_allow(engine),
@@ -328,7 +345,12 @@ fn run_mcp(m: &ArgMatches, backend: Box<dyn Backend>, mode: &Mode) -> i32 {
         }
         (false, _) => {}
     }
-    let options = McpOptions { session_id: m.get_one::<String>("session").cloned(), all_tools: m.get_flag("all_tools") };
+    // `--session` wins; else the session this process runs in, when it is one of this app's (SEC-81).
+    let session_id = m.get_one::<String>("session").cloned().or(match mode {
+        Mode::Remote => env_session,
+        Mode::InProcess(_) => None,
+    });
+    let options = McpOptions { session_id, all_tools: m.get_flag("all_tools") };
     let mut service = McpService::new(backend, options);
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
@@ -358,8 +380,29 @@ fn spawn_auto_allow(engine: &Engine) {
 
 #[cfg(test)]
 mod tests {
-    use super::human_text;
+    use super::{Env, human_text, session_from_env};
     use serde_json::json;
+
+    #[test]
+    fn mcp_names_the_session_it_runs_in_only_for_the_app_that_started_it() {
+        let env = |instance: Option<&str>, session: Option<&str>| Env {
+            instance: instance.map(str::to_owned),
+            session_id: session.map(str::to_owned),
+            ..Env::default()
+        };
+        // Inside one of the app's sessions, talking to that app (no --instance, or the same one).
+        assert_eq!(session_from_env(None, &env(Some("4242"), Some("s1"))).as_deref(), Some("s1"));
+        assert_eq!(session_from_env(Some("4242"), &env(Some("4242"), Some("s1"))).as_deref(), Some("s1"));
+        // Another instance: its session ids mean nothing there.
+        assert_eq!(session_from_env(Some("999"), &env(Some("4242"), Some("s1"))), None);
+        // No CSM_INSTANCE: not started by an app, so the id is not trusted to be one of ours.
+        assert_eq!(session_from_env(None, &env(None, Some("s1"))), None);
+        assert_eq!(session_from_env(None, &env(Some("4242"), None)), None);
+        // Junk is not a session id.
+        for bad in ["", "  ", "a b", "x\u{7}", &"x".repeat(129)] {
+            assert_eq!(session_from_env(None, &env(Some("4242"), Some(bad))), None, "{bad:?}");
+        }
+    }
 
     #[test]
     fn reading_tools_print_their_text_not_the_count() {

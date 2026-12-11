@@ -86,6 +86,10 @@ pub enum Event {
         folder: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         command: Option<String>,
+        /// Who filled `command` in when it was not the app (`a csm command`); the dialog says so
+        /// and does not start it on a bare Enter at once. `None` from the app itself.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        filled_by: Option<String>,
     },
 }
 

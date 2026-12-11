@@ -8,8 +8,8 @@ can take (open a session, focus one, sleep a group, switch the layout, answer th
 |---|---|---|
 | The app (buttons, menus, palette, keymap) | `engine.submit(Caller::Ui, id, params)`; polled once a frame | Never asked by the engine; the UI asks its own questions ("Close all…?") |
 | The CLI | `csm <tool-id-in-kebab-case> --json '{…}'` (or flags), talks to the running app | As the person: no consent card |
-| MCP clients | `csm mcp` (stdio), bridged to the running app | Tools whose effects need consent wait for an "Allow once / Always for this client / Don't allow" card in the app |
-| A paired CodeShellManager | `Caller::Peer`, set only by the peer server from the device list (see [remote-access.md](remote-access.md)) | A trusted device: none. An untrusted device: a card on this machine for tools that type into a session or start a process. A level below Full refuses what it may not do |
+| MCP clients | `csm mcp` (stdio), bridged to the running app | Tools whose effects need consent wait for an "Allow once / Always for this client in this project / Don't allow" card in the app |
+| A paired CodeShellManager | `Caller::Peer`, set only by the peer server from the device list (see [remote-access.md](remote-access.md)) | A trusted device: none. An untrusted device: a card on this machine for tools that type into a session, start a process, write files, may discard data or turn on an extension (reads do not ask), and before its first keystroke into each session on a connection. A level below Full refuses what it may not do |
 | The engine itself | scheduled work, restore loop, bulk loops | n/a |
 
 So there is no "MCP hook" to add separately: a feature that isn't a tool isn't finished. A button
@@ -43,18 +43,34 @@ MCP clients and paired devices.
   (close a busy session) takes a parameter instead (`force: bool`, default false) and refuses
   with a clear error without it.
 - **Untrusted text into a PTY is pasted, never typed.** `session_send_text` uses bracketed paste;
-  `submit: true` adds the Enter separately.
+  `submit: true` adds the Enter separately. When the program has not turned on bracketed paste (a
+  plain shell), a line break is Enter, so with `submit: false` (`session_send_text`,
+  `session_send_text_many`, `task_assign`) one line loses its trailing line breaks and text with a
+  line break inside is refused (SEC-72). A clipboard paste there drops a single line's trailing
+  line breaks too (several lines ask first), and the paste loses bidi controls, zero-width
+  characters and the BOM, which could make it read differently from what runs.
 
 
 ## Consent
 
 `Effects::needs_consent()` (any of `SENDS_INPUT`, `MAY_DISCARD_DATA`, `LAUNCHES_PROCESS`,
 `WRITES_FILESYSTEM`, `READS_SESSION_CONTENT`, `ENABLES_EXTENSION`) makes an `External` call park until the person
-answers a card in the app. The card names the client, the session it runs in (when it is one of
-ours), the tool and its params. "Always for this client" grants that client that tool; grants are
-listed and revocable in Settings → MCP. Paired devices are asked by a different rule (the table above).
-`consent_answer` is refused for every caller but the UI,
-so a client can never approve itself. Unanswered requests time out after 120 s.
+answers a card in the app. The card names the client, the tool and its params. It also shows the
+session the client runs in and each session the call acts on, as they were when the card was
+raised: name, kind (local, SSH, WSL), host, folder and a short id. A renamed session cannot pass for
+another. Names have control and format characters (bidi overrides, zero-width) removed.
+
+"Always" grants one client one tool in one project: the folder of the session the client runs in
+(`folder_key`; `ssh://host/folder` for an SSH session), or "none" for a client that runs in none of
+our sessions. The button says where: "Always for clients named X in api". A client naming a session
+we do not have is not offered "always". A tool that turns on an extension (`addon_enable`) never gets
+"always": the button is not shown, and an "always" answer counts as once. Grants are listed (with
+their scope) and revocable in Settings → MCP. Grants saved before they had a scope are dropped when
+the state is loaded.
+
+Paired devices are asked by a different rule (the table above). `consent_answer` is refused for
+every caller but the UI and a trusted Full device, so a client can never approve itself. Unanswered
+requests time out after 120 s.
 
 ### Trust model
 
@@ -70,14 +86,35 @@ the line between an agent (an MCP client, a paired device, an add-on) and the pe
   `settings_set` for every key but a short allow-list of cosmetic ones (theme, fonts, zoom, sidebar
   layout; `MCP_SETTABLE_KEYS` in `tools/app.rs`). A new setting is refused for them until it is added.
 - Turning remote access off and revoking *every* device are the app's and the CLI's; an MCP client or
-  a paired device may revoke one device by id.
+  a trusted paired device may revoke one device by id. An untrusted device may revoke only itself.
 - `project_docs_list` and `project_doc_get` take a `session_id` from an MCP client (a `path` is for the
   person); links are never followed and network folders are refused.
+- A network path (`\\host\share`, `//host/share`, `\\host@SSL@443\dav`) is refused from MCP clients
+  and paired devices before any file is looked at, in `folder_probe`, `session_new_dialog`,
+  `notes_import_wpf`, `state_export` and the `folder` of `git_diff`, `git_show_file`, `git_ls_files`
+  and `worktree_list` (`PATH_PARAMS` in `tools/mod.rs`). Even reading its metadata would make Windows
+  reach that host and may send the person's credentials. WSL's own shares are not network paths.
+  The app and the CLI may name one.
+- `session_new_dialog` with a `command` is refused from MCP clients (and add-ons calling through
+  `csm/call`): the staged command starts with one Enter. An agent that wants a command started calls
+  `session_new`, which asks. The command is refused if it has control or format characters, any
+  whitespace but a plain space, or more than three spaces in a row. A command filled in by a `csm`
+  command or an add-on's screen button says so in the dialog ("Filled in by ..."), and a bare Enter
+  does not start it in the first second after the dialog opened; a click on Start does.
 - A pack's palette command may name only read-only tools and a short list of navigation tools
   (`PACK_COMMAND_TOOLS` in `addons.rs`); a screen button may open only its own add-on's screens.
 - Every git the app runs gets `-c core.fsmonitor=false -c core.untrackedCache=false
   -c protocol.ext.allow=never` first, so a repository's own config cannot make git run a program
   while the app polls it. Hooks still run for operations you start (commit, switch, worktree add).
+- The reads the app makes on its own (status, diff, file views) also switch off every filter
+  driver (`filter.<name>.clean`, `.smudge`, `.process`) that the repository's own config sets
+  (SEC-70). The app lists them with `git config --show-scope` first, which runs nothing, and
+  caches the answer until the repository's config file changes. Drivers from your own system or
+  global config (Git LFS, nbstripout) stay on, and so does a repository's Git LFS driver when it
+  is the exact command `git lfs install` writes: switching LFS off would show every LFS file as
+  modified. A driver name `-c` cannot express stops the read. Operations you start keep every
+  filter. Submodules: git checks a submodule's working tree with the submodule's own config, and
+  only drivers named in the outer repository are switched off there.
 - An OSC 52 clipboard write is accepted only from the focused session, and a toast names it.
 
 Two extra rules the engine enforces regardless of grants:
@@ -241,11 +278,15 @@ Built in `csm-engine` (`tools/search.rs`) over the `csm-index` crate (SQLite + F
 | `project_docs_list` ✅ | session_id? \| path? | read | the project docs of a session's folder (or an absolute folder): `README.md`, `CLAUDE.md`, `AGENTS.md`, `CLAUDE.local.md`, `GEMINI.md`, `.claude/CLAUDE.md`, matched ignoring case, in that order, plus the same names at the top of the git repository when that is another folder (found by walking up to `.git`; no git process). Each with `name`, `rel`, `path`, `scope`, `size`, `modified_ms`; `default` is CLAUDE.md, else AGENTS.md, else README.md, else the first. Refused for SSH sessions. Built in `tools/docs.rs` over `csm_services::project_docs`, on a worker |
 | `project_doc_get` ✅ | session_id? \| path?, file | read | one listed doc's text (`file`: its `rel`, `path` or `name`); anything else is refused, compared by canonical path (no traversal, no links out). Cut at 1 MiB (`truncated`); not UTF-8 is decoded lossily (`lossy`). The inspector's Docs tab polls `project_docs_list` every 2 s and re-reads when the shown doc's size or time changes |
 
-**Storage.** `index.db` in the *local* (non-roaming) app data dir, `CodeShellManager2\index.db` (moved once from the pre-v2 `CodeShellManager-rs` folder); a state file elsewhere (`--config-dir`, `CSM_CONFIG_DIR`, `CSM_STATE_PATH`, portable) gets it beside it. `--clean` and an isolated run (`CSM_CONFIG_DIR` empty) index **in memory**: nothing reaches the disk. Output is fed from the PTY reader thread as raw bytes (non-blocking; over a byte bound a chunk is dropped and counted), then ANSI-stripped (including the bundled ConPTY's `ESC[1t ESC[c`), cut into lines, batched and written on the DB thread, and trimmed to the newest 20 MiB per session. Schema is versioned with `PRAGMA user_version`; a file that cannot be opened is moved aside as `index.db.bad-<ms>`.
+**Storage.** `index.db` in the *local* (non-roaming) app data dir, `CodeShellManager2\index.db` (moved once from the pre-v2 `CodeShellManager-rs` folder); a state file elsewhere (`--config-dir`, `CSM_CONFIG_DIR`, `CSM_STATE_PATH`, portable) gets it beside it. `--clean` and an isolated run (`CSM_CONFIG_DIR` empty) index **in memory**: nothing reaches the disk. Output is fed from the PTY reader thread as raw bytes (non-blocking; over a byte bound a chunk is dropped and counted), then ANSI-stripped (including the bundled ConPTY's `ESC[1t ESC[c`), cut into lines, batched and written on the DB thread, and trimmed to the newest 20 MiB per session.
+
+**Secrets are not stored** (SEC-73). Before a line is written, well-known token shapes are replaced by a short prefix and `…[redacted]`: Anthropic (`sk-ant-oat01-…`, which `claude setup-token` prints), OpenAI (`sk-…`, `sk-proj-…`), GitHub (`ghp_` and the other `gh?_`, `github_pat_`), AWS access key ids (`AKIA…`) and Slack (`xox?-`). A token must start a word, and a bare `sk-` needs a digit in it, so kebab-case words stay. A PEM private key keeps its header line, marked `[redacted private key]`, and loses its body up to the END line. The cleaner works on whole lines, so a token split across two PTY reads is still caught; when a program wraps a long token itself, a next line made only of token characters is redacted too. What is not caught: a line cut by the 16 KiB no-newline limit or the idle flush in the middle of a token, and secrets of other shapes. The live terminal, its scrollback and `session_read_output` are not changed.
+
+Schema is versioned with `PRAGMA user_version`; a file that cannot be opened is moved aside as `index.db.bad-<ms>`.
 
 ### app
 ✅ `app_info`, `settings_get/set`, `recently_closed_list`, `session_recent` (the Recent menu, Ctrl+Shift+E), `state_import_wpf`, `app_quit` (force?), `grant_list` / `grant_revoke`, `wsl_distros` (read; the new-session panel's distro list, probed off the engine thread), `open_folder`, `open_with`, `open_url` (a link Ctrl+clicked in a terminal; absolute http/https only), `open_with_list`, `open_with_set`, `open_with_detect`, `open_with_pending`, `open_with_pending_answer`, `consent_list`, `consent_answer` (UI only).
-`app_quit` with `force: true` skips the remaining exit waits, also while a quit already runs (the shutdown board's "Force close now"). Grants are kept in `state.json` (`McpGrants`); `grant_revoke` takes `client` and an optional `tool` (none = all).
+`app_quit` with `force: true` skips the remaining exit waits, also while a quit already runs (the shutdown board's "Force close now"). Grants are kept in `state.json` (`McpGrants`, each with its `Scope`); `grant_revoke` takes `client`, an optional `tool` and an optional `scope` (none = all).
 
 **Upgrading from 0.x** (`tools/app.rs`, `tools/open.rs`, mapping in `csm_core::wpf_settings`).
 `state_import_wpf` (path?) reads the WPF `state.json` on a worker (never writes it): sessions and
@@ -257,7 +298,12 @@ first-run import calls the engine directly). Its Open with list runs programs, s
 (read: the entries and the review text) and ✅ `open_with_pending_answer` (`adopt_open_with`:
 true adds them, 0.x's default becomes the default; false discards). `state_import_wpf` and the
 answer are refused for MCP clients before any consent card (they decide what runs). The table of
-every 0.x setting is in docs/release.md ("0.x settings").
+every 0.x setting is in docs/release.md ("0.x settings"). A `path` other than 0.x's own state
+file is treated like a `.csm` backup (SEC-87): its DefaultCommand and LaunchCommands are taken only
+with `adopt_launch_settings: true`, and a session naming a relative or network SSH config or key
+file refuses the whole import. `state_import_beta` refuses such sessions too. `notes_import_wpf`
+refuses a network path, opens the file read-only with its schema untrusted, needs `project_notes`
+to be a table, and reads at most 100,000 notes of up to 1 MiB each.
 
 **Update check** (`tools/update.rs`, rules in `csm_core::update`, request in
 `csm_services::update`). ✅ `update_check` (network, no consent card) asks GitHub's releases of
@@ -289,8 +335,10 @@ process spawns, its running time when it exits or is torn down. `session_send_co
 (session_id, command, force?) types one of the `ClaudeCommands` setting's entries (default /help,
 /clear, /compact, /status, /memory, /init, /remote-control, exit; app-only key) and presses Enter separately; any
 other text is refused (use `session_send_text`, which pastes). File drops onto a pane go through
-`session_send_text` with `csm_core::dropped_paths` quoting (control and format characters
-rejected, Windows double quotes / POSIX single quotes, ≤ 64 paths).
+`session_drop_paths` with `csm_core::dropped_paths` quoting (control and format characters
+rejected, Windows double quotes / POSIX single quotes, ≤ 64 paths). On Windows a path with `"`,
+`$`, a backtick or a curly double quote is left out: PowerShell and Git Bash expand those inside
+double quotes (SEC-71).
 
 **Claude usage** (`tools/usage.rs`, reader in `usage_tail.rs`, parsing and pricing in
 `csm-services::claude_usage`, summaries in `csm_core::claude_usage`; a port of ContextCost). App
@@ -506,7 +554,7 @@ below must match the registry: run `cargo xtask tools` after adding a tool), `se
 
 <!-- xtask:tools:begin (generated by `cargo xtask tools`; do not edit by hand) -->
 
-### Engine registry (200 tools)
+### Engine registry (201 tools)
 
 Generated from `csm-engine`'s registry. "asks" means an MCP caller waits for the person's consent.
 
@@ -579,13 +627,13 @@ Generated from `csm-engine`'s registry. "asks" means an MCP caller waits for the
 | `font_list` | app | read | no | The font families installed on this computer, monospace ones first, for TerminalFontFamily ("" is the built-in JetBrains Mono). monospace_only: true leaves the others out; refresh: true reads the font folders again. |
 | `recently_closed_list` | app | read | no | Closed sessions that can be reopened, newest first (index 0). |
 | `session_recent` | core | read | no | The sessions used most recently (up to 10, live or asleep, newest first), without the focused one: the first is the session used before it. Each has its status and how long ago it was used (5m, 3h, 2d). `session_focus` goes to one (waking it). |
-| `state_import_wpf` | app | state | no | Import sessions, groups and settings from CodeShellManager 0.x's state.json (default: its usual location; the file is only read). Imported sessions arrive asleep; existing ones are kept. Its Open with list is not applied: it waits for the person's answer (open_with_pending). App and CLI only. |
+| `state_import_wpf` | app | state | no | Import sessions, groups and settings from CodeShellManager 0.x's state.json (default: its usual location; the file is only read). Imported sessions arrive asleep; existing ones are kept. Its Open with list is not applied: it waits for the person's answer (open_with_pending). From a file other than 0.x's own, its default command and launch commands are taken only with adopt_launch_settings: true; sessions naming a relative or network SSH file are refused. App and CLI only. |
 | `state_import_beta` | app | state | no | Bring the sessions and groups of a CodeShellManager beta (its state.json beside this app's data folder; only read) into this app. Offered on the first run of a stable build that has no state of its own. Imported sessions arrive asleep; existing ones are kept. dismiss: true hides the offer. App and CLI only. |
 | `app_quit` | app | discard | asks | Close every session (Claude ones get time to exit cleanly, QuitClaudeConcurrency at a time; see docs/quit.md), save, then signal the app to exit. Sessions restore next time. If the last save fails the app stays open and the call fails saying why; force: true skips the exit waits (also while a quit is already running) and, after a failed save, closes without saving. |
 | `window_show` | app | ui | no | Bring the app's window to the front, restoring it if it is minimized (the tray icon's Show window). |
 | `notification_test` | app | ui | no | Show a sample OS notification now, to check that notifications reach you (sent even with notifications off; the sound follows ShowNotificationSound). |
-| `grant_list` | app | read | no | Clients allowed to call a tool without asking ("Always for this client" on a consent card). |
-| `grant_revoke` | app | state | no | Make a client ask again before calling a tool (or, without `tool`, before calling any tool). |
+| `grant_list` | app | read | no | Clients allowed to call a tool without asking ("Always" on a consent card), each in one project: `scope` is the folder of the session the client ran in, or `none`. |
+| `grant_revoke` | app | state | no | Make a client ask again before calling a tool (or, without `tool`, before calling any tool), in one `scope` or, without it, everywhere. |
 | `toolset_enable` | core | read | no | Offer a toolset's tools to this MCP client (core is always on). |
 | `toolset_disable` | core | read | no | Stop offering a toolset's tools to this MCP client. |
 | `keymap_list` | app | read | no | Every action with its chords (the defaults and the person's own), the chords two actions share (a conflict: the first claim is kept), override entries that were skipped as damaged, and ids this build does not know. |
@@ -622,8 +670,8 @@ Generated from `csm-engine`'s registry. "asks" means an MCP caller waits for the
 | `new_session_sources` | addons | read | no | The New session forms enabled process add-ons offer (their title, the choices they have loaded and the state of the last submit), for the dialog and MCP clients. |
 | `new_session_load` | addons | state, launch, network | asks | Ask the add-on for the choices of one of its New session forms (its own choices tool). Starts the add-on's process if needed and may reach the network, so MCP clients are asked first. |
 | `new_session_submit` | addons | state, launch, files, network | asks | Run one of an add-on's New session forms with a choice from its loaded list (for example create an agent in the chosen project), and the name typed in its name field when it has one. The add-on's tool does the work. Its remote opens only for the person in the app; any other caller is told which remote to open. Starts processes and may reach the network, so MCP clients are asked first, and the consent card names the add-on tool the form runs. |
-| `session_new_dialog` | core | ui | no | Bring the window to the front and open the New session dialog, with `folder` filled in when given (an absolute path to a folder that exists; relative, shell, device and URL paths are refused) and `command` put in its command row when given. It only shows the dialog: nothing starts and nothing is created until the person confirms in it. This is what Explorer's "Open in CodeShellManager" entry calls, and what an add-on screen's button may run (for example to offer `claude setup-token`). |
-| `folder_probe` | core | read | no | Whether a local folder (an absolute path) exists, and when it doesn't, whether `session_new` with `create_folder` could make it: the nearest existing folder above it and the missing levels. Never creates anything. |
+| `session_new_dialog` | core | ui | no | Bring the window to the front and open the New session dialog, with `folder` filled in when given (an absolute path to a folder that exists; relative, shell, device and URL paths are refused) and `command` put in its command row when given. It only shows the dialog: nothing starts and nothing is created until the person confirms in it. This is what Explorer's "Open in CodeShellManager" entry calls, and what an add-on screen's button may run (for example to offer `claude setup-token`). MCP clients may not give `command` (call `session_new`, which asks) and, like paired devices, may not name a network folder. |
+| `folder_probe` | core | read | no | Whether a local folder (an absolute path) exists, and when it doesn't, whether `session_new` with `create_folder` could make it: the nearest existing folder above it and the missing levels. Never creates anything. A network path (`\\host\share`) is refused for MCP clients and paired devices. |
 | `open_folder` | app | launch | asks | Open the session's folder in the file manager (existing folders only; local and WSL sessions). |
 | `open_with` | app | launch | asks | Open the session's folder in an editor from the Open with list (default: the default entry). `entry` is an entry id or label. |
 | `open_url` | app | launch | asks | Open an absolute http or https URL in the default browser (a link clicked in a terminal). With `session_id` of an SSH session, a loopback link (localhost, 127.x, ::1) opens through a port forward to that remote host, or is not opened and reports `needs_forward`. Other schemes, relative URLs and URLs with spaces or quotes are refused; no shell is involved. |
@@ -698,7 +746,8 @@ Generated from `csm-engine`'s registry. "asks" means an MCP caller waits for the
 | `peer_pair_answer` | app | state, files | asks | Answer the device waiting to pair: `allow` with the four-digit `check_code` both screens show, or deny. Refused for every caller except the app's own window. |
 | `peer_device_list` | app | read | no | The devices paired with this app: id, name, level, whether trusted (acts without prompts), when paired, when last seen, whether connected now. |
 | `peer_device_trust` | app | state, files | asks | Trust one paired device (`device_id`, from `peer_device_list`) or stop trusting it (`trusted`: false). A trusted device acts without a consent card; an untrusted one needs the person's approval on this screen before it types into a session or starts a process. Refused for every caller except the app's own window: a device cannot trust itself. |
-| `peer_device_revoke` | app | state, network | no | Delete one paired device's key (`id`) or every device's (`all`: true) and close their connections at once. They need a fresh pairing to come back. One device by `id` is open to every caller; `all` is the app's and the CLI's only. |
+| `peer_device_revoke` | app | state, network | no | Delete one paired device's key (`id`) or every device's (`all`: true) and close their connections at once. They need a fresh pairing to come back. One device by `id` is open to every caller, but a paired device that is not trusted may revoke only itself; `all` is the app's and the CLI's only. |
+| `peer_input_request` | app | input | asks | Asked by the peer server, for a paired device that is not trusted, before its first keystroke into a session's terminal on one connection: the person allows or denies it on a card on this screen. Paired devices only; the answer lasts as long as that connection. |
 | `peer_connect_open` | app | ui | no | Open the dialog that pairs this app with another CodeShellManager from its `csm://pair#...` link, shows the check code, and lists the paired offices with Connect and Forget. Only the app's own window opens it; refused for every other caller. |
 | `remote_window_open` | app | ui, launch, files | asks | Start a window of this app that runs on a paired CodeShellManager (the office) instead of a local engine. It is a separate process with its own layout, focus and theme. When a window onto that office is open already, that window comes to the front instead of a second one opening. The host's last use is noted (for the most-recent-first picker). Only the app's own window starts one; refused for every other caller. |
 | `peer_client_pair` | app | state, files, network | asks | Pair this app with another CodeShellManager from its `csm://pair#...` link. `name` is what this app will call the other computer (by default the name it reports, its computer name); `device_name` is what the other computer will list this one as (by default this computer's name). It starts in the background and returns at once; `peer_client_pair_status` shows the four-digit check code to compare with the other screen, and the result once the other person has allowed or denied it. Refused for every caller except the app's own window. |

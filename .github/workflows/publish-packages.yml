@@ -16,11 +16,15 @@ name: Publish to Homebrew, AUR and npm
 #
 # Each job is skipped with a notice when its secret is missing, and each is idempotent: a re-run
 # changes nothing that is already published. The Scoop bucket updates itself (packaging/scoop/).
+# The three publishing jobs run in the `package-publish` environment, which holds their secrets
+# (docs/release.md, "Manual hardening"). The packaging files are checked out at the commit the
+# release was built from, not at whatever the tag names now (SEC-93).
 #
 # Triggers:
 #   - release-v2-unix.yml calls it on a final tag, after the Linux and macOS files are attached.
-#   - workflow_dispatch: `gh workflow run publish-packages.yml -f tag=v2.0.0` to publish (again)
-#     by hand. Like winget.yml, GitHub dispatches only a workflow that exists on the default branch.
+#   - workflow_dispatch: `gh workflow run publish-packages.yml --ref v2 -f tag=v2.0.0` to publish
+#     (again) by hand. Like winget.yml, GitHub dispatches only a workflow that exists on the
+#     default branch; `--ref v2` runs v2's copy, not main's (drop it once main has v2's workflows).
 
 on:
   workflow_call:
@@ -52,26 +56,56 @@ concurrency:
 jobs:
   version:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read   # find the release run that built the tag (a dispatch)
     outputs:
       tag: ${{ steps.ver.outputs.tag }}
       version: ${{ steps.ver.outputs.version }}
+      sha: ${{ steps.ver.outputs.sha }}
     steps:
       # The tag is input from whoever dispatches: validated before any other use.
+      # SEC-93: the packaging files are then checked out by COMMIT, and that commit must be the one
+      # the release was built from: GITHUB_SHA when release-v2-unix.yml calls this file (same
+      # run), otherwise the commit of a tag-push run of release-v2-unix.yml for this tag. A tag
+      # moved or re-created after its release is refused.
       - name: Check the tag
         id: ver
         shell: bash
         env:
           TAG: ${{ inputs.tag }}
+          EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           if ! [[ "$TAG" =~ ^v([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,5})$ ]] || (( 10#${BASH_REMATCH[1]} < 2 )); then
             echo "::error::'$TAG' is not a final release tag vMAJOR.MINOR.PATCH with MAJOR >= 2"; exit 1
           fi
-          { echo "tag=$TAG"; echo "version=${TAG#v}"; } >> "$GITHUB_OUTPUT"
+          read -r type obj < <(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '"\(.object.type) \(.object.sha)"')
+          # An annotated tag points at a tag object: follow it (bounded) to the commit.
+          for _ in 1 2 3 4 5; do
+            [ "$type" = "tag" ] || break
+            read -r type obj < <(gh api "repos/$GITHUB_REPOSITORY/git/tags/$obj" --jq '"\(.object.type) \(.object.sha)"')
+          done
+          [ "$type" = "commit" ] || { echo "::error::$TAG does not resolve to a commit"; exit 1; }
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            built="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release-v2-unix.yml/runs?event=push&branch=$TAG&per_page=100" \
+                       --jq '.workflow_runs[] | "\(.head_branch) \(.head_sha)"' | awk -v t="$TAG" '$1 == t { print $2 }' | sort -u)"
+            if ! grep -qx "$obj" <<< "$built"; then
+              echo "::error::$TAG resolves to $obj, which no tag run of release-v2-unix.yml built (built: ${built:-none})."; exit 1
+            fi
+          elif [ "$obj" != "$GITHUB_SHA" ]; then
+            echo "::error::$TAG now resolves to $obj, not $GITHUB_SHA, the commit this release run built."; exit 1
+          fi
+          { echo "tag=$TAG"; echo "version=${TAG#v}"; echo "sha=$obj"; } >> "$GITHUB_OUTPUT"
+          echo "$TAG is $obj"
 
   # ── Homebrew cask in our own tap ──────────────────────────────────────────────────────────
   homebrew:
     needs: version
+    # The publishing secrets live here (docs/release.md, "Manual hardening"); until then the
+    # repository secrets are used.
+    environment: package-publish
     runs-on: ubuntu-latest
     env:
       HAS_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
@@ -86,7 +120,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: env.HAS_TOKEN == 'true'
         with:
-          ref: ${{ needs.version.outputs.tag }}
+          ref: ${{ needs.version.outputs.sha }}
           persist-credentials: false
 
       - name: Fill in the cask
@@ -129,6 +163,9 @@ jobs:
   # ── AUR: codeshellmanager-bin ─────────────────────────────────────────────────────────────
   aur:
     needs: version
+    # The publishing secrets live here (docs/release.md, "Manual hardening"); until then the
+    # repository secrets are used.
+    environment: package-publish
     runs-on: ubuntu-latest
     env:
       HAS_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY != '' }}
@@ -145,7 +182,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: env.HAS_KEY == 'true'
         with:
-          ref: ${{ needs.version.outputs.tag }}
+          ref: ${{ needs.version.outputs.sha }}
           persist-credentials: false
 
       - name: Fill in PKGBUILD and .SRCINFO
@@ -199,6 +236,9 @@ jobs:
   # ── npm: codeshellmanager + @umage-ai/codeshellmanager-<platform> ─────────────────────────
   npm:
     needs: version
+    # The publishing secrets live here (docs/release.md, "Manual hardening"); until then the
+    # repository secrets are used.
+    environment: package-publish
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -215,7 +255,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: env.HAS_TOKEN == 'true'
         with:
-          ref: ${{ needs.version.outputs.tag }}
+          ref: ${{ needs.version.outputs.sha }}
           persist-credentials: false
 
       # The npm packages carry all three platforms, and the Windows zip comes from release-v2.yml,

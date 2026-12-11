@@ -228,9 +228,11 @@ pub fn consent_body(a: &AddonSummary) -> String {
     if a.kind == "process" {
         let effects = if a.process_effects.is_empty() { "none declared".to_owned() } else { a.process_effects.join(", ") };
         let command = a.process_command_line.clone().unwrap_or_default();
-        first.push(format!("Process add-on. It runs `{command}` as a program, with its working folder set to the add-on folder. It may request: {effects}. Its tools appear in the palette, the CLI and MCP; a tool that uses an effect asks before it runs for MCP clients."));
+        // What the program can do is not limited by the app (SEC-88): say so first and plainly.
+        first.push("This add-on runs a program on this computer with your full user rights. CodeShellManager cannot limit what it reads, writes or runs. Enable it only if you trust where it came from.".into());
+        first.push(format!("Process add-on. It runs `{command}` as a program, with its working folder set to the add-on folder. It declares these effects: {effects}. Its tools appear in the palette, the CLI and MCP; a tool that uses an effect asks before it runs for MCP clients."));
         if a.process_effects.iter().any(|e| e == "stores_data") {
-            first.push("Stores its own data: it keeps files in a folder of its own (addon-data/<id>) and nowhere else. This needs no approval card.".into());
+            first.push("It says it stores its own data in a folder the app gives it (addon-data/<id>).".into());
         }
         if !a.new_sessions.is_empty() {
             // The New session form: its title and the tools it runs when the person uses it.
@@ -240,7 +242,7 @@ pub fn consent_body(a: &AddonSummary) -> String {
         if !a.process_calls.is_empty() {
             let list: Vec<String> = a.process_calls.iter().map(|c| format!("{} ({})", c.tool, c.effects)).collect();
             first.push(format!(
-                "Standing permission: enabling this add-on lets it run exactly these app tools without asking each time: {}. Any other tool it calls asks as usual. If the file changes, this ends until you approve it again.",
+                "Standing permission: enabling this add-on lets it run exactly these app tools through the app without asking each time: {}. Other app tools it calls through the app ask as usual. If the file changes, this ends until you approve it again.",
                 list.join("; ")
             ));
         }
@@ -341,7 +343,8 @@ mod dot_tests {
         };
         let body = consent_body(&a);
         assert!(body.contains("Standing permission") && body.contains("session_wake (starts programs)"), "{body}");
-        assert!(body.contains("Stores its own data"), "{body}");
+        assert!(body.contains("stores its own data"), "{body}");
+        assert!(body.contains("full user rights") && body.contains("cannot limit"), "the dialog says what an add-on can do: {body}");
         assert!(body.contains("turned off until you enable it again"), "{body}");
     }
 }

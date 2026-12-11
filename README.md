@@ -205,10 +205,11 @@ notes, search, tasks, add-ons) when they need them.
 The global flags (`--start`, `--instance`), the built-in commands and the exit codes are in [docs/cli.md](docs/cli.md).
 
 **Consent cards.** A tool that types into a session, reads its output, starts a process, writes
-files or may discard data does not run for an MCP client until you answer a card in the app:
-*Allow once*, *Always for this client* or *Don't allow*. The card names the client, the session it
-runs in, the tool and its parameters. Grants are listed and revocable in Settings → MCP. An agent
-can never type into its own session, and a session that is mid-turn is not interrupted unless the
+files, may discard data or enables an add-on does not run for an MCP client until you answer a card
+in the app: *Allow once*, *Always for this client in this project* or *Don't allow*. The card names
+the client, the session it runs in and the sessions it acts on (kind, host, folder, short id), the
+tool and its parameters. "Always" holds only in the project it was given in, and is never offered
+for enabling an add-on. Grants are listed and revocable in Settings → MCP. An agent can never type into its own session, and a session that is mid-turn is not interrupted unless the
 caller asks for it explicitly. The full catalogue is in [docs/tools.md](docs/tools.md).
 
 ### Add-ons
