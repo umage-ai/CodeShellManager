@@ -455,14 +455,13 @@ installing user, not `%LOCALAPPDATA%`, which a custom action may inherit from th
 
 ### The installer-close log
 
-Every run appends to **`%ProgramData%\umage.ai\CodeShellManager\installer-close.log`**
-(`C:\ProgramData\...`; one file for both channels, each line carries the time in UTC and the
-helper's pid). It is written whatever account or token the installer runs the helper as. When
-that file cannot be written (it was made by another account and this one may not change it), the
-log is `%TEMP%\csm-installer-close.log` of the account the helper ran as (`C:\Windows\Temp` for
-the installer service). Past 256 KB the file is moved to `installer-close.old.log` and started
-afresh. A link (symlink or junction) in place of the file or its two folders is refused, since the
-helper may run elevated.
+Every run writes a **new file in the temp folder of the account the helper ran as**:
+`%TEMP%\csm-installer-close-<UTC time>-<pid>-<random>.log` (`C:\Windows\Temp` when the installer
+service or SYSTEM runs it, as under Intune). Each line carries the time in UTC and the helper's
+pid. Sort by name to find the latest run. The helper may run elevated, so it never writes to a
+folder a standard user could make first (such as one under `%ProgramData%`), never opens a file
+that is already there, and never renames or rotates a file (SEC-82). `--log FILE` appends to a
+file you name instead, for running it by hand. Windows' temp clean-up removes old logs.
 
 A run records: the helper's version, app id and folders; the account, integrity level and
 whether the Administrators group is active (`whoami`), and the environment the installer gave it;

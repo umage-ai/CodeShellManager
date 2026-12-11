@@ -11,6 +11,13 @@ with a native, GPU-rendered terminal (egui + wgpu over Windows ConPTY) in place 
 xterm.js, and a redesigned UI. Version numbers jump from 0.11 to 2.0 to mark the new app. It
 replaces 0.x: winget and Chocolatey upgrade it like any other release.
 
+### Security: installer log, remote limits, private data folder
+
+- **The installer's close helper no longer logs to a shared folder** (SEC-82). The MSI may run it
+  elevated, and any user can make `%ProgramData%\umage.ai` first and plant a link there. Each run
+  now writes a new, randomly named `csm-installer-close-*.log` in the temp folder of the account it
+  runs as, made only if the name is free, and nothing is renamed any more.
+
 ### macOS and Linux releases, and more ways to install
 
 - **Every release ships Windows, macOS and Linux together.** The tag's GitHub release now also
@@ -246,7 +253,7 @@ replaces 0.x: winget and Chocolatey upgrade it like any other release.
   of running programs for 2 seconds, ending `csm` MCP servers again each time a client starts one;
   programs it does not know are waited for, never ended. A client that keeps starting its server
   for longer than that can still cause it, and the log now says so.
-- **Every close is logged** to `%ProgramData%\umage.ai\CodeShellManager\installer-close.log`: the
+- **Every close is logged** to a new `%TEMP%\csm-installer-close-*.log` (SEC-82): the
   account and elevation the installer ran it as, the instances it found, each quit request and
   the app's answer, every process seen in the install folder and when it went, and what was left.
   An app it cannot ask to quit (another account's, or one the installer's context cannot reach)
