@@ -78,6 +78,15 @@ the line between an agent (an MCP client, a paired device, an add-on) and the pe
 - Every git the app runs gets `-c core.fsmonitor=false -c core.untrackedCache=false
   -c protocol.ext.allow=never` first, so a repository's own config cannot make git run a program
   while the app polls it. Hooks still run for operations you start (commit, switch, worktree add).
+- The reads the app makes on its own (status, diff, file views) also switch off every filter
+  driver (`filter.<name>.clean`, `.smudge`, `.process`) that the repository's own config sets
+  (SEC-70). The app lists them with `git config --show-scope` first, which runs nothing, and
+  caches the answer until the repository's config file changes. Drivers from your own system or
+  global config (Git LFS, nbstripout) stay on, and so does a repository's Git LFS driver when it
+  is the exact command `git lfs install` writes: switching LFS off would show every LFS file as
+  modified. A driver name `-c` cannot express stops the read. Operations you start keep every
+  filter. Submodules: git checks a submodule's working tree with the submodule's own config, and
+  only drivers named in the outer repository are switched off there.
 - An OSC 52 clipboard write is accepted only from the focused session, and a toast names it.
 
 Two extra rules the engine enforces regardless of grants:
