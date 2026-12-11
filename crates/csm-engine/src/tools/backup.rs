@@ -397,7 +397,7 @@ fn launch_settings_differ(theirs: &AppSettings, ours: &AppSettings, from_rust: b
 /// A session's `ssh_config_file` and `ssh_key_file` must be absolute local paths: relative
 /// resolves against whatever folder the app runs in, and a UNC path makes Windows send
 /// credentials to a host the file names. Returns the reason an import is refused.
-fn refuse_unsafe_sessions(sessions: &[ShellSession]) -> Option<String> {
+pub(super) fn refuse_unsafe_sessions(sessions: &[ShellSession]) -> Option<String> {
     for s in sessions {
         for (what, f) in [("an SSH config file", s.ssh_config_file.trim()), ("an SSH key file", s.ssh_key_file.trim())] {
             if f.is_empty() {
@@ -406,7 +406,7 @@ fn refuse_unsafe_sessions(sessions: &[ShellSession]) -> Option<String> {
             let unc = f.starts_with(r"\\") || f.starts_with("//");
             if unc || !Path::new(f).is_absolute() {
                 return Some(format!(
-                    "session `{}` names {what} that is not an absolute local path (`{}`): a network or relative path is not accepted from a backup",
+                    "session `{}` names {what} that is not an absolute local path (`{}`): a network or relative path is not accepted from a backup or an import",
                     s.name.escape_debug(),
                     f.chars().take(120).collect::<String>().escape_debug()
                 ));
