@@ -468,16 +468,58 @@ pub fn card_params_text(request: &Value) -> String {
         Value::Null => String::new(),
         Value::String(s) => s.chars().take(CARD_TEXT_MAX + 80).collect(),
         v => {
-            let pretty = serde_json::to_string_pretty(v).unwrap_or_default();
-            if pretty.chars().count() > CARD_TEXT_MAX {
-                let mut cut: String = pretty.chars().take(CARD_TEXT_MAX).collect();
+            // An office's card can carry megabytes (SEC-85): only parameters whose compact form
+            // fits in CARD_JSON_MAX are pretty-printed; larger ones show the start of that form.
+            let (compact, whole) = compact_capped(v);
+            let text = if whole { serde_json::to_string_pretty(v).unwrap_or_default() } else { compact };
+            if !whole || text.chars().count() > CARD_TEXT_MAX {
+                let mut cut: String = text.chars().take(CARD_TEXT_MAX).collect();
                 cut.push_str("\n… not all shown");
                 cut
             } else {
-                pretty
+                text
             }
         }
     }
+}
+
+/// Parameters larger than this (as compact JSON) are not pretty-printed or kept whole on a card.
+pub const CARD_JSON_MAX: usize = 16 * 1024;
+
+/// A writer that keeps at most `left` bytes, then fails, which stops `serde_json` early.
+struct Capped {
+    buf: Vec<u8>,
+    left: usize,
+}
+
+impl std::io::Write for Capped {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        if b.len() > self.left {
+            self.buf.extend(b.iter().take(self.left));
+            self.left = 0;
+            return Err(std::io::Error::other("over the card limit"));
+        }
+        self.buf.extend_from_slice(b);
+        self.left -= b.len();
+        Ok(b.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// `v` as compact JSON, at most [`CARD_JSON_MAX`] bytes, and whether that is all of it. Never
+/// formats more than the limit, however large `v` is.
+fn compact_capped(v: &Value) -> (String, bool) {
+    let mut w = Capped { buf: Vec::new(), left: CARD_JSON_MAX };
+    let whole = serde_json::to_writer(&mut w, v).is_ok();
+    (String::from_utf8_lossy(&w.buf).into_owned(), whole)
+}
+
+/// Whether a card's parameters are small enough to keep whole on the card (see [`CARD_JSON_MAX`]).
+pub fn params_fit(params: &Value) -> bool {
+    compact_capped(params).1
 }
 
 /// The oldest waiting request, as one card; "+N waiting" says how many are behind it. One card at
@@ -846,7 +888,26 @@ fn shutdown_row(ui: &mut Ui, t: &Tokens, row: &crate::model::ShutdownRow, s: &cr
 
 #[cfg(test)]
 mod tests {
-    use super::board_explanation;
+    use super::{CARD_JSON_MAX, CARD_TEXT_MAX, board_explanation, card_params_text, params_fit};
+    use serde_json::json;
+
+    #[test]
+    fn huge_card_parameters_are_clipped_before_they_are_formatted() {
+        let small = json!({"params": {"session_id": "s1", "text": "hello"}});
+        let text = card_params_text(&small);
+        assert!(text.contains("\"session_id\": \"s1\""), "small parameters are pretty-printed: {text}");
+        assert!(params_fit(&small["params"]));
+        // 4 MiB of parameters: the text is the start of the compact form, cut and marked.
+        let big = json!({"params": {"items": vec!["x".repeat(1000); 4096]}});
+        assert!(!params_fit(&big["params"]));
+        let text = card_params_text(&big);
+        assert!(text.starts_with("{\"items\":[\"xxx"), "{}", &text[..40]);
+        assert!(text.ends_with("… not all shown"));
+        assert!(text.chars().count() <= CARD_TEXT_MAX + 20);
+        // Just over the limit is not whole either.
+        let edge = json!({"params": "y".repeat(CARD_JSON_MAX)});
+        assert!(!params_fit(&json!({"v": edge["params"]})));
+    }
 
     #[test]
     fn the_board_explains_how_many_claude_sessions_exit_at_once() {

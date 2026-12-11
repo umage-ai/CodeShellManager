@@ -1028,8 +1028,10 @@ Base sha for this round: `b16b6c48f57aaa493d627f3e32d4f9cc2d4e1060` (the final P
   [`Latest`] slot and sends one wake (`Up::Snapshot`) while none is pending; the window takes the slot when it handles the
   wake. A chatty office costs one copy, not a queue. Test: `link.rs` (`the_window_gets_only_the_newest_snapshot...`).
 - **Office notifications are rate-limited.** At most 10 office events (toasts and the like) per second reach the window;
-  the first one dropped in a second is replaced by one "More notifications were dropped." toast. Consent cards and their
-  resolutions are never limited (a person waits on them). Test: `link.rs` (`notices_are_admitted...`).
+  the first one dropped in a second is replaced by one "More notifications were dropped." toast. Consent cards are not
+  dropped by this rate, but since SEC-85 a link shows at most 32 open cards (de-duplicated by id, at most 10 new a
+  second), only resolutions of cards it showed pass, and the connection queues at most 128 frames before it stops
+  reading. Test: `link.rs` (`notices_are_admitted...`, `office_consent_cards_are_deduplicated_capped_and_rate_limited`).
 - **A delta that does not apply asks for a snapshot, on the same link.** The worker sends the new protocol message
   `SnapshotRequest` (client to office; vectors regenerated) instead of dropping the connection. While it waits, deltas are
   ignored (the snapshot is the new base). The office's publisher answers with a full `Snapshot` and goes on from that
@@ -1062,7 +1064,7 @@ Base sha for this round: `b16b6c48f57aaa493d627f3e32d4f9cc2d4e1060` (the final P
 **Decisions to confirm.**
 1. `SnapshotRequest` is added without bumping `PROTOCOL_VERSION` (still 1): nothing has shipped with the peer protocol yet.
    If a release has gone out by the time this lands, bump it.
-2. Notices: 10 per second, one note per drop burst. Consent cards are never limited.
+2. Notices: 10 per second, one note per drop burst. Consent cards are not rate-limited here (SEC-85 later capped them).
 3. A laptop's Connect now goes through the tool, so an agent that somehow reached `remote_window_open` as the app's window
    would start a window too. The tool still refuses every caller but the app's window.
 
@@ -1169,7 +1171,7 @@ Base sha for this round: `a40fe7079452eb999e1baf6fc0a2c71b1827ecd2`.
 **Already in place when this round started (checked, with the test that holds each one).**
 - *Snapshot coalescing and the notice limit (follow-up 1).* `csm-remote/src/link.rs` keeps one snapshot slot and one
   pending wake (`Latest`), so the window's queue never grows with the office's deltas. Office notices pass through a
-  fixed rate (`NOTICES_PER_SEC`, one "more dropped" note); consent cards are never limited. Test:
+  fixed rate (`NOTICES_PER_SEC`, one "more dropped" note); consent cards are not (SEC-85 later capped them). Test:
   `the_window_gets_only_the_newest_snapshot_and_one_wake_at_a_time`, `notices_are_admitted_at_a_fixed_rate...`.
 - *A delta that does not apply (follow-up 2).* The worker asks for a fresh snapshot on the same link
   (`Msg::SnapshotRequest`, answered in `csm-peer/src/serve.rs`), and the terminals are marked stale while it is

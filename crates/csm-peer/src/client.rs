@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -268,7 +268,7 @@ pub fn connect_saved(direct: Option<&PeerAddr>, relay: Option<&RelayRoute>, host
         Ok(None) => return Err(ClientError::Timeout),
         Err(e) => return Err(link_failed(e)),
     };
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = mpsc::sync_channel(INCOMING_QUEUE);
     let waiting: Waiting = Arc::new(Mutex::new(HashMap::new()));
     let (l2, w2, (ping_every, dead_after)) = (link.clone(), waiting.clone(), (cfg.ping_every, cfg.dead_after));
     std::thread::Builder::new()
@@ -278,7 +278,32 @@ pub fn connect_saved(direct: Option<&PeerAddr>, relay: Option<&RelayRoute>, host
     Ok(Connection { welcome, link, rx, waiting, next_id: AtomicU64::new(1) })
 }
 
-fn client_loop(reader: &mut Reader, link: &Arc<Link>, waiting: &Waiting, tx: &Sender<Incoming>, ping_every: Duration, dead_after: Duration) {
+/// Frames from the host that may wait for the application (SEC-85). Past this the connection's
+/// reader stops reading, so a host that sends faster than the application takes frames meets TCP
+/// backpressure instead of filling this process's memory. Terminal data comes in chunks of at
+/// most 32 KiB, so this is a few MiB of ordinary streaming, far more than a reader that keeps up
+/// ever holds.
+pub const INCOMING_QUEUE: usize = 128;
+
+/// Hands a frame to the application, waiting while its queue is full. False when the application
+/// is gone or the link closed meanwhile.
+fn hand_over(tx: &SyncSender<Incoming>, link: &Link, mut item: Incoming) -> bool {
+    loop {
+        match tx.try_send(item) {
+            Ok(()) => return true,
+            Err(TrySendError::Disconnected(_)) => return false,
+            Err(TrySendError::Full(back)) => {
+                if link.is_closed() {
+                    return false;
+                }
+                item = back;
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+    }
+}
+
+fn client_loop(reader: &mut Reader, link: &Arc<Link>, waiting: &Waiting, tx: &SyncSender<Incoming>, ping_every: Duration, dead_after: Duration) {
     let mut last_rx = Instant::now();
     let mut last_ping = Instant::now();
     let mut ping_n = 0u64;
@@ -300,7 +325,7 @@ fn client_loop(reader: &mut Reader, link: &Arc<Link>, waiting: &Waiting, tx: &Se
             Ok(Some(Frame::Control(Msg::Bye { reason }))) => break Some(reason),
             Ok(Some(frame)) => {
                 last_rx = Instant::now();
-                if tx.send(Incoming::Frame(frame)).is_err() {
+                if !hand_over(tx, link, Incoming::Frame(frame)) {
                     break None;
                 }
             }
@@ -321,6 +346,8 @@ fn client_loop(reader: &mut Reader, link: &Arc<Link>, waiting: &Waiting, tx: &Se
     link.close();
     // Calls still waiting will never be answered: dropping their senders tells them.
     waiting.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    // Waits for room (the link is closed, so `hand_over` would give up): the application must
+    // learn that the connection ended.
     let _ = tx.send(Incoming::Closed(bye));
 }
 

@@ -134,7 +134,8 @@ of its own.
   are the office's. Focusing a session or switching a group tab on the laptop does not move the office's
   own window: the office only wakes the session when it is asleep and marks its results seen.
 - **Consent cards** raised by agents on the office show on the laptop as well. The first answer
-  (on either machine) wins, and the card closes everywhere.
+  (on either machine) wins, and the card closes everywhere. A laptop shows at most 32 open cards
+  from one office (a card it already shows is not shown twice); answer any others on the office.
 - **Quit** in a remote window disconnects. It never quits the office. To quit the office, use
   **Quit CodeShellManager on OFFICE…**; it asks first.
 - Closing a remote window (its ✕ or Alt+F4) disconnects the same way. A window that has lost its host shows its last
