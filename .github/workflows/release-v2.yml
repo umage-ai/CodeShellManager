@@ -15,12 +15,13 @@ name: Release (Windows)
 # Triggers:
 #   - A tag `vMAJOR.MINOR.PATCH[-beta.N|-rc.N]` with MAJOR >= 2 (v2.0.0-beta.4, v2.0.0-rc.1,
 #     v2.0.0): signed exes, a signed MSI and a portable zip, published as a GitHub release: a
-#     PRE-release for -beta/-rc, otherwise a normal release marked "latest" (what the WPF app's
-#     update check reads, and what winget.yml / chocolatey.yml publish). Tags are created by
-#     hand, and only when Allan says so (see CLAUDE.md, "Releases").
+#     PRE-release for -beta/-rc, otherwise a normal release, marked "latest" only when it is the
+#     highest final version released (what the WPF app's update check reads, and what winget.yml /
+#     chocolatey.yml publish). Tags are created by hand, and only when Allan says so (see
+#     CLAUDE.md, "Releases").
 #   - workflow_dispatch: a dry run. Same build and packaging for the chosen channel, SIGNED when
-#     the signing secrets below exist (unsigned without them), uploaded as a workflow artifact;
-#     no release is created.
+#     the signing secrets below are readable without an environment (unsigned otherwise),
+#     uploaded as a workflow artifact; no release is created.
 #
 # A tag runs the workflow files of the commit it points at, so a v2 tag on a v2 commit never
 # runs the WPF app's build.yml (which main keeps until v2 is merged into it).
@@ -28,13 +29,24 @@ name: Release (Windows)
 # Until v2 is merged, a copy of this file sits on main (the WPF line) only because GitHub
 # dispatches a workflow only if it exists on the default branch. Run it with `--ref v2`.
 #
-# Signing uses the repo's Azure Trusted Signing secrets (same names as the WPF release):
+# Three jobs, so that no signing secret is ever on a runner that compiled anything (SEC-91):
+#   build    checks out, compiles (cargo, cargo-about, build scripts of every crate), stages the
+#            files and uploads them UNSIGNED as an artifact. It holds no secret.
+#   sign     a fresh runner in the `release-signing` environment (tags only). It never runs
+#            cargo or anything from the build: it downloads the staged files, signs our exes,
+#            zips them, builds the MSI with WiX (a sparse checkout of installer/ and the icon:
+#            WiX compiles the .wxs, it runs no crate or repository code), signs and verifies it.
+#   release  creates the GitHub release from the signed files (contents: write, no other secret).
+#
+# Signing uses the Azure Trusted Signing secrets (same names as the WPF release):
 #   AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET,
 #   AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT, AZURE_SIGNING_PROFILE
-# ANY tag build (beta, rc or final) refuses to publish unsigned: it fails when one of the six is
-# missing. Every third-party action is pinned to a full commit SHA (tag in the trailing comment;
-# Dependabot keeps them current). This job restores no build cache: it holds the signing
-# secrets, so nothing but the checked-out source and the pinned downloads may reach the build.
+# kept in the `release-signing` environment (docs/release.md, "Manual hardening"; until that
+# environment holds them, the repository secrets are used). ANY tag build (beta, rc or final)
+# refuses to publish unsigned: it fails when one of the six is missing. Every third-party action
+# is pinned to a full commit SHA (tag in the trailing comment; Dependabot keeps them current). No
+# job restores a build cache: the build's output is what gets signed, so nothing but the
+# checked-out source and the pinned downloads may reach it.
 
 on:
   push:
@@ -50,22 +62,26 @@ on:
         options: [beta, stable]
 
 permissions:
-  contents: write   # create the GitHub Release
+  contents: read   # the release job alone gets contents: write
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  release:
+  # ── Build: compile and stage, unsigned, no secrets ──────────────────────────────────────
+  build:
     # A tag (the Versions step refuses anything below 2.0.0), or a dry run from v2 or main.
     if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/v2' || github.ref == 'refs/heads/main'
     runs-on: windows-latest
     env:
-      HAS_SIGNING: ${{ secrets.AZURE_TENANT_ID != '' && secrets.AZURE_CLIENT_ID != '' && secrets.AZURE_CLIENT_SECRET != '' && secrets.AZURE_SIGNING_ENDPOINT != '' && secrets.AZURE_SIGNING_ACCOUNT != '' && secrets.AZURE_SIGNING_PROFILE != '' }}
       IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
-      # The subject every signature must carry (umage.ai's Azure Trusted Signing identity). Its
-      # certificates rotate every few days, so the subject is pinned, not a thumbprint.
-      EXPECTED_SIGNER_SUBJECT: 'CN=umage.ai ApS, O=umage.ai ApS, L=2830, S=Capital Region, C=DK'
+    outputs:
+      semver: ${{ steps.ver.outputs.semver }}
+      msi: ${{ steps.ver.outputs.msi }}
+      order: ${{ steps.ver.outputs.order }}
+      channel: ${{ steps.ver.outputs.channel }}
+      aumid: ${{ steps.ver.outputs.aumid }}
+      prerelease: ${{ steps.ver.outputs.prerelease }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -77,8 +93,8 @@ jobs:
         with:
           toolchain: "1.97"
 
-      # No Swatinem/rust-cache here: this job signs, and a restored cache is attacker-reachable
-      # input to the exes that get signed.
+      # No Swatinem/rust-cache here: this job's output is what the sign job signs, and a restored
+      # cache is attacker-reachable input to those exes.
 
       # ── Versions and channel ────────────────────────────────────────────────
       # semver (Cargo, file names, winget, Chocolatey): 2.0.0-beta.3, 2.0.0-rc.1, 2.0.0
@@ -144,14 +160,6 @@ jobs:
           "aumid=$aumid"           | Out-File $env:GITHUB_OUTPUT -Append
           "prerelease=$prerelease" | Out-File $env:GITHUB_OUTPUT -Append
           Write-Host "semver $semver, MSI $msi, build order $order, channel $channel, pre-release $prerelease"
-
-      # A tag build goes to users (beta and rc testers; winget and Chocolatey for a final) and
-      # replaces the signed WPF app on people's machines: never unsigned, on any channel. A
-      # dispatch dry run signs when the secrets exist and stays unsigned when they do not.
-      - name: Refuse an unsigned tag release
-        if: env.IS_TAG == 'true' && env.HAS_SIGNING != 'true'
-        shell: pwsh
-        run: throw 'A tag build needs all six Azure Trusted Signing secrets (AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET, AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT, AZURE_SIGNING_PROFILE); at least one is missing.'
 
       # The exe reports the release's version (About, `csm app-info`).
       - name: Stamp the workspace version
@@ -268,10 +276,84 @@ jobs:
           # The close helper must be what the MSI's Binary table carries (and only there).
           if ($wxs -notmatch [regex]::Escape("<Binary Id=`"CsmCloseHelper`" SourceFile=`"`$(var.HelperDir)\$helper`"")) { throw "installer/CodeShellManager2.wxs does not carry $helper in its Binary table" }
           if (@(Get-ChildItem msi-helper -File).Count -ne 1) { throw 'msi-helper/ must hold the close helper only' }
-          # What the signing and verifying steps take: our exes only (full paths).
-          "sign_files=$(($signed | ForEach-Object { Join-Path $env:GITHUB_WORKSPACE $_ }) -join ',')" | Out-File $env:GITHUB_OUTPUT -Append
 
-      # OUR exes only, by name: publish/ also holds Microsoft's OpenConsole.exe and conpty.dll.
+      # Unsigned, as built. The sign job takes these and nothing else from this runner.
+      - name: Upload the unsigned files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-unsigned-${{ steps.ver.outputs.semver }}
+          path: |
+            publish/
+            msi-helper/
+          if-no-files-found: error
+          retention-days: 3
+
+  # ── Sign: a fresh runner, no build; the only job that sees the signing secrets ───────────
+  sign:
+    needs: build
+    runs-on: windows-latest
+    # Tag builds take their secrets from the protected environment (required reviewer, `v*` tags
+    # only). A dry run uses no environment: it signs only while the repository secrets still exist,
+    # and stays unsigned once they live in the environment alone (docs/release.md).
+    environment: ${{ startsWith(github.ref, 'refs/tags/v') && 'release-signing' || '' }}
+    env:
+      HAS_SIGNING: ${{ secrets.AZURE_TENANT_ID != '' && secrets.AZURE_CLIENT_ID != '' && secrets.AZURE_CLIENT_SECRET != '' && secrets.AZURE_SIGNING_ENDPOINT != '' && secrets.AZURE_SIGNING_ACCOUNT != '' && secrets.AZURE_SIGNING_PROFILE != '' }}
+      IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
+      # The subject every signature must carry (umage.ai's Azure Trusted Signing identity). Its
+      # certificates rotate every few days, so the subject is pinned, not a thumbprint.
+      EXPECTED_SIGNER_SUBJECT: 'CN=umage.ai ApS, O=umage.ai ApS, L=2830, S=Capital Region, C=DK'
+      SEMVER: ${{ needs.build.outputs.semver }}
+    steps:
+      # A tag build goes to users (beta and rc testers; winget and Chocolatey for a final) and
+      # replaces the signed WPF app on people's machines: never unsigned, on any channel. A
+      # dispatch dry run signs when the secrets exist and stays unsigned when they do not.
+      - name: Refuse an unsigned tag release
+        if: env.IS_TAG == 'true' && env.HAS_SIGNING != 'true'
+        shell: pwsh
+        run: throw 'A tag build needs all six Azure Trusted Signing secrets (AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET, AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT, AZURE_SIGNING_PROFILE) in the release-signing environment (or the repository); at least one is missing.'
+
+      # What WiX compiles: the .wxs, its bitmaps and licence, and the app icon. Nothing else of the
+      # repository is fetched, and nothing from it is run.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            installer
+            apps/codeshell/assets
+
+      - name: Download the unsigned files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-unsigned-${{ needs.build.outputs.semver }}
+          path: .
+
+      # WiX is installed before any secret is used: a .NET tool package runs no install script,
+      # and `wix build` only compiles the .wxs (no crate or build-script code runs in this job).
+      - name: Install WiX toolset v4 (last open-source release)
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version "4.0.5"
+          wix extension add --global WixToolset.UI.wixext/4.0.5
+
+      # The files to sign: our exes only (full paths); publish/ also holds Microsoft's
+      # OpenConsole.exe and conpty.dll, which must stay Microsoft's.
+      - name: Check the staged files
+        id: files
+        shell: pwsh
+        run: |
+          $ours = @('publish\codeshell.exe', 'publish\csm.exe', 'publish\csm-session-summary.exe', 'publish\csm-review.exe', 'msi-helper\csm-installer-close.exe')
+          foreach ($f in $ours + @('publish\conpty.dll', 'publish\OpenConsole.exe', 'publish\THIRD-PARTY-LICENSES.html')) {
+            if (-not (Test-Path $f)) { throw "missing from the build artifact: $f" }
+          }
+          foreach ($f in 'conpty.dll', 'OpenConsole.exe') {
+            $sig = Get-AuthenticodeSignature "publish/$f"
+            if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notlike '*O=Microsoft Corporation*') {
+              throw "Bundled ConPTY file $f is not validly Microsoft-signed ($($sig.Status))."
+            }
+          }
+          if (@(Get-ChildItem msi-helper -File).Count -ne 1) { throw 'msi-helper/ must hold the close helper only' }
+          "sign_files=$(($ours | ForEach-Object { Join-Path $env:GITHUB_WORKSPACE $_ }) -join ',')" | Out-File $env:GITHUB_OUTPUT -Append
+
       - name: Sign executables (Azure Trusted Signing)
         if: env.HAS_SIGNING == 'true'
         uses: azure/trusted-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
@@ -282,34 +364,29 @@ jobs:
           endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
           trusted-signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
           certificate-profile-name: ${{ secrets.AZURE_SIGNING_PROFILE }}
-          files: ${{ steps.stage.outputs.sign_files }}
+          files: ${{ steps.files.outputs.sign_files }}
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
+          # The action's default caches its signing module and client under fixed keys, restored
+          # into a step that holds the secrets (SEC-92): always download them fresh.
+          cache-dependencies: false
 
       # ── Portable zip (no codeshell.aumid: a portable copy has no Start-menu shortcut) ──
       - name: Portable zip
         shell: pwsh
-        env:
-          SEMVER: ${{ steps.ver.outputs.semver }}
         run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
           Compress-Archive -Path publish\* -DestinationPath "dist/CodeShellManager-$env:SEMVER-win-x64.zip"
 
       # ── MSI ─────────────────────────────────────────────────────────────────
-      - name: Install WiX toolset v4 (last open-source release)
-        shell: pwsh
-        run: |
-          dotnet tool install --global wix --version "4.0.5"
-          wix extension add --global WixToolset.UI.wixext/4.0.5
-
       - name: Build MSI
         shell: pwsh
         env:
-          SEMVER: ${{ steps.ver.outputs.semver }}
-          MSI_VERSION: ${{ steps.ver.outputs.msi }}
-          BUILD_ORDER: ${{ steps.ver.outputs.order }}
-          AUMID: ${{ steps.ver.outputs.aumid }}
-          CHANNEL: ${{ steps.ver.outputs.channel }}
+          MSI_VERSION: ${{ needs.build.outputs.msi }}
+          BUILD_ORDER: ${{ needs.build.outputs.order }}
+          AUMID: ${{ needs.build.outputs.aumid }}
+          CHANNEL: ${{ needs.build.outputs.channel }}
         run: |
           # Must match AppUserModelId in the .wxs.
           Set-Content publish/codeshell.aumid $env:AUMID -NoNewline
@@ -346,13 +423,14 @@ jobs:
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
+          cache-dependencies: false
 
       # Our exes and the MSI must carry a valid signature before anything is published.
       - name: Verify signatures
         if: env.HAS_SIGNING == 'true'
         shell: pwsh
         env:
-          SIGN_FILES: ${{ steps.stage.outputs.sign_files }}
+          SIGN_FILES: ${{ steps.files.outputs.sign_files }}
         run: |
           $files = @($env:SIGN_FILES -split ',')
           $files += @(Get-ChildItem dist/*.msi | ForEach-Object FullName)
@@ -363,24 +441,72 @@ jobs:
             Write-Host "$f signed by $($sig.SignerCertificate.Subject)"
           }
 
-      # ── Publish ─────────────────────────────────────────────────────────────
-      - name: Upload packages (dry run)
-        if: env.IS_TAG != 'true'
+      # The packages: the dry run's result, and what the release job publishes on a tag.
+      - name: Upload packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: codeshellmanager-${{ steps.ver.outputs.semver }}
+          name: codeshellmanager-${{ needs.build.outputs.semver }}
           path: dist/*
+          if-no-files-found: error
 
-      # A final release is a normal release and becomes "latest": the WPF app's update check
-      # (releases/latest) then offers it, and winget.yml / chocolatey.yml take its MSI.
+  # ── Release: publish the signed files (tags only) ─────────────────────────────────────────
+  release:
+    needs: [build, sign]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # create the GitHub release (this job only)
+    env:
+      GH_TOKEN: ${{ github.token }}
+      # Validated by the build job's Versions step (strict regex) before this job can run.
+      TAG: ${{ github.ref_name }}
+      PRERELEASE: ${{ needs.build.outputs.prerelease }}
+    steps:
+      # No checkout: this job runs nothing from the repository.
+      - name: Download the signed packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: codeshellmanager-${{ needs.build.outputs.semver }}
+          path: dist
+
+      # SEC-93: publish only what was built from the commit the tag names NOW (a tag moved or
+      # re-created since the push is refused), and mark the release "latest" only when it is the
+      # highest final version: a hotfix on an older line (2.0.1 after 2.1.0) must not move
+      # "latest" backwards (the WPF app's update check, winget and the AppImage updater follow it).
+      # release-v2-unix.yml computes the same.
+      - name: Check the tag and choose "latest"
+        id: check
+        shell: bash
+        run: |
+          set -euo pipefail
+          read -r type obj < <(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '"\(.object.type) \(.object.sha)"')
+          # An annotated tag points at a tag object: follow it (bounded) to the commit.
+          for _ in 1 2 3 4 5; do
+            [ "$type" = "tag" ] || break
+            read -r type obj < <(gh api "repos/$GITHUB_REPOSITORY/git/tags/$obj" --jq '"\(.object.type) \(.object.sha)"')
+          done
+          if [ "$type" != "commit" ] || [ "$obj" != "$GITHUB_SHA" ]; then
+            echo "::error::$TAG now resolves to $type $obj, not $GITHUB_SHA, the commit this run built. Nothing is published."
+            exit 1
+          fi
+          latest=false
+          if [ "$PRERELEASE" != "true" ]; then
+            highest="$( { gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft | not) | select(.prerelease | not) | .tag_name'; echo "$TAG"; } \
+                        | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' | sort -V | tail -n 1)"
+            if [ "v$highest" = "$TAG" ]; then latest=true; fi
+            echo "Highest final release: v$highest"
+          fi
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          echo "$TAG is $GITHUB_SHA; make_latest=$latest"
+
       - name: Create GitHub release
-        if: env.IS_TAG == 'true'
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
-          prerelease: ${{ steps.ver.outputs.prerelease == 'true' }}
-          make_latest: ${{ steps.ver.outputs.prerelease == 'true' && 'false' || 'true' }}
-          name: CodeShellManager ${{ steps.ver.outputs.semver }}
+          prerelease: ${{ needs.build.outputs.prerelease == 'true' }}
+          make_latest: ${{ steps.check.outputs.latest }}
+          name: CodeShellManager ${{ needs.build.outputs.semver }}
           generate_release_notes: true
+          fail_on_unmatched_files: true
           files: |
             dist/*.msi
             dist/*.zip
