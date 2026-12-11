@@ -17,6 +17,13 @@ replaces 0.x: winget and Chocolatey upgrade it like any other release.
   elevated, and any user can make `%ProgramData%\umage.ai` first and plant a link there. Each run
   now writes a new, randomly named `csm-installer-close-*.log` in the temp folder of the account it
   runs as, made only if the name is free, and nothing is renamed any more.
+- **A paired device cannot pile up terminal threads** (SEC-83). Subscribing again to a terminal
+  whose first screen is still being sent starts no new thread, and a connection may subscribe 16
+  times at once, then 4 times a second. Before, each subscribe started a thread and copied the
+  whole screen, so a device that looped on it could exhaust the office.
+- **A device cannot make a session huge or resize it in a loop** (SEC-84). Sizes from a device are
+  capped at 500 columns by 300 rows, and each terminal takes at most one size change from a
+  device every 100 ms; the latest one waits and is applied then.
 
 ### macOS and Linux releases, and more ways to install
 

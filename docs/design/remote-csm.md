@@ -736,6 +736,9 @@ Base sha for this step: `d62400a757bd23fcf198e1411de30d771eeb6ce6`.
   evicted or dropped, sends a fresh attach instead. Only bytes the server's emulator has consumed are sent, and
   `TermResized` is sent exactly at the offset the resize took effect (a per-session resize log), so the client's emulator
   is in lockstep (tested by comparing `replay::snapshot` of both emulators).
+- **Limits on a device (SEC-83).** A `TermSubscribe` for a stream whose start (attach or resume) has not gone out yet
+  starts no second thread: the current one sends one more attach when it is done. A connection may send 16 subscribes at
+  once (or one per allowed stream, if more), then 4 a second; more are dropped without an answer and logged once.
 - **Known edge.** An attach flushes an open synchronized update (DEC 2026) first: the grid would otherwise lack bytes the
   offset already counts. The office pane may show that frame a moment early.
 - **Input** goes to `TerminalHandle::send_key / send_mouse / paste / focus_changed` (paste is bracketed and stripped of
@@ -743,7 +746,9 @@ Base sha for this step: `d62400a757bd23fcf198e1411de30d771eeb6ce6`.
   content.
 - **Size.** The device that last typed, focused (`Focus(true)`) or sent `TermResize { driver: true }` drives the PTY size
   (`TerminalHandle::resize_cells`, which keeps the cell pixel size). A device that does not drive only records the size
-  it wants and gets it when it starts driving. The office window's own pane still resizes the PTY when it changes (it is
+  it wants and gets it when it starts driving. A device may ask for at most 500 x 300 cells (larger asks are clamped;
+  SEC-84), and each stream applies at most one device resize per 100 ms: one asked sooner waits, the latest winning, and
+  the stream thread applies it, never the link reader. The office window's own pane still resizes the PTY when it changes (it is
   not a "device"): nothing fights back, last change wins, as in the design.
 - **Client helpers** (`csm_peer::client`): `Connection::subscribe/unsubscribe/resync/resize/input` and `TermFollower`, a pure
   tracker that joins attach chunks, checks data continues exactly where the last byte ended (`TermUpdate::Gap` = send
