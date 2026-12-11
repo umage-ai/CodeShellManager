@@ -120,7 +120,7 @@ impl Redactor {
         if let Some(start) = private_key_header(line) {
             let end = line.get(start..).and_then(|rest| rest.find("-----END ")).map(|e| start + e);
             let mut out = line.get(..start).unwrap_or("").to_owned();
-            out.push_str("-----BEGIN PRIVATE KEY----- [redacted private key]");
+            out.push_str("-----BEGIN PRIVATE KEY----- [redacted private key]"); // csm-secret-ok
             if end.is_none() {
                 self.key_lines = MAX_KEY_LINES;
             }
@@ -326,21 +326,21 @@ mod tests {
 
     // ── SEC-73 ──────────────────────────────────────────────────────────────────────────
 
-    const ANT: &str = "sk-ant-oat01-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-AbCdEf";
+    const ANT: &str = "sk-ant-oat01-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-AbCdEf"; // csm-secret-ok
 
     #[test]
     fn well_known_tokens_are_redacted_keeping_a_short_prefix() {
         let cases = [
             (format!("Your token: {ANT}"), "Your token: sk-ant-oat01-…[redacted]"),
-            ("key=sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123 rest".to_owned(), "key=sk-ant-api03-…[redacted] rest"),
+            ("key=sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123 rest".to_owned(), "key=sk-ant-api03-…[redacted] rest"), // csm-secret-ok
             ("OPENAI=sk-proj-Ab1cDeFgHiJkLmNoPqRsTuVw".to_owned(), "OPENAI=sk-proj-…[redacted]"),
-            ("sk-Ab1cDeFgHiJkLmNoPqRsTuVwXyZ012345678901234567".to_owned(), "sk-…[redacted]"),
-            ("token ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ok".to_owned(), "token ghp_…[redacted] ok"),
-            ("gho_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".to_owned(), "gho_…[redacted]"),
-            ("github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz".to_owned(), "github_pat_…[redacted]"),
-            ("aws_access_key_id = AKIAIOSFODNN7EXAMPLE".to_owned(), "aws_access_key_id = AKIA…[redacted]"),
-            ("SLACK=xoxb-123456789012-abcdefABCDEF".to_owned(), "SLACK=xoxb-…[redacted]"),
-            ("two: ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789,AKIAIOSFODNN7EXAMPLE".to_owned(), "two: ghp_…[redacted],AKIA…[redacted]"),
+            ("sk-Ab1cDeFgHiJkLmNoPqRsTuVwXyZ012345678901234567".to_owned(), "sk-…[redacted]"), // csm-secret-ok
+            ("token ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ok".to_owned(), "token ghp_…[redacted] ok"), // csm-secret-ok
+            ("gho_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".to_owned(), "gho_…[redacted]"),        // csm-secret-ok
+            ("github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz".to_owned(), "github_pat_…[redacted]"), // csm-secret-ok
+            ("aws_access_key_id = AKIAIOSFODNN7EXAMPLE".to_owned(), "aws_access_key_id = AKIA…[redacted]"), // csm-secret-ok
+            ("SLACK=xoxb-123456789012-abcdefABCDEF".to_owned(), "SLACK=xoxb-…[redacted]"),     // csm-secret-ok
+            ("two: ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789,AKIAIOSFODNN7EXAMPLE".to_owned(), "two: ghp_…[redacted],AKIA…[redacted]"), // csm-secret-ok
         ];
         for (line, want) in cases {
             assert_eq!(redact_secrets(&line), want, "{line}");
@@ -351,7 +351,7 @@ mod tests {
     fn ordinary_text_is_left_alone() {
         for line in [
             "task-implement-the-new-feature-flag-for-users",
-            "sk-learn-is-not-a-token-at-all-in-this-line",
+            "sk-learn-is-not-a-token-at-all-in-this-line", // csm-secret-ok
             "the risk-ant-whatever-0123456789012345678901 inside a word",
             "ghp_short",
             "AKIA lowercase akiaiosfodnn7example",
@@ -379,20 +379,20 @@ mod tests {
     #[test]
     fn a_token_the_program_wrapped_itself_loses_its_tail_too() {
         let mut c = LineCleaner::default();
-        let lines = c.push(b"sk-ant-oat01-AbCdEfGhIjKlMnOpQrStUv\r\nWxYz0123456789_-AbCdEf\r\nStore this token safely.\n");
+        let lines = c.push(b"sk-ant-oat01-AbCdEfGhIjKlMnOpQrStUv\r\nWxYz0123456789_-AbCdEf\r\nStore this token safely.\n"); // csm-secret-ok
         assert_eq!(lines, vec!["sk-ant-oat01-…[redacted]", "…[redacted]", "Store this token safely."]);
     }
 
     #[test]
     fn a_private_key_block_is_dropped_but_the_header_stays_searchable() {
         let mut c = LineCleaner::default();
-        let pem = "before\n-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ==\nQyNTUxOQAAACD+abc/def\n-----END OPENSSH PRIVATE KEY-----\nafter\n";
+        let pem = "before\n-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ==\nQyNTUxOQAAACD+abc/def\n-----END OPENSSH PRIVATE KEY-----\nafter\n"; // csm-secret-ok
         let lines = c.push(pem.as_bytes());
-        assert_eq!(lines, vec!["before", "-----BEGIN PRIVATE KEY----- [redacted private key]", "after"]);
+        assert_eq!(lines, vec!["before", "-----BEGIN PRIVATE KEY----- [redacted private key]", "after"]); // csm-secret-ok
         // One line (a JSON dump): everything after the header goes.
-        let json = r#"{"key": "-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----\n"}"#;
+        let json = r#"{"key": "-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----\n"}"#; // csm-secret-ok
         let lines = c.push(format!("{json}\nnext\n").as_bytes());
-        assert_eq!(lines, vec![r#"{"key": "-----BEGIN PRIVATE KEY----- [redacted private key]"#, "next"]);
+        assert_eq!(lines, vec![r#"{"key": "-----BEGIN PRIVATE KEY----- [redacted private key]"#, "next"]); // csm-secret-ok
         // A public key is not a secret.
         assert_eq!(c.push(b"-----BEGIN PUBLIC KEY-----\nMIIB\n"), vec!["-----BEGIN PUBLIC KEY-----", "MIIB"]);
     }
@@ -400,13 +400,13 @@ mod tests {
     #[test]
     fn a_key_block_that_never_ends_stops_at_the_first_ordinary_line() {
         let mut c = LineCleaner::default();
-        let lines = c.push(b"-----BEGIN EC PRIVATE KEY-----\nMHcCAQEE\nls -la done\nMORE\n");
-        assert_eq!(lines, vec!["-----BEGIN PRIVATE KEY----- [redacted private key]", "ls -la done", "MORE"]);
+        let lines = c.push(b"-----BEGIN EC PRIVATE KEY-----\nMHcCAQEE\nls -la done\nMORE\n"); // csm-secret-ok
+        assert_eq!(lines, vec!["-----BEGIN PRIVATE KEY----- [redacted private key]", "ls -la done", "MORE"]); // csm-secret-ok
     }
 
     #[test]
     fn redaction_never_panics_on_random_input() {
-        let alphabet: Vec<char> = "sk-antoghpu_ithb_AKIxobrs0123456789ABCZ -\r\n\t=é日\u{1b}[".chars().collect();
+        let alphabet: Vec<char> = "sk-antoghpu_ithb_AKIxobrs0123456789ABCZ -\r\n\t=é日\u{1b}[".chars().collect(); // csm-secret-ok
         let mut seed = 0x2545_f491_u64;
         let mut next = || {
             seed ^= seed << 13;
