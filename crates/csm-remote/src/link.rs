@@ -8,9 +8,9 @@
 //! device was revoked, or the two versions do not speak the same protocol) ends the worker with
 //! [`LinkState::Refused`] and the reason: retrying cannot help.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -36,8 +36,17 @@ use crate::upload::{self, Pumped, Uploads, Wire};
 const TOOLS_KEY: u64 = 0;
 
 /// Office notifications (toasts and the like) a window shows per second. The rest are dropped, and
-/// one note says so. Consent cards and their answers are never limited: they wait for a person.
+/// one note says so.
 const NOTICES_PER_SEC: u32 = 10;
+
+/// Office consent cards one link may have open in the window at once (SEC-85). A card the office
+/// sends past this, or again with an id already open, is dropped (the office's card times out as
+/// unanswered), and so is one past [`NOTICES_PER_SEC`] new cards in a second.
+pub const MAX_OPEN_CONSENTS: usize = 32;
+
+/// Messages the worker may queue for the window (SEC-85). Past this, office events are dropped;
+/// replies and state changes wait for the window to take some.
+pub const UP_QUEUE: usize = 1024;
 
 /// All mirror emulators of one link together, in cells (SEC-62): one 2000x2000 grid, or many
 /// ordinary ones. An office cannot make this laptop allocate 64 maximum-size screens.
@@ -214,6 +223,38 @@ impl Limiter {
     }
 }
 
+/// The office consent cards this link has open in the window.
+struct Consents {
+    open: HashSet<u64>,
+    rate: Limiter,
+}
+
+impl Consents {
+    fn new(now: Instant) -> Self {
+        Self { open: HashSet::new(), rate: Limiter::new(now) }
+    }
+
+    /// Whether a new card goes to the window: it has an id, is not open already, and is within
+    /// [`MAX_OPEN_CONSENTS`] and the rate.
+    fn admit(&mut self, request: &Value, now: Instant) -> bool {
+        let Some(id) = request["request_id"].as_u64() else { return false };
+        if self.open.contains(&id) {
+            return false;
+        }
+        if self.open.len() >= MAX_OPEN_CONSENTS || self.rate.admit(now) != Verdict::Pass {
+            log::warn!("remote window: the office sent more approval cards than this window shows at once; card {id} dropped");
+            return false;
+        }
+        self.open.insert(id);
+        true
+    }
+
+    /// Whether a card the office resolved was open here (only then is the window told).
+    fn resolved(&mut self, id: u64) -> bool {
+        self.open.remove(&id)
+    }
+}
+
 /// What the worker needs to connect.
 pub struct Params {
     pub addr: PeerAddr,
@@ -226,7 +267,7 @@ pub struct Params {
 
 /// Starts the worker. The returned sender is the only way to reach it. `wake` is how the worker
 /// wakes the window when it has news.
-pub fn spawn(params: Params, up: Sender<Up>, latest: Arc<Latest>, wake: Arc<Wake>) -> std::io::Result<Sender<Cmd>> {
+pub fn spawn(params: Params, up: SyncSender<Up>, latest: Arc<Latest>, wake: Arc<Wake>) -> std::io::Result<Sender<Cmd>> {
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new().name("csm-remote-link".into()).spawn(move || Worker::new(up, latest, wake).run(params, &rx))?;
     Ok(tx)
@@ -269,13 +310,16 @@ enum End {
 }
 
 struct Worker {
-    up: Sender<Up>,
+    up: SyncSender<Up>,
     latest: Arc<Latest>,
     wake: Arc<Wake>,
     mirror: Option<WireSnapshot>,
     /// A delta did not apply: the office was asked for a fresh snapshot, and deltas wait for it.
     resyncing: bool,
     notices: Limiter,
+    consents: Consents,
+    /// An office event was dropped because the window is not taking them (logged once).
+    told_full: std::cell::Cell<bool>,
     streams: HashMap<u32, Stream>,
     pending: HashMap<u64, mpsc::Receiver<Outcome>>,
     uploads: Uploads,
@@ -295,7 +339,7 @@ impl Wire for Live<'_> {
 }
 
 impl Worker {
-    fn new(up: Sender<Up>, latest: Arc<Latest>, wake: Arc<Wake>) -> Self {
+    fn new(up: SyncSender<Up>, latest: Arc<Latest>, wake: Arc<Wake>) -> Self {
         Self {
             up,
             latest,
@@ -303,6 +347,8 @@ impl Worker {
             mirror: None,
             resyncing: false,
             notices: Limiter::new(Instant::now()),
+            consents: Consents::new(Instant::now()),
+            told_full: std::cell::Cell::new(false),
             streams: HashMap::new(),
             pending: HashMap::new(),
             uploads: Uploads::new(),
@@ -329,8 +375,22 @@ impl Worker {
     }
 
     fn send(&self, u: Up) {
-        // The window is gone when the receiver is: nothing left to tell.
-        if self.up.send(u).is_ok() {
+        // An office event is dropped when the window's queue is full (it is not taking them);
+        // anything else waits for room. The window is gone when the receiver is: nothing to tell.
+        let sent = match u {
+            Up::Event(_) => match self.up.try_send(u) {
+                Ok(()) => true,
+                Err(TrySendError::Full(_)) => {
+                    if !self.told_full.replace(true) {
+                        log::warn!("remote window: the window is not taking office events; dropping them");
+                    }
+                    false
+                }
+                Err(TrySendError::Disconnected(_)) => false,
+            },
+            u => self.up.send(u).is_ok(),
+        };
+        if sent {
             self.wake.note();
         }
     }
@@ -566,6 +626,13 @@ impl Worker {
         None
     }
 
+    /// An office consent card: to the window when [`Consents::admit`] lets it.
+    fn consent(&mut self, request: &Value) {
+        if self.consents.admit(request, Instant::now()) {
+            self.send(Up::Event(WireEvent::ConsentRequested { request: request.clone() }));
+        }
+    }
+
     /// One frame from the host. `Some` ends the connection (the mirror can no longer be followed).
     fn frame(&mut self, conn: &Connection, frame: &Frame) -> Option<End> {
         match frame {
@@ -597,10 +664,15 @@ impl Worker {
                 }
             }
             Frame::Control(Msg::Event { event: Some(e) }) => match e {
-                WireEvent::ConsentRequested { .. } | WireEvent::ConsentResolved { .. } => self.send(Up::Event(e.clone())),
+                WireEvent::ConsentRequested { request } => self.consent(request),
+                WireEvent::ConsentResolved { request_id } => {
+                    if self.consents.resolved(*request_id) {
+                        self.send(Up::Event(e.clone()));
+                    }
+                }
                 _ => self.notice(e.clone()),
             },
-            Frame::Control(Msg::ConsentCard { request }) => self.send(Up::Event(WireEvent::ConsentRequested { request: request.clone() })),
+            Frame::Control(Msg::ConsentCard { request }) => self.consent(request),
             Frame::TermAttach { .. } | Frame::TermData { .. } | Frame::Control(Msg::TermResized { .. } | Msg::TermClosed { .. }) => {
                 self.term_frame(conn, frame);
             }
@@ -851,6 +923,36 @@ mod tests {
             lim.admit(t1);
         }
         assert_eq!(lim.admit(t1), Verdict::DropNoted);
+    }
+
+    #[test]
+    fn office_consent_cards_are_deduplicated_capped_and_rate_limited() {
+        let t0 = Instant::now();
+        let mut c = Consents::new(t0);
+        let card = |id: u64| json!({"request_id": id});
+        assert!(c.admit(&card(1), t0));
+        assert!(!c.admit(&card(1), t0), "the same id again is not a second card");
+        assert!(!c.admit(&json!({"no_id": true}), t0), "a card without an id could never be resolved");
+        // The rate: NOTICES_PER_SEC new cards a second.
+        let admitted = (2..40).filter(|id| c.admit(&card(*id), t0)).count();
+        assert_eq!(admitted, NOTICES_PER_SEC as usize - 1);
+        // The cap on open cards, whatever the rate.
+        let mut t = t0;
+        let mut id = 100;
+        while c.open.len() < MAX_OPEN_CONSENTS {
+            t += Duration::from_secs(1);
+            for _ in 0..NOTICES_PER_SEC {
+                c.admit(&card(id), t);
+                id += 1;
+            }
+        }
+        assert_eq!(c.open.len(), MAX_OPEN_CONSENTS);
+        assert!(!c.admit(&card(9999), t + Duration::from_secs(5)), "no room");
+        // A resolved card makes room; an unknown resolve tells the window nothing.
+        assert!(c.resolved(1));
+        assert!(!c.resolved(1));
+        assert!(!c.resolved(424_242));
+        assert!(c.admit(&card(9999), t + Duration::from_secs(6)));
     }
 
     fn counting_wake() -> (Arc<Wake>, Arc<std::sync::atomic::AtomicUsize>) {

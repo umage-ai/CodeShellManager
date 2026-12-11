@@ -1193,3 +1193,55 @@ fn half_an_attach_from_the_old_link_is_never_glued_to_the_next() {
         other => panic!("{other:?}"),
     }
 }
+
+/// SEC-83: a device that loops on subscribe while not reading gets no thread (and no attach) per
+/// message: subscribes of a stream whose start is in flight coalesce, and past a burst they are
+/// dropped. The stream still ends in lockstep.
+#[test]
+fn a_subscribe_flood_does_not_start_a_stream_per_message() {
+    let rig = Rig::new();
+    rig.enable();
+    let dev = rig.device("Laptop");
+    let (id, pty, handle) = rig.session();
+    pty.emit(&lines(1500, "hist"));
+    wait_for("the emulator", || (handle.processed_offset() >= handle.output_end()).then_some(()));
+    let mut v = dev.connect();
+    let threads = csm_peer::stream_threads_started();
+    for _ in 0..300 {
+        v.conn.subscribe(STREAM, &id, None).unwrap();
+    }
+    v.settle(1500);
+    v.until("lockstep", |v| v.attaches >= 1 && v.in_lockstep(&handle));
+    assert!(v.attaches <= 20, "{} attaches for 300 subscribes", v.attaches);
+    // Other tests of this binary start a few streams meanwhile; 300 would be one per message.
+    let started = csm_peer::stream_threads_started() - threads;
+    assert!(started <= 80, "{started} stream threads for 300 subscribes");
+    assert_eq!(v.gaps, 0);
+    pty.emit(b"after\r\n");
+    v.until("lockstep", |v| v.in_lockstep(&handle));
+    assert!(v.text().contains("after"));
+}
+
+/// SEC-84: a device cannot make a session huge, and a storm of resizes is coalesced; the last
+/// size asked is the one the PTY ends at.
+#[test]
+fn remote_resizes_are_capped_and_coalesced() {
+    let rig = Rig::new();
+    rig.enable();
+    let dev = rig.device("Laptop");
+    let (id, pty, handle) = rig.session();
+    let mut v = dev.connect();
+    v.conn.subscribe(STREAM, &id, None).unwrap();
+    v.until("attach", |v| v.attaches == 1);
+    v.conn.resize(STREAM, 2000, 2000, true).unwrap();
+    wait_for("the capped size", || (pty.size() == (500, 300)).then_some(()));
+    for i in 0..200u16 {
+        v.conn.resize(STREAM, 80 + i % 2 * 40, 24 + i % 2 * 10, true).unwrap();
+    }
+    v.conn.resize(STREAM, 101, 33, true).unwrap();
+    wait_for("the last size", || (pty.size() == (101, 33)).then_some(()));
+    pty.emit(b"done\r\n");
+    v.until("lockstep", |v| v.in_lockstep(&handle));
+    assert!(v.resizes.len() <= 30, "{} resizes reached the device for 202 asks", v.resizes.len());
+    assert_eq!(v.resizes.last(), Some(&(101, 33)));
+}

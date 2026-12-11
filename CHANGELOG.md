@@ -11,6 +11,41 @@ with a native, GPU-rendered terminal (egui + wgpu over Windows ConPTY) in place 
 xterm.js, and a redesigned UI. Version numbers jump from 0.11 to 2.0 to mark the new app. It
 replaces 0.x: winget and Chocolatey upgrade it like any other release.
 
+### Security: installer log, remote limits, private data folder
+
+- **The installer's close helper no longer logs to a shared folder** (SEC-82). The MSI may run it
+  elevated, and any user can make `%ProgramData%\umage.ai` first and plant a link there. Each run
+  now writes a new, randomly named `csm-installer-close-*.log` in the temp folder of the account it
+  runs as, made only if the name is free, and nothing is renamed any more.
+- **A paired device cannot pile up terminal threads** (SEC-83). Subscribing again to a terminal
+  whose first screen is still being sent starts no new thread, and a connection may subscribe 16
+  times at once, then 4 times a second. Before, each subscribe started a thread and copied the
+  whole screen, so a device that looped on it could exhaust the office.
+- **A device cannot make a session huge or resize it in a loop** (SEC-84). Sizes from a device are
+  capped at 500 columns by 300 rows, and each terminal takes at most one size change from a
+  device every 100 ms; the latest one waits and is applied then.
+- **A hostile office cannot fill the laptop's memory** (SEC-85). The connection queues at most 128
+  frames for the remote window and then stops reading, so a fast office meets TCP backpressure.
+  Approval cards from an office are de-duplicated, at most 32 per link are open and at most 10
+  new ones a second come in; the window holds at most 128 cards in all. A card's parameters over
+  16 KiB are shown cut, never formatted whole, and are not kept on the card.
+- **Linux and macOS: your data folders are private** (SEC-86). The state folder, the index folder,
+  logs, crash reports and add-on data folders are made 0700, and `state.json`, its snapshots,
+  logs, crash reports and `index.db` (with its `-wal` and `-shm`) 0600, whatever the umask. A
+  folder an older build left readable by other accounts is tightened at start, and so is an old
+  `index.db`. Windows is unchanged: the profile's folders are already per-user.
+- **Imports check what they bring in** (SEC-87). Importing a 0.x `state.json` from somewhere other
+  than 0.x's own location no longer takes its default command and launch commands unless you ask
+  (`adopt_launch_settings: true`), as for a `.csm` backup. The 0.x and beta imports refuse sessions
+  whose SSH config or key file is a relative or network path. Importing 0.x notes refuses a
+  network path, needs a real `project_notes` table, does not trust the file's schema, and reads at
+  most 100,000 notes of up to 1 MiB each.
+- **The add-on Enable dialog says what an add-on can really do** (SEC-88). A process add-on runs a
+  program with your full user rights, and the app cannot limit what it reads, writes or runs; the
+  dialog now says so first instead of promising it keeps to its own folder. An add-on may no
+  longer run the app's own `csm` or `codeshell` program, whose calls reach the app as the CLI and
+  never ask.
+
 ### macOS and Linux releases, and more ways to install
 
 - **Every release ships Windows, macOS and Linux together.** The tag's GitHub release now also
@@ -246,7 +281,7 @@ replaces 0.x: winget and Chocolatey upgrade it like any other release.
   of running programs for 2 seconds, ending `csm` MCP servers again each time a client starts one;
   programs it does not know are waited for, never ended. A client that keeps starting its server
   for longer than that can still cause it, and the log now says so.
-- **Every close is logged** to `%ProgramData%\umage.ai\CodeShellManager\installer-close.log`: the
+- **Every close is logged** to a new `%TEMP%\csm-installer-close-*.log` (SEC-82): the
   account and elevation the installer ran it as, the instances it found, each quit request and
   the app's answer, every process seen in the install folder and when it went, and what was left.
   An app it cannot ask to quit (another account's, or one the installer's context cannot reach)

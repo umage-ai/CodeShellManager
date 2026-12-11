@@ -279,6 +279,8 @@ Add-ons are **off until the person enables them**.
    and its skipped entries.
 2. **Enable…** opens a confirm dialog listing what the add-on contributes: profiles, run
    commands, slash presets, palette commands, and for a process add-on the effects it declares.
+   For a process add-on it first says plainly that the program runs with the person's full user
+   rights and that the app cannot limit what it reads, writes or runs.
 3. Confirming calls `addon_enable` with the `version` and `digest` shown (both from `addon_list`).
    The engine refuses if the file now differs in either, so what the person approved is exactly the
    text that loads.
@@ -326,7 +328,16 @@ calls = ["session_list"]            # core tools it may call without a consent c
 
 `argv[0]` is a bare program name (looked up beside the app, then on PATH), an absolute path, or a
 path relative to the add-on folder (`./bin/server.exe`: joined to the folder, never to the app's own
-working folder; one that leaves the folder, like `../x`, is refused).
+working folder; one that leaves the folder, like `../x`, is refused). The app's own programs,
+`csm` and `codeshell` (with or without `.exe`, by any path), are refused as `argv[0]` (SEC-88):
+`csm` would reach the app as the CLI, which never asks.
+
+**A process add-on is not sandboxed.** It is a native program that runs with the person's full
+user rights: it can read and write any file they can, start any program and use the network,
+whatever effects it declares. The enable dialog says so first. Effects, `calls` and the consent
+cards for `csm/call` are a courtesy for well-behaved add-ons, so that the person sees and approves
+what a tool does through the app. They do not stop an add-on that goes around the app (a renamed
+copy of `csm`, its own files, its own network calls). Enable an add-on only from a source you trust.
 
 ### Start and stop
 
@@ -574,8 +585,9 @@ asking.
 | `stores_secrets` | keeps secrets in the OS keychain | no: only the add-on itself can call them |
 | `stores_data` | writes only inside its own `data_dir` | no: counted as the app's own state, like `task_new` |
 
-`stores_data` means the add-on writes only inside its own data folder. It is shown in the enable
-dialog ("Stores its own data"), asks no one, and is only as honest as the plugin, like every effect.
+`stores_data` means the add-on says it writes only inside its own data folder. It is shown in the
+enable dialog ("It says it stores its own data ..."), asks no one, and is only as honest as the
+plugin, like every effect: nothing stops a process add-on from writing elsewhere.
 
 A tool that **omits** `effects` is given all of the add-on's declared effects, so it asks before an
 MCP client runs it whenever the add-on declares any. Declaring a narrower list (or `[]`) is the

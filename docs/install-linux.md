@@ -136,6 +136,9 @@ Not offered: the tap has a macOS cask only. Use one of the packages above.
 | Per-session MCP configs of a run that saves nothing (`--clean`) | `$XDG_RUNTIME_DIR/CodeShellManager2-mcp/` |
 | The socket `csm` uses to reach the app | under `$XDG_RUNTIME_DIR` (a private 0700 folder) |
 
+The data folder is private: the app makes it 0700 and its files 0600, whatever your umask, and
+tightens a folder an older version left readable by other accounts when it starts.
+
 `csm doctor` checks the install and the agent registrations, and points at any crash reports.
 
 ## Uninstalling

@@ -219,6 +219,10 @@ pub enum Overlay {
 /// A running run asked to restart for longer than this many seconds asks first.
 const RESTART_CONFIRM_AFTER_SECS: u64 = 5;
 
+/// Approval cards the window holds at once, from every source (SEC-85). Each link to an office
+/// already keeps to `csm_remote`'s 32, and the engine caps each local client's queue.
+const MAX_CONSENT_CARDS: usize = 128;
+
 /// A yes/no question: "Restart now?" after an edit that needs a new process.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConfirmState {
@@ -1411,9 +1415,24 @@ impl CsmApp {
         for e in events {
             match &e {
                 csm_engine::Event::ConsentRequested { request } => {
-                    let mut card = request.clone();
-                    card["params_text"] = Value::String(screens::overlays::card_params_text(&card));
-                    self.ui.consents.push(card);
+                    // One card per request, and a bounded stack (SEC-85): a card past the cap is
+                    // not shown, and its caller's request times out as unanswered.
+                    let id = request["request_id"].as_u64();
+                    let shown = self.ui.consents.iter().any(|r| r["request_id"].as_u64() == id);
+                    let full = self.ui.consents.len() >= MAX_CONSENT_CARDS;
+                    if full && !shown {
+                        log::warn!("approval card {id:?} not shown: {MAX_CONSENT_CARDS} are already waiting");
+                    }
+                    if !shown && !full {
+                        let mut card = request.clone();
+                        card["params_text"] = Value::String(screens::overlays::card_params_text(&card));
+                        // Huge parameters are not kept on the card (it is copied every frame):
+                        // only the session they act on, which the card names.
+                        if !screens::overlays::params_fit(&card["params"]) {
+                            card["params"] = serde_json::json!({"session_id": card["params"]["session_id"].clone()});
+                        }
+                        self.ui.consents.push(card);
+                    }
                 }
                 csm_engine::Event::ConsentResolved { request_id } => {
                     self.ui.consents.retain(|r| r["request_id"].as_u64() != Some(*request_id));

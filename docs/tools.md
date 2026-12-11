@@ -275,7 +275,12 @@ first-run import calls the engine directly). Its Open with list runs programs, s
 (read: the entries and the review text) and ✅ `open_with_pending_answer` (`adopt_open_with`:
 true adds them, 0.x's default becomes the default; false discards). `state_import_wpf` and the
 answer are refused for MCP clients before any consent card (they decide what runs). The table of
-every 0.x setting is in docs/release.md ("0.x settings").
+every 0.x setting is in docs/release.md ("0.x settings"). A `path` other than 0.x's own state
+file is treated like a `.csm` backup (SEC-87): its DefaultCommand and LaunchCommands are taken only
+with `adopt_launch_settings: true`, and a session naming a relative or network SSH config or key
+file refuses the whole import. `state_import_beta` refuses such sessions too. `notes_import_wpf`
+refuses a network path, opens the file read-only with its schema untrusted, needs `project_notes`
+to be a table, and reads at most 100,000 notes of up to 1 MiB each.
 
 **Update check** (`tools/update.rs`, rules in `csm_core::update`, request in
 `csm_services::update`). ✅ `update_check` (network, no consent card) asks GitHub's releases of
@@ -599,7 +604,7 @@ Generated from `csm-engine`'s registry. "asks" means an MCP caller waits for the
 | `font_list` | app | read | no | The font families installed on this computer, monospace ones first, for TerminalFontFamily ("" is the built-in JetBrains Mono). monospace_only: true leaves the others out; refresh: true reads the font folders again. |
 | `recently_closed_list` | app | read | no | Closed sessions that can be reopened, newest first (index 0). |
 | `session_recent` | core | read | no | The sessions used most recently (up to 10, live or asleep, newest first), without the focused one: the first is the session used before it. Each has its status and how long ago it was used (5m, 3h, 2d). `session_focus` goes to one (waking it). |
-| `state_import_wpf` | app | state | no | Import sessions, groups and settings from CodeShellManager 0.x's state.json (default: its usual location; the file is only read). Imported sessions arrive asleep; existing ones are kept. Its Open with list is not applied: it waits for the person's answer (open_with_pending). App and CLI only. |
+| `state_import_wpf` | app | state | no | Import sessions, groups and settings from CodeShellManager 0.x's state.json (default: its usual location; the file is only read). Imported sessions arrive asleep; existing ones are kept. Its Open with list is not applied: it waits for the person's answer (open_with_pending). From a file other than 0.x's own, its default command and launch commands are taken only with adopt_launch_settings: true; sessions naming a relative or network SSH file are refused. App and CLI only. |
 | `state_import_beta` | app | state | no | Bring the sessions and groups of a CodeShellManager beta (its state.json beside this app's data folder; only read) into this app. Offered on the first run of a stable build that has no state of its own. Imported sessions arrive asleep; existing ones are kept. dismiss: true hides the offer. App and CLI only. |
 | `app_quit` | app | discard | asks | Close every session (Claude ones get time to exit cleanly, QuitClaudeConcurrency at a time; see docs/quit.md), save, then signal the app to exit. Sessions restore next time. If the last save fails the app stays open and the call fails saying why; force: true skips the exit waits (also while a quit is already running) and, after a failed save, closes without saving. |
 | `window_show` | app | ui | no | Bring the app's window to the front, restoring it if it is minimized (the tray icon's Show window). |

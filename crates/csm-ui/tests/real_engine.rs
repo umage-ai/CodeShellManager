@@ -666,7 +666,8 @@ fn wpf_state_file(dir: &tempfile::TempDir) -> String {
 /// still follows its settings, and the 0.x editors wait on a card until the person answers.
 fn import_like_first_run(r: &mut Rig, dir: &tempfile::TempDir) {
     let path = wpf_state_file(dir);
-    let out = r.engine.call(Caller::Ui, "state_import_wpf", json!({"path": path})).unwrap();
+    // The first run imports 0.x's own file, whose launch settings it takes (SEC-87).
+    let out = r.engine.call(Caller::Ui, "state_import_wpf", json!({"path": path, "adopt_launch_settings": true})).unwrap();
     assert_eq!(out.data["open_with_pending"], 1, "{}", out.data);
     r.until("the editors card", |r| r.has(csm_ui::screens::overlays::OPEN_WITH_OFFER_TITLE));
 }

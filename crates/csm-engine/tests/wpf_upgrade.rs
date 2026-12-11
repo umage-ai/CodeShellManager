@@ -74,7 +74,8 @@ fn a_0x_import_takes_its_settings_and_holds_its_editors_for_consent() {
     let path = wpf_state(&h.dir);
     let events = h.engine.subscribe();
 
-    let out = h.ok("state_import_wpf", json!({"path": path}));
+    // A file elsewhere than 0.x's own gives its launch settings only when asked (SEC-87).
+    let out = h.ok("state_import_wpf", json!({"path": path, "adopt_launch_settings": true}));
     assert_eq!(out.data["sessions"], 2);
     let changed: Vec<&str> = out.data["settings"]["changed"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
     for key in ["Theme", "DefaultCommand", "LaunchCommands", "TerminalFontPoints", "ShowGitBranch"] {
@@ -139,6 +140,35 @@ fn a_0x_import_takes_its_settings_and_holds_its_editors_for_consent() {
     assert_eq!(h.ok("open_with_pending_answer", json!({"adopt_open_with": true})).data["added"], 0);
     assert_eq!(h.ok("state_import_wpf", json!({"path": path})).data["open_with_pending"], 0);
     assert!(h.engine.view().pending_open_with.is_empty());
+}
+
+/// SEC-87: a 0.x file that is not 0.x's own state file (any file someone was handed) does not set
+/// what runs unless asked, and sessions with relative or network SSH files are refused, as from a
+/// `.csm` backup.
+#[test]
+fn an_import_from_elsewhere_keeps_our_launch_settings_and_refuses_unsafe_ssh_files() {
+    let h = H::new();
+    let before = h.ok("settings_get", json!({})).data;
+    let path = wpf_state(&h.dir);
+    let out = h.ok("state_import_wpf", json!({"path": path}));
+    assert_eq!(out.data["sessions"], 2);
+    assert_eq!(out.data["launch_settings_adopted"], false);
+    assert!(out.message.contains("adopt_launch_settings"), "{}", out.message);
+    let changed: Vec<&str> = out.data["settings"]["changed"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+    assert!(changed.contains(&"Theme") && !changed.contains(&"DefaultCommand") && !changed.contains(&"LaunchCommands"), "{changed:?}");
+    let s = h.ok("settings_get", json!({})).data;
+    assert_eq!(s["DefaultCommand"], before["DefaultCommand"]);
+    assert_eq!(s["LaunchCommands"], before["LaunchCommands"]);
+    assert_eq!(s["Theme"], "light", "the other settings still come");
+
+    for bad in [r"\\host\share\config", "relative/config", "//host/share/key"] {
+        let state = json!({"Sessions": [{"Id": "u1", "Name": "ssh", "Command": "ssh", "SshConfigFile": bad}]});
+        let file = abs(&h.dir, "unsafe.json");
+        std::fs::write(&file, state.to_string()).unwrap();
+        let r = h.ui("state_import_wpf", json!({"path": file}));
+        assert!(matches!(&r, Err(ToolError::Refused(m)) if m.contains("absolute local path")), "{bad}: {r:?}");
+        assert!(!h.engine.view().sessions.iter().any(|s| s.id == "u1"), "nothing of a refused file is imported");
+    }
 }
 
 #[test]

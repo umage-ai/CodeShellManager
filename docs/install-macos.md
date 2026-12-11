@@ -91,6 +91,9 @@ agents.
 | Logs (`codeshell.log`, rotated at 5 MB, three kept) and crash reports | `~/Library/Application Support/CodeShellManager2/logs/` |
 | Per-session MCP configs of a run that saves nothing (`--clean`) | `~/Library/Application Support/CodeShellManager2-mcp/` |
 
+The data folder is private: the app makes it 0700 and its files 0600, whatever your umask, and
+tightens a folder an older version left readable by other accounts when it starts.
+
 `csm doctor` checks the install and the agent registrations, and points at any crash reports.
 
 ## Uninstalling

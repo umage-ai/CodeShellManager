@@ -94,14 +94,49 @@ pub fn fts_phrase(q: &str) -> String {
     format!("\"{}\"", clean.trim().replace('"', "\"\""))
 }
 
+/// The index's folder, 0700 on Unix for the folders it makes (SEC-86; the same rule as
+/// `csm_engine::private_fs`, which this crate cannot use: the engine depends on it).
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(dir)
+    }
+}
+
+/// Makes a missing database file 0600 on Unix before SQLite opens it: SQLite gives the `-wal`
+/// and `-shm` files the database's mode, so all three hold the terminals' output for this
+/// account only. An existing one an older build left readable by others is made 0600 (a file of
+/// another account cannot be changed, and is left). Nothing on Windows.
+fn precreate_private(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let _ = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path);
+        if let Ok(m) = std::fs::symlink_metadata(path)
+            && m.is_file()
+            && m.permissions().mode() & 0o077 != 0
+        {
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
 impl Db {
     /// Opens (creating if needed) and migrates. `None` = in memory.
     pub fn open(path: Option<&Path>) -> Result<Db, IndexError> {
         let conn = match path {
             Some(p) => {
                 if let Some(dir) = p.parent() {
-                    let _ = std::fs::create_dir_all(dir);
+                    let _ = create_private_dir(dir);
                 }
+                precreate_private(p);
                 Connection::open(p)?
             }
             None => Connection::open_in_memory()?,
@@ -321,14 +356,36 @@ impl Db {
     /// Imports `project_notes` from the WPF app's `output.db`, opened read-only. A key already
     /// present is kept unless the WPF note is newer. Returns how many notes were imported.
     pub fn import_wpf_notes(&mut self, path: &Path) -> Result<usize, IndexError> {
+        // The file may be any database someone was handed (SEC-87): never a network path (Windows
+        // would send credentials to the host it names), its schema is not trusted (no functions
+        // from its views or triggers), `project_notes` must be a plain table, and only so many
+        // notes of a sane size are read.
+        let shown = path.to_string_lossy();
+        if shown.starts_with(r"\\") || shown.starts_with("//") {
+            return Err(IndexError::Message(format!("{} is a network path; copy the file to this computer first", path.display())));
+        }
         if !path.is_file() {
             return Err(IndexError::Message(format!("no file at {}", path.display())));
         }
         let src = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
             .map_err(|e| IndexError::Message(format!("could not open {} as a database: {e}", path.display())))?;
+        src.pragma_update(None, "trusted_schema", "OFF")
+            .map_err(|e| IndexError::Message(format!("could not open {} safely: {e}", path.display())))?;
+        let no_table = || IndexError::Message(format!("{} has no notes table; is it the WPF app's output.db?", path.display()));
+        let is_table: bool = src
+            .query_row("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'project_notes'", [], |r| r.get::<_, i64>(0))
+            .map_err(|_| no_table())?
+            > 0;
+        if !is_table {
+            return Err(no_table());
+        }
         let mut st = src
-            .prepare("SELECT folder_path, content, updated_at FROM project_notes")
-            .map_err(|_| IndexError::Message(format!("{} has no notes table; is it the WPF app's output.db?", path.display())))?;
+            .prepare(
+                "SELECT folder_path, content, updated_at FROM project_notes
+                 WHERE length(CAST(content AS BLOB)) <= 1048576 AND length(CAST(folder_path AS BLOB)) <= 4096
+                 LIMIT 100000",
+            )
+            .map_err(|_| no_table())?;
         let rows: Vec<(String, String, i64)> = st
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2).unwrap_or(0))))
             .map_err(|e| IndexError::Message(format!("could not read the notes: {e}")))?
@@ -516,6 +573,24 @@ mod tests {
         Db::open(None).unwrap()
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn the_database_and_its_folder_are_private_on_unix() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("CodeShellManager2");
+        let path = dir.join("index.db");
+        let db = Db::open(Some(&path)).unwrap();
+        drop(db);
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(mode(&path), 0o600);
+        // A database an older build left 0644 is made private when it is opened.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        drop(Db::open(Some(&path)).unwrap());
+        assert_eq!(mode(&path), 0o600);
+    }
+
     fn lines(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| (*s).to_owned()).collect()
     }
@@ -695,5 +770,32 @@ mod tests {
         let junk = dir.path().join("junk.db");
         std::fs::write(&junk, b"not a database at all").unwrap();
         assert!(matches!(db.import_wpf_notes(&junk), Err(IndexError::Message(_))));
+    }
+
+    #[test]
+    fn a_foreign_notes_database_is_read_with_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = mem();
+        // A view in place of the table is refused.
+        let view = dir.path().join("view.db");
+        {
+            let c = Connection::open(&view).unwrap();
+            c.execute_batch("CREATE TABLE t(folder_path TEXT, content TEXT, updated_at INTEGER); CREATE VIEW project_notes AS SELECT * FROM t;")
+                .unwrap();
+        }
+        assert!(matches!(db.import_wpf_notes(&view), Err(IndexError::Message(m)) if m.contains("no notes table")));
+        // An over-long note is skipped; the others come in.
+        let big = dir.path().join("big.db");
+        {
+            let c = Connection::open(&big).unwrap();
+            c.execute_batch("CREATE TABLE project_notes(folder_path TEXT, content TEXT, updated_at INTEGER);").unwrap();
+            c.execute("INSERT INTO project_notes VALUES (?1, ?2, 1)", params!["c:\\big", "x".repeat(1_048_577)]).unwrap();
+            c.execute("INSERT INTO project_notes VALUES (?1, ?2, 1)", params!["c:\\small", "fine"]).unwrap();
+        }
+        assert_eq!(db.import_wpf_notes(&big).unwrap(), 1);
+        assert!(db.note_get("c:\\big").unwrap().is_none());
+        // A network path is refused before anything is opened.
+        assert!(matches!(db.import_wpf_notes(Path::new(r"\\host\share\output.db")), Err(IndexError::Message(m)) if m.contains("network")));
+        assert!(matches!(db.import_wpf_notes(Path::new("//host/share/output.db")), Err(IndexError::Message(m)) if m.contains("network")));
     }
 }

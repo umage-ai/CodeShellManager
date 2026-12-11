@@ -37,6 +37,7 @@ pub mod uploads;
 
 pub use client_host::ClientPeer;
 pub use link::LinkError;
+pub use serve::stream_threads_started;
 pub use server::{PeerServer, RelayConfig, ServerConfig};
 
 /// The terminal emulator version both ends must share (a minor-version match is required,

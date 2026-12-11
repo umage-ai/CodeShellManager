@@ -191,8 +191,18 @@ fn the_msi_helper_runs_installer_close_and_logs_it() {
     let text = std::fs::read_to_string(&log).unwrap();
     assert!(text.contains("installer-close: asked 0 app(s) to quit"), "{text}");
 
-    let status = Command::new(helper).arg("--timeout").arg("5").env("ProgramData", &pd).env("TEMP", tmp.path()).env("TMP", tmp.path()).status().unwrap();
+    // A usage error goes to a new csm-installer-close-*.log in TEMP, nothing under ProgramData.
+    let temp = tmp.path().join("temp");
+    std::fs::create_dir_all(&temp).unwrap();
+    let status = Command::new(helper).arg("--timeout").arg("5").env("ProgramData", &pd).env("TEMP", &temp).env("TMP", &temp).status().unwrap();
     assert_eq!(status.code(), Some(2), "a missing --dir is a usage error");
-    let text = std::fs::read_to_string(pd.join("umage.ai").join("CodeShellManager").join("installer-close.log")).unwrap();
+    assert!(!pd.exists(), "nothing is made under ProgramData");
+    let logs: Vec<_> = std::fs::read_dir(&temp)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("csm-installer-close-"))
+        .collect();
+    assert_eq!(logs.len(), 1, "{logs:?}");
+    let text = std::fs::read_to_string(&logs[0]).unwrap();
     assert!(text.contains("csm-installer-close: bad arguments"), "{text}");
 }
