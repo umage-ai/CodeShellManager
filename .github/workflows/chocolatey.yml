@@ -13,11 +13,15 @@ name: Publish to Chocolatey
 # GITHUB_TOKEN do not trigger other workflows, and CI / Release creates the Release
 # with that token. **Dispatching this manually is the release process**:
 #
-#     gh workflow run chocolatey.yml -f tag=vX.Y.Z
+#     gh workflow run chocolatey.yml --ref v2 -f tag=vX.Y.Z
+#
+# (`--ref v2` runs v2's copy of this file rather than main's older one; drop it once main has
+# v2's workflows. Once the package-publish environment allows `v*` tags only, use `--ref vX.Y.Z`.)
 #
 # See docs/release.md for the full post-tag checklist.
 #
-# Requires repo secret CHOCO_API_KEY (from https://community.chocolatey.org/account)
+# Requires secret CHOCO_API_KEY (from https://community.chocolatey.org/account), kept in the
+# `package-publish` environment (docs/release.md, "Manual hardening"; the repository secret until then),
 # scoped to push for package id `codeshellmanager`.
 
 on:
@@ -35,6 +39,7 @@ permissions:
 
 jobs:
   publish:
+    environment: package-publish
     runs-on: windows-latest
     env:
       # The subject the MSI's signature must carry: umage.ai's Azure Trusted Signing identity (the

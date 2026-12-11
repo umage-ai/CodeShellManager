@@ -36,10 +36,15 @@ name: Release (v2, Linux and macOS)
 #                  SHA256SUMS-macos.txt
 # File names carry the semver (2.0.0-beta.3), never `~`: GitHub renames assets with one.
 #
-# The release and release-v2.yml race for the tag's release: whichever finishes first creates
-# it, the other adds its files. This workflow waits up to 50 minutes for release-v2.yml's release
-# so the title, notes and pre-release flag come from one place, then creates it itself (with the
-# same flags) if it still does not exist.
+# release-v2.yml alone creates the tag's release. This workflow waits up to 50 minutes for it and
+# then adds its files; it FAILS rather than create the release itself (a release made here would
+# carry no Windows files). Before attaching, it checks that the tag still names the commit this
+# run built, and marks the release "latest" only when it is the highest final version (SEC-93).
+#
+# macOS is built in one job (`macos`, no secrets) and signed, notarized and packaged in another
+# (`macos-sign`, a fresh runner that never checks out or builds anything), so the signing
+# secrets never share a runner with cargo or a build script (SEC-91). The sign job takes its
+# secrets from the `release-signing` environment on a tag or release-macos/<tag> branch.
 #
 # macOS signing and notarization (only on a tag, and only when ALL of these secrets exist; a FINAL
 # tag fails without them, a beta or rc is ad-hoc signed with a warning):
@@ -167,9 +172,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: "1.97"
-
-      # The Linux job holds no secrets (read-only token, artifacts only), so it may use the cache.
+      # The Linux job holds no secrets (read-only token, artifacts only), so a dry run may use the
+      # cache. A tag build may not (SEC-92): its unsigned output ships as is to npm, the AUR and the
+      # .deb/.rpm/AppImage, and a cache another branch's run saved is attacker-reachable input.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         with:
           key: release-${{ matrix.arch }}
 
@@ -217,7 +224,7 @@ jobs:
             mkdir -p "$app/samples/addons/$s"
             cp "samples/addons/$s/addon.toml" "$app/samples/addons/$s/"
             # A theme add-on's fonts/ folder (with the licences) goes along.
-            if [ -d "samples/addons/$s/fonts" ]; then cp -r "samples/addons/$s/fonts" "$app/samples/addons/$s/fonts"; fi
+            if [ -d "samples/addons/$s/fonts" ]; then cp -R "samples/addons/$s/fonts" "$app/samples/addons/$s/fonts"; fi
           done
           # The usr/share tree every Linux package ships: the .desktop file, the AppStream metainfo
           # and the hicolor icons (PNG 16 to 512 px and a scalable SVG, all from the drawn icon).
@@ -270,7 +277,8 @@ jobs:
           # Libraries the programs link against (normally only libc, libm, libgcc_s)...
           mkdir -p stage/shlibs/debian
           printf 'Source: codeshellmanager\n\nPackage: codeshellmanager\nArchitecture: any\n' > stage/shlibs/debian/control
-          linked="$(cd stage/shlibs && dpkg-shlibdeps -O $(for f in codeshell csm csm-session-summary csm-review; do echo "../../$lib/$f"; done) \
+          bins=(); for f in codeshell csm csm-session-summary csm-review; do bins+=("../../$lib/$f"); done
+          linked="$(cd stage/shlibs && dpkg-shlibdeps -O "${bins[@]}" \
                      | sed -n 's/^shlibs:Depends=//p')"
           # ...plus the ones winit and wgpu open at run time with dlopen, which dpkg-shlibdeps cannot
           # see: X11 or Wayland, xkbcommon, and EGL (GL fallback) / Vulkan (preferred) for wgpu.
@@ -399,7 +407,7 @@ jobs:
 
       - name: Checksums
         shell: bash
-        run: cd dist && sha256sum * | tee SHA256SUMS-linux-${ARCH}.txt
+        run: cd dist && sha256sum -- * | tee "SHA256SUMS-linux-${ARCH}.txt"
 
       - name: Upload packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -408,7 +416,7 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  # ── macOS: universal .app in a .dmg ───────────────────────────────────────────────────────
+  # ── macOS build: universal .app, unsigned, no secrets ────────────────────────────────────
   macos:
     needs: version
     # Every release tag, and a release-macos/ branch (see the top of this file).
@@ -418,9 +426,6 @@ jobs:
       SEMVER: ${{ needs.version.outputs.semver }}
       BASE: ${{ needs.version.outputs.base }}
       BUILD: ${{ github.run_number }}
-      IS_TAG: ${{ needs.version.outputs.release }}
-      FINAL: ${{ needs.version.outputs.final }}
-      HAS_APPLE_SIGNING: ${{ secrets.APPLE_CERTIFICATE_P12 != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' && secrets.APPLE_SIGNING_IDENTITY != '' && secrets.APPLE_API_KEY_ID != '' && secrets.APPLE_API_ISSUER_ID != '' && secrets.APPLE_API_KEY_P8 != '' }}
       # Matches LSMinimumSystemVersion in installer/macos/Info.plist.
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
@@ -433,22 +438,8 @@ jobs:
           toolchain: "1.97"
           targets: aarch64-apple-darwin,x86_64-apple-darwin
 
-      # No build cache here: this job holds the Apple signing secrets, and a restored cache is
-      # attacker-reachable input to what gets signed.
-
-      # A final release goes to everyone (Homebrew, npm): never without Developer ID signing and
-      # notarization. Betas and release candidates may ship ad-hoc signed, with a warning.
-      - name: Refuse an unsigned final release
-        if: env.HAS_APPLE_SIGNING != 'true'
-        shell: bash
-        run: |
-          if [ "$FINAL" = "true" ]; then
-            echo "::error::A final release needs all six APPLE_* secrets (docs/distribution.md, section 3); at least one is missing."
-            exit 1
-          fi
-          if [ "$IS_TAG" = "true" ]; then
-            echo "::warning::The APPLE_* secrets are not all set: this macOS build is ad-hoc signed and not notarized."
-          fi
+      # No build cache here: this job's output is what the sign job signs, and a restored cache is
+      # attacker-reachable input to it.
 
       - name: Stamp the workspace version
         shell: bash
@@ -505,10 +496,84 @@ jobs:
 
           "$app/Contents/MacOS/csm" --help > /dev/null || echo "::warning::csm --help exited non-zero"
 
+      # A tar keeps the bundle's executable bits (an artifact zip would drop them).
+      - name: Pack the unsigned app
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p unsigned
+          # No AppleDouble (._*) entries or extended attributes: they would break the bundle's seal.
+          COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs -C stage -cf unsigned/CodeShellManager.app.tar CodeShellManager.app
+
+      - name: Upload the unsigned app
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: macos-unsigned-${{ needs.version.outputs.semver }}
+          path: unsigned/CodeShellManager.app.tar
+          if-no-files-found: error
+          retention-days: 3
+
+  # ── macOS sign: a fresh runner, no checkout, no build; signs, notarizes, packages ─────────
+  # SEC-91: the Apple certificate and API key never reach a runner that ran cargo or a build
+  # script, so a process left behind by a compromised dependency cannot read them.
+  macos-sign:
+    name: macos (sign and package)
+    needs: [version, macos]
+    runs-on: macos-latest
+    # A release (a tag, or a release-macos/<tag> branch that checks signing) takes the Apple
+    # secrets from the protected environment; a macOS dry run uses none and is ad-hoc signed.
+    environment: ${{ needs.version.outputs.release == 'true' && 'release-signing' || '' }}
+    env:
+      SEMVER: ${{ needs.version.outputs.semver }}
+      IS_TAG: ${{ needs.version.outputs.release }}
+      FINAL: ${{ needs.version.outputs.final }}
+      HAS_APPLE_SIGNING: ${{ secrets.APPLE_CERTIFICATE_P12 != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' && secrets.APPLE_SIGNING_IDENTITY != '' && secrets.APPLE_API_KEY_ID != '' && secrets.APPLE_API_ISSUER_ID != '' && secrets.APPLE_API_KEY_P8 != '' }}
+    steps:
+      # A final release goes to everyone (Homebrew, npm): never without Developer ID signing and
+      # notarization. Betas and release candidates may ship ad-hoc signed, with a warning.
+      - name: Refuse an unsigned final release
+        if: env.HAS_APPLE_SIGNING != 'true'
+        shell: bash
+        run: |
+          if [ "$FINAL" = "true" ]; then
+            echo "::error::A final release needs all six APPLE_* secrets (docs/distribution.md, section 3) in the release-signing environment (or the repository); at least one is missing."
+            exit 1
+          fi
+          if [ "$IS_TAG" = "true" ]; then
+            echo "::warning::The APPLE_* secrets are not all set: this macOS build is ad-hoc signed and not notarized."
+          fi
+
+      # No checkout: nothing from the repository runs here.
+      - name: Download the unsigned app
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: macos-unsigned-${{ needs.version.outputs.semver }}
+          path: unsigned
+
+      - name: Unpack
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Only CodeShellManager.app/..., no absolute or parent paths.
+          entries="$(tar -tf unsigned/CodeShellManager.app.tar)"
+          outside="$(grep -v -E '^CodeShellManager\.app(/|$)' <<< "$entries" || true)"
+          if [ -n "$outside" ] || grep -q -E '(^|/)\.\.(/|$)' <<< "$entries"; then
+            echo "::error::unexpected path in the unsigned app archive"; exit 1
+          fi
+          mkdir -p stage dist
+          tar --no-same-owner -C stage -xf unsigned/CodeShellManager.app.tar
+          test -x stage/CodeShellManager.app/Contents/MacOS/codeshell
+
       # Developer ID signing, hardened runtime, secure timestamp: what notarization requires.
       # The helpers are signed first, then the bundle (no --deep: it signs in the wrong order and
-      # hides mistakes).
-      - name: Sign (Developer ID)
+      # hides mistakes). Then the disk image is made and signed in the same step, so the keychain
+      # is needed for one step only.
+      # The keychain: a random password, auto-lock after 15 minutes idle (and on sleep), and the
+      # key usable by codesign alone (-T /usr/bin/codesign, not -A for every program). The .p12
+      # password goes to `security import -P` on its command line: security(1) has no other
+      # non-interactive way to take it. That is visible to processes of the same user on this
+      # runner only while the import runs; the runner is ephemeral and runs nothing else.
+      - name: Sign (Developer ID) and disk image
         if: env.IS_TAG == 'true' && env.HAS_APPLE_SIGNING == 'true'
         shell: bash
         env:
@@ -517,16 +582,18 @@ jobs:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
         run: |
           set -euo pipefail
+          umask 077
           kc="$RUNNER_TEMP/signing.keychain-db"
           kc_pw="$(openssl rand -hex 24)"
-          echo "$APPLE_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          printf '%s' "$APPLE_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
           security create-keychain -p "$kc_pw" "$kc"
-          security set-keychain-settings -lut 21600 "$kc"
+          security set-keychain-settings -lut 900 "$kc"
           security unlock-keychain -p "$kc_pw" "$kc"
-          security import "$RUNNER_TEMP/cert.p12" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$kc"
-          security set-key-partition-list -S apple-tool:,apple: -k "$kc_pw" "$kc" > /dev/null
-          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          security import "$RUNNER_TEMP/cert.p12" -k "$kc" -f pkcs12 -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
           rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kc_pw" "$kc" > /dev/null
+          # shellcheck disable=SC2046  # the existing search list, one keychain path per word
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
 
           app="stage/CodeShellManager.app"
           for f in csm csm-session-summary csm-review codeshell; do
@@ -535,9 +602,17 @@ jobs:
           codesign --force --options runtime --timestamp --keychain "$kc" --sign "$APPLE_SIGNING_IDENTITY" "$app"
           codesign --verify --strict --verbose=2 "$app"
 
+          mkdir -p stage/dmg
+          cp -R "$app" stage/dmg/
+          ln -s /Applications stage/dmg/Applications
+          dmg="dist/CodeShellManager-${SEMVER}-macos-universal.dmg"
+          hdiutil create -volname "CodeShellManager" -srcfolder stage/dmg -ov -format UDZO "$dmg"
+          codesign --force --timestamp --keychain "$kc" --sign "$APPLE_SIGNING_IDENTITY" "$dmg"
+          security delete-keychain "$kc"
+
       # Unsigned build: ad-hoc sign the whole bundle so its seal covers Info.plist and Resources
       # (the linker's per-binary ad-hoc signatures do not), which arm64 Macs need to launch it.
-      - name: Sign (ad hoc)
+      - name: Sign (ad hoc) and disk image
         if: env.IS_TAG != 'true' || env.HAS_APPLE_SIGNING != 'true'
         shell: bash
         run: |
@@ -546,31 +621,25 @@ jobs:
           for f in csm csm-session-summary csm-review codeshell; do codesign --force --sign - "$app/Contents/MacOS/$f"; done
           codesign --force --sign - "$app"
           codesign --verify --strict --verbose=2 "$app"
-
-      - name: Disk image
-        shell: bash
-        run: |
-          set -euo pipefail
           mkdir -p stage/dmg
-          cp -R stage/CodeShellManager.app stage/dmg/
+          cp -R "$app" stage/dmg/
           ln -s /Applications stage/dmg/Applications
           hdiutil create -volname "CodeShellManager" -srcfolder stage/dmg -ov -format UDZO \
             "dist/CodeShellManager-${SEMVER}-macos-universal.dmg"
 
-      - name: Sign, notarize and staple the disk image
+      - name: Notarize and staple the disk image
         if: env.IS_TAG == 'true' && env.HAS_APPLE_SIGNING == 'true'
         shell: bash
         env:
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
           APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
         run: |
           set -euo pipefail
+          umask 077
           dmg="dist/CodeShellManager-${SEMVER}-macos-universal.dmg"
-          codesign --force --timestamp --keychain "$RUNNER_TEMP/signing.keychain-db" --sign "$APPLE_SIGNING_IDENTITY" "$dmg"
           key="$RUNNER_TEMP/AuthKey.p8"
-          echo "$APPLE_API_KEY_P8" | base64 --decode > "$key"
+          printf '%s' "$APPLE_API_KEY_P8" | base64 --decode > "$key"
           xcrun notarytool submit "$dmg" --key "$key" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID" --wait --timeout 30m
           rm -f "$key"
           xcrun stapler staple "$dmg"
@@ -591,14 +660,17 @@ jobs:
           # No resource forks or extended attributes: they would arrive as ._ files on Linux (npm).
           ditto -c -k --norsrc --noextattr --keepParent "$app" "dist/CodeShellManager-${SEMVER}-macos-universal.zip"
 
+      # The signing step deletes its keychain itself; this catches a step that failed half way.
       - name: Remove the signing keychain
         if: always() && env.IS_TAG == 'true' && env.HAS_APPLE_SIGNING == 'true'
         shell: bash
-        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/AuthKey.p8"
 
       - name: Checksums
         shell: bash
-        run: cd dist && shasum -a 256 * | tee SHA256SUMS-macos.txt
+        run: cd dist && shasum -a 256 -- * | tee SHA256SUMS-macos.txt
 
       - name: Upload packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -609,24 +681,29 @@ jobs:
 
   # ── GitHub release: attach the Linux and macOS files to the tag's release ─────────────────
   github-release:
-    needs: [version, linux, macos]
+    needs: [version, linux, macos-sign]
     if: needs.version.outputs.publish == 'true'
     runs-on: ubuntu-latest
     permissions:
-      contents: write   # create the release or add files to it (this job only)
+      contents: write   # add files to the release (this job only)
       actions: read     # download this run's artifacts
     env:
       GH_TOKEN: ${{ github.token }}
+      # Validated by the version job (strict regex) before this job can run.
       TAG: ${{ github.ref_name }}
       SEMVER: ${{ needs.version.outputs.semver }}
       FINAL: ${{ needs.version.outputs.final }}
+      PRERELEASE: ${{ needs.version.outputs.prerelease }}
     steps:
-      # No checkout: this job runs nothing from the repository.
+      # No checkout: this job runs nothing from the repository. Only the three package artifacts
+      # (never the unsigned macOS build).
       - name: Download this run's packages
         shell: bash
         run: |
           set -euo pipefail
-          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -D dl
+          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -D dl \
+            -n "codeshellmanager-${SEMVER}-linux-x86_64" -n "codeshellmanager-${SEMVER}-linux-aarch64" \
+            -n "codeshellmanager-${SEMVER}-macos"
           mkdir upload
           find dl -type f -exec mv -n {} upload/ \;
           ls -la upload
@@ -644,6 +721,8 @@ jobs:
           # The checksums still match after the trip through artifacts.
           ( cd upload && for s in SHA256SUMS-*.txt; do sha256sum -c "$s"; done )
 
+      # release-v2.yml alone creates the release (title, notes, pre-release flag in one place).
+      # This job never creates one (SEC-93): a release made here would carry no Windows files.
       - name: Wait for the Windows release
         shell: bash
         run: |
@@ -653,20 +732,49 @@ jobs:
             fi
             sleep 30
           done
-          echo "::warning::release-v2.yml has not created the release for $TAG after 50 minutes; creating it here with the same flags."
+          echo "::error::release-v2.yml has not created the release for $TAG after 50 minutes. Re-run this job once it exists."
+          exit 1
 
-      # The same pinned action and the same flags as release-v2.yml, so whichever workflow creates
-      # the release, it looks the same: pre-release for -beta/-rc, otherwise latest.
+      # SEC-93: the same check as release-v2.yml's release job. The tag must still name the commit
+      # this run built, and "latest" goes only to the highest final version.
+      - name: Check the tag and choose "latest"
+        id: check
+        shell: bash
+        run: |
+          set -euo pipefail
+          read -r type obj < <(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '"\(.object.type) \(.object.sha)"')
+          # An annotated tag points at a tag object: follow it (bounded) to the commit.
+          for _ in 1 2 3 4 5; do
+            [ "$type" = "tag" ] || break
+            read -r type obj < <(gh api "repos/$GITHUB_REPOSITORY/git/tags/$obj" --jq '"\(.object.type) \(.object.sha)"')
+          done
+          if [ "$type" != "commit" ] || [ "$obj" != "$GITHUB_SHA" ]; then
+            echo "::error::$TAG now resolves to $type $obj, not $GITHUB_SHA, the commit this run built. Nothing is attached."
+            exit 1
+          fi
+          latest=false
+          if [ "$PRERELEASE" != "true" ]; then
+            highest="$( { gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft | not) | select(.prerelease | not) | .tag_name'; echo "$TAG"; } \
+                        | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' | sort -V | tail -n 1)"
+            if [ "v$highest" = "$TAG" ]; then latest=true; fi
+            echo "Highest final release: v$highest"
+          fi
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          echo "$TAG is $GITHUB_SHA; make_latest=$latest"
+
+      # The same pinned action and the same flags as release-v2.yml, so the release keeps its
+      # title, pre-release flag and "latest" whichever workflow touches it last.
       - name: Attach to the GitHub release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ github.ref_name }}
           prerelease: ${{ needs.version.outputs.prerelease == 'true' }}
-          make_latest: ${{ needs.version.outputs.prerelease == 'true' && 'false' || 'true' }}
+          make_latest: ${{ steps.check.outputs.latest }}
           name: CodeShellManager ${{ needs.version.outputs.semver }}
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: upload/*
+
 
   # ── Package managers (final releases only): Homebrew tap, AUR, npm ───────────────────────
   packages:
@@ -676,8 +784,12 @@ jobs:
     permissions:
       contents: read
       id-token: write   # npm provenance
+      actions: read     # publish-packages.yml checks which run built the tag (a dispatch)
     with:
       tag: ${{ github.ref_name }}
+    # Repository secrets, while they exist. Once they live in the `package-publish` environment
+    # only, these are empty and the called jobs (which name that environment) read the
+    # environment's secrets instead (GitHub: an environment secret wins over a passed one).
     secrets:
       HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
       AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
