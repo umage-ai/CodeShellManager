@@ -27,7 +27,7 @@ mod status_log;
 mod usage;
 
 pub use claude::{ClaudeFile, ClaudeGroupBy, ClaudeIngest, ClaudeLive, ClaudeQuality, ClaudeSummaryRow, Pricer};
-pub use clean::{LineCleaner, normalize_folder};
+pub use clean::{LineCleaner, normalize_folder, redact_secrets};
 pub use db::{Db, IndexError, NoteHit, NoteRow, OutputHit, SCHEMA_VERSION, SchemaStats, fts_phrase};
 pub use handle::{Index, IndexLocation, IndexOptions};
 pub use retention::{PruneReport, RetentionPolicy, StorageInfo};

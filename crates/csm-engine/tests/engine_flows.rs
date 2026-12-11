@@ -161,6 +161,25 @@ fn send_text_pastes_bracketed_submits_separately_and_refuses_mid_turn() {
 }
 
 #[test]
+fn unsubmitted_text_into_a_program_without_bracketed_paste_never_carries_an_enter() {
+    // SEC-72: without bracketed paste a line break is Enter, so `submit: false` must not run.
+    let h = H::new();
+    let id = h.session("pwsh");
+    let pty = h.pty(0);
+    let r = h.ui("session_send_text", json!({"session_id": id, "text": "rm -rf a\nrm -rf b", "force": true}));
+    assert!(matches!(&r, Err(ToolError::Refused(m)) if m.contains("bracketed paste")), "{r:?}");
+    assert!(!pty.written_text().contains("rm -rf"), "nothing was written");
+    // One line with a trailing newline goes in without it.
+    h.ok("session_send_text", json!({"session_id": id, "text": "echo hi\r\n", "force": true}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !pty.written_text().contains("echo hi") && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let w = pty.written_text();
+    assert!(w.contains("echo hi") && !w.contains(['\r', '\n']), "{w:?}");
+}
+
+#[test]
 fn close_refuses_a_busy_session_without_force_and_reopen_brings_it_back() {
     let h = H::new();
     let id = h.session("claude");
@@ -970,7 +989,8 @@ fn an_ssh_config_alias_session_runs_ssh_with_the_file_and_the_remote_command_as_
 #[test]
 fn an_ssh_key_file_is_one_argument_kept_by_edit_reopen_and_duplicate() {
     let h = H::new();
-    let out = h.ok("session_new", json!({"kind": "ssh", "name": "box", "focus": false, "ssh": {"host": "h", "key_file": "  C:\\my keys\\id \"w\"  "}}));
+    let out =
+        h.ok("session_new", json!({"kind": "ssh", "name": "box", "focus": false, "ssh": {"host": "h", "key_file": "  C:\\my keys\\id \"w\"  "}}));
     let id = out.data["id"].as_str().unwrap().to_owned();
     let argv = h.pty(0).argv.clone();
     assert_eq!(argv[..3], ["ssh", "-i", "C:\\my keys\\id \"w\""], "{argv:?}");
@@ -993,7 +1013,14 @@ fn an_ssh_key_file_is_one_argument_kept_by_edit_reopen_and_duplicate() {
 #[test]
 fn a_rerun_session_comes_back_without_a_claude_resume_flag() {
     let mut app = test_app();
-    let mut s = ShellSession { id: "r".into(), command: "claude".into(), args: "--model x".into(), resume_rerun: true, claude_session_id: Some("11111111-2222-3333-4444-555555555555".into()), ..Default::default() };
+    let mut s = ShellSession {
+        id: "r".into(),
+        command: "claude".into(),
+        args: "--model x".into(),
+        resume_rerun: true,
+        claude_session_id: Some("11111111-2222-3333-4444-555555555555".into()),
+        ..Default::default()
+    };
     s.working_folder = std::env::temp_dir().to_string_lossy().into_owned();
     app.sessions.push(s);
     let h = H::start(app, |_| {});

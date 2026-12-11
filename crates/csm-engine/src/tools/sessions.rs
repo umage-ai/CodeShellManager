@@ -468,7 +468,9 @@ fn apply_connection(
                 s.ssh_key_file = kf.trim().to_owned();
                 let argv = x.remote_argv.unwrap_or_default();
                 if argv.len() > MAX_REMOTE_ARGV || argv.iter().any(|a| a.len() > MAX_REMOTE_ARG) {
-                    return Err(ToolError::InvalidParams(format!("`ssh.remote_argv` has more than {MAX_REMOTE_ARGV} elements or one over {MAX_REMOTE_ARG} bytes")));
+                    return Err(ToolError::InvalidParams(format!(
+                        "`ssh.remote_argv` has more than {MAX_REMOTE_ARGV} elements or one over {MAX_REMOTE_ARG} bytes"
+                    )));
                 }
                 for a in &argv {
                     no_controls("ssh.remote_argv", a)?;
@@ -554,7 +556,10 @@ pub(crate) fn session_new_owned(ctx: &mut Ctx<'_>, params: Value, owner: Option<
     let settings = &ctx.state.app.settings;
     let (command, args) = match &chosen {
         Some((_, program, rest)) => (program.clone(), rest.clone()),
-        None => (p.command.clone().filter(|c| !c.trim().is_empty()).unwrap_or_else(|| settings.default_command.clone()), p.args.clone().unwrap_or_default()),
+        None => (
+            p.command.clone().filter(|c| !c.trim().is_empty()).unwrap_or_else(|| settings.default_command.clone()),
+            p.args.clone().unwrap_or_default(),
+        ),
     };
     no_controls("command", &command)?;
     no_controls("args", &args)?;
@@ -659,14 +664,8 @@ fn pane_focus_prev(ctx: &mut Ctx<'_>, _params: Value) -> Reply {
 /// in sidebar order. With no focused one in that list, forward takes the first and back the last.
 fn pane_focus_step(ctx: &mut Ctx<'_>, forward: bool) -> Reply {
     let tab = ctx.state.app.ui.rail_tab.clone();
-    let shown: Vec<String> = ctx
-        .state
-        .app
-        .sessions
-        .iter()
-        .filter(|s| !s.is_dormant && tab.as_deref().is_none_or(|t| s.group_id == t))
-        .map(|s| s.id.clone())
-        .collect();
+    let shown: Vec<String> =
+        ctx.state.app.sessions.iter().filter(|s| !s.is_dormant && tab.as_deref().is_none_or(|t| s.group_id == t)).map(|s| s.id.clone()).collect();
     let n = shown.len();
     let at = ctx.state.rt.focused.as_deref().and_then(|f| shown.iter().position(|x| x == f));
     let to = match (at, forward) {
@@ -1002,7 +1001,10 @@ fn session_drop_paths(ctx: &mut Ctx<'_>, params: Value) -> Reply {
     let paths: Vec<String> = if kind == SessionKind::Wsl {
         p.paths
             .iter()
-            .map(|path| wsl_path(path).ok_or_else(|| ToolError::Refused(format!("{path} is not a Windows drive path or a WSL path, so the WSL session cannot read it"))))
+            .map(|path| {
+                wsl_path(path)
+                    .ok_or_else(|| ToolError::Refused(format!("{path} is not a Windows drive path or a WSL path, so the WSL session cannot read it")))
+            })
             .collect::<Result<_, _>>()?
     } else {
         p.paths.clone()
@@ -1057,8 +1059,22 @@ pub(super) fn wsl_path(path: &str) -> Option<String> {
     if out.is_empty() { None } else { Some(out) }
 }
 
+/// Text sent with `submit: false` into a program that has not turned on bracketed paste
+/// (SEC-72). There a line break is Enter, so "do not submit" would still run each line: a single
+/// line loses its trailing line breaks, and text with a line break inside is refused.
+pub(super) fn one_line_unsubmitted(text: &str) -> Result<&str, ToolError> {
+    let body = text.trim_end_matches(['\r', '\n']);
+    if body.contains(['\r', '\n']) {
+        return Err(ToolError::Refused(
+            "this session's program has not turned on bracketed paste, so line breaks would run as Enter; send one line, or set submit".into(),
+        ));
+    }
+    Ok(body)
+}
+
 /// Pastes `text` into one live session (bracketed paste; `submit` presses Enter after it, as its
-/// own write) and returns the session's name. Refuses an asleep, starting or exited session, and
+/// own write) and returns the session's name. Without bracketed paste and without `submit`, text
+/// must be one line ([`one_line_unsubmitted`]). Refuses an asleep, starting or exited session, and
 /// one that is mid-turn unless `force`. The caller checks the size and the self rule.
 pub(super) fn paste_into(ctx: &mut Ctx<'_>, session_id: &str, text: &str, submit: bool, force: bool) -> Result<String, ToolError> {
     let i = find(ctx.state, session_id)?;
@@ -1082,7 +1098,10 @@ pub(super) fn paste_into(ctx: &mut Ctx<'_>, session_id: &str, text: &str, submit
         )));
     }
     let io = rt.io.clone();
-    let bytes = input::paste(Untrusted(text), io.mode());
+    let mode = io.mode();
+    let text =
+        if submit || mode.contains(csm_term::alacritty_terminal::term::TermMode::BRACKETED_PASTE) { text } else { one_line_unsubmitted(text)? };
+    let bytes = input::paste(Untrusted(text), mode);
     if !io.write(&bytes) {
         return Err(ToolError::Failed("the session is not accepting input".into()));
     }
@@ -1267,5 +1286,23 @@ mod drop_tests {
         assert!(matches!(drop_quoting(SessionKind::Wsl), Quoting::Posix));
         assert!(matches!(drop_quoting(SessionKind::Ssh), Quoting::Posix));
         assert_eq!(matches!(drop_quoting(SessionKind::Local), Quoting::Windows), cfg!(windows));
+    }
+}
+
+#[cfg(test)]
+mod unbracketed_tests {
+    use super::*;
+
+    #[test]
+    fn unsubmitted_text_without_bracketed_paste_is_one_line() {
+        // SEC-72: a line break would be Enter, so "do not submit" would still run the line.
+        assert_eq!(one_line_unsubmitted("git status").unwrap(), "git status");
+        for t in ["git status\n", "git status\r\n", "git status\r", "git status\n\n"] {
+            assert_eq!(one_line_unsubmitted(t).unwrap(), "git status", "{t:?}");
+        }
+        for t in ["rm -rf a\nrm -rf b", "a\r\nb\n", "a\rb", "\nb"] {
+            let e = one_line_unsubmitted(t).unwrap_err();
+            assert!(matches!(&e, ToolError::Refused(m) if m.contains("bracketed paste")), "{t:?}: {e:?}");
+        }
     }
 }

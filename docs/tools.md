@@ -43,7 +43,12 @@ MCP clients and paired devices.
   (close a busy session) takes a parameter instead (`force: bool`, default false) and refuses
   with a clear error without it.
 - **Untrusted text into a PTY is pasted, never typed.** `session_send_text` uses bracketed paste;
-  `submit: true` adds the Enter separately.
+  `submit: true` adds the Enter separately. When the program has not turned on bracketed paste (a
+  plain shell), a line break is Enter, so with `submit: false` (`session_send_text`,
+  `session_send_text_many`, `task_assign`) one line loses its trailing line breaks and text with a
+  line break inside is refused (SEC-72). A clipboard paste there drops a single line's trailing
+  line breaks too (several lines ask first), and the paste loses bidi controls, zero-width
+  characters and the BOM, which could make it read differently from what runs.
 
 
 ## Consent
@@ -78,6 +83,15 @@ the line between an agent (an MCP client, a paired device, an add-on) and the pe
 - Every git the app runs gets `-c core.fsmonitor=false -c core.untrackedCache=false
   -c protocol.ext.allow=never` first, so a repository's own config cannot make git run a program
   while the app polls it. Hooks still run for operations you start (commit, switch, worktree add).
+- The reads the app makes on its own (status, diff, file views) also switch off every filter
+  driver (`filter.<name>.clean`, `.smudge`, `.process`) that the repository's own config sets
+  (SEC-70). The app lists them with `git config --show-scope` first, which runs nothing, and
+  caches the answer until the repository's config file changes. Drivers from your own system or
+  global config (Git LFS, nbstripout) stay on, and so does a repository's Git LFS driver when it
+  is the exact command `git lfs install` writes: switching LFS off would show every LFS file as
+  modified. A driver name `-c` cannot express stops the read. Operations you start keep every
+  filter. Submodules: git checks a submodule's working tree with the submodule's own config, and
+  only drivers named in the outer repository are switched off there.
 - An OSC 52 clipboard write is accepted only from the focused session, and a toast names it.
 
 Two extra rules the engine enforces regardless of grants:
@@ -241,7 +255,11 @@ Built in `csm-engine` (`tools/search.rs`) over the `csm-index` crate (SQLite + F
 | `project_docs_list` ✅ | session_id? \| path? | read | the project docs of a session's folder (or an absolute folder): `README.md`, `CLAUDE.md`, `AGENTS.md`, `CLAUDE.local.md`, `GEMINI.md`, `.claude/CLAUDE.md`, matched ignoring case, in that order, plus the same names at the top of the git repository when that is another folder (found by walking up to `.git`; no git process). Each with `name`, `rel`, `path`, `scope`, `size`, `modified_ms`; `default` is CLAUDE.md, else AGENTS.md, else README.md, else the first. Refused for SSH sessions. Built in `tools/docs.rs` over `csm_services::project_docs`, on a worker |
 | `project_doc_get` ✅ | session_id? \| path?, file | read | one listed doc's text (`file`: its `rel`, `path` or `name`); anything else is refused, compared by canonical path (no traversal, no links out). Cut at 1 MiB (`truncated`); not UTF-8 is decoded lossily (`lossy`). The inspector's Docs tab polls `project_docs_list` every 2 s and re-reads when the shown doc's size or time changes |
 
-**Storage.** `index.db` in the *local* (non-roaming) app data dir, `CodeShellManager2\index.db` (moved once from the pre-v2 `CodeShellManager-rs` folder); a state file elsewhere (`--config-dir`, `CSM_CONFIG_DIR`, `CSM_STATE_PATH`, portable) gets it beside it. `--clean` and an isolated run (`CSM_CONFIG_DIR` empty) index **in memory**: nothing reaches the disk. Output is fed from the PTY reader thread as raw bytes (non-blocking; over a byte bound a chunk is dropped and counted), then ANSI-stripped (including the bundled ConPTY's `ESC[1t ESC[c`), cut into lines, batched and written on the DB thread, and trimmed to the newest 20 MiB per session. Schema is versioned with `PRAGMA user_version`; a file that cannot be opened is moved aside as `index.db.bad-<ms>`.
+**Storage.** `index.db` in the *local* (non-roaming) app data dir, `CodeShellManager2\index.db` (moved once from the pre-v2 `CodeShellManager-rs` folder); a state file elsewhere (`--config-dir`, `CSM_CONFIG_DIR`, `CSM_STATE_PATH`, portable) gets it beside it. `--clean` and an isolated run (`CSM_CONFIG_DIR` empty) index **in memory**: nothing reaches the disk. Output is fed from the PTY reader thread as raw bytes (non-blocking; over a byte bound a chunk is dropped and counted), then ANSI-stripped (including the bundled ConPTY's `ESC[1t ESC[c`), cut into lines, batched and written on the DB thread, and trimmed to the newest 20 MiB per session.
+
+**Secrets are not stored** (SEC-73). Before a line is written, well-known token shapes are replaced by a short prefix and `…[redacted]`: Anthropic (`sk-ant-oat01-…`, which `claude setup-token` prints), OpenAI (`sk-…`, `sk-proj-…`), GitHub (`ghp_` and the other `gh?_`, `github_pat_`), AWS access key ids (`AKIA…`) and Slack (`xox?-`). A token must start a word, and a bare `sk-` needs a digit in it, so kebab-case words stay. A PEM private key keeps its header line, marked `[redacted private key]`, and loses its body up to the END line. The cleaner works on whole lines, so a token split across two PTY reads is still caught; when a program wraps a long token itself, a next line made only of token characters is redacted too. What is not caught: a line cut by the 16 KiB no-newline limit or the idle flush in the middle of a token, and secrets of other shapes. The live terminal, its scrollback and `session_read_output` are not changed.
+
+Schema is versioned with `PRAGMA user_version`; a file that cannot be opened is moved aside as `index.db.bad-<ms>`.
 
 ### app
 ✅ `app_info`, `settings_get/set`, `recently_closed_list`, `session_recent` (the Recent menu, Ctrl+Shift+E), `state_import_wpf`, `app_quit` (force?), `grant_list` / `grant_revoke`, `wsl_distros` (read; the new-session panel's distro list, probed off the engine thread), `open_folder`, `open_with`, `open_url` (a link Ctrl+clicked in a terminal; absolute http/https only), `open_with_list`, `open_with_set`, `open_with_detect`, `open_with_pending`, `open_with_pending_answer`, `consent_list`, `consent_answer` (UI only).
@@ -289,8 +307,10 @@ process spawns, its running time when it exits or is torn down. `session_send_co
 (session_id, command, force?) types one of the `ClaudeCommands` setting's entries (default /help,
 /clear, /compact, /status, /memory, /init, /remote-control, exit; app-only key) and presses Enter separately; any
 other text is refused (use `session_send_text`, which pastes). File drops onto a pane go through
-`session_send_text` with `csm_core::dropped_paths` quoting (control and format characters
-rejected, Windows double quotes / POSIX single quotes, ≤ 64 paths).
+`session_drop_paths` with `csm_core::dropped_paths` quoting (control and format characters
+rejected, Windows double quotes / POSIX single quotes, ≤ 64 paths). On Windows a path with `"`,
+`$`, a backtick or a curly double quote is left out: PowerShell and Git Bash expand those inside
+double quotes (SEC-71).
 
 **Claude usage** (`tools/usage.rs`, reader in `usage_tail.rs`, parsing and pricing in
 `csm-services::claude_usage`, summaries in `csm_core::claude_usage`; a port of ContextCost). App
