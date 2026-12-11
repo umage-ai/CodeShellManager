@@ -28,12 +28,14 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use csm_engine::{
-    AuditEvent, Caller, DeviceInfo, Engine, EnableRequest, PairAnswer, PairingStarted, PeerHost, PeerStatus, PendingPair, Revoke, ToolError,
+    AuditEvent, Caller, DeviceInfo, EnableRequest, Engine, PairAnswer, PairingStarted, PeerHost, PeerStatus, PendingPair, Revoke, ToolError,
 };
 use csm_peer_proto::addr::{PeerAddr, check_bind};
 use csm_peer_proto::codec::{CodecError, Frame};
 use csm_peer_proto::ids::{PAIRING_ID_LEN, PSK_LEN};
-use csm_peer_proto::msg::{ByeReason, ConsentOutcome, ErrorKind, Level, Msg, Outcome, PROTOCOL_VERSION, UploadKind, UploadRefused, check_term_versions, valid_name};
+use csm_peer_proto::msg::{
+    ByeReason, ConsentOutcome, ErrorKind, Level, Msg, Outcome, PROTOCOL_VERSION, UploadKind, UploadRefused, check_term_versions, valid_name,
+};
 use csm_peer_proto::noise::{Route, check_code, route};
 use csm_peer_proto::pairing::{DenyReason, PairMsg, PeerOffer, SLOT_SECS};
 use serde::{Deserialize, Serialize};
@@ -43,16 +45,16 @@ use crate::audit::{Audit, clean};
 use crate::devices::{Device, DeviceStore, level_name};
 use crate::fsperm;
 use crate::identity::Identity;
+use crate::link::{Established, Io, Link, LinkError, OUTBOX_LEN, Outbox, Reader, respond};
 use crate::relay_pump::{AllowList, HostRoute, HostStatus, OnChannel, RelayHost};
-use csm_engine::{RelayInfo, RelaySetRequest};
-use csm_remote_proto::ids::{b64_decode_fixed, b64_encode};
+use crate::serve::{Drivers, Knobs, Serving, Who};
 use crate::transport::Stream;
 use crate::uploads::{self, Plan, UploadHub};
-use csm_peer_proto::pairing::RelayRoute;
-use csm_remote_proto::relay::HostToRelay;
-use crate::link::{Established, Io, Link, LinkError, OUTBOX_LEN, Outbox, Reader, respond};
-use crate::serve::{Drivers, Knobs, Serving, Who};
 use crate::{TERM_VERSION, unix_secs};
+use csm_engine::{RelayInfo, RelaySetRequest};
+use csm_peer_proto::pairing::RelayRoute;
+use csm_remote_proto::ids::{b64_decode_fixed, b64_encode};
+use csm_remote_proto::relay::HostToRelay;
 
 /// Knobs a test turns (short lifetimes); the defaults are the design's.
 #[derive(Debug, Clone)]
@@ -395,7 +397,10 @@ impl PeerServer {
             st.unconfirmed = unconfirmed.clone();
             (st.generation, st.devices.as_ref().map_or(0, |d| d.list().len()))
         };
-        self.inner.audit.record("resumed", json!({"address": addr.to_string(), "all_interfaces": all, "all_interfaces_unconfirmed": unconfirmed.is_some(), "devices": devices}));
+        self.inner.audit.record(
+            "resumed",
+            json!({"address": addr.to_string(), "all_interfaces": all, "all_interfaces_unconfirmed": unconfirmed.is_some(), "devices": devices}),
+        );
         let notice = resume_notice(devices, addr, all, unconfirmed.is_some());
         self.restore_relay();
         if let Err(e) = self.inner.try_listen(gen_) {
@@ -454,6 +459,14 @@ impl Inner {
             st.devices = Some(DeviceStore::load(&self.dir.join("devices.json")).map_err(|e| Self::io_failed("the device list", &e))?);
         }
         Ok(())
+    }
+
+    /// Whether the device is trusted right now. Looked up each time, not from a connection's copy,
+    /// so un-trusting takes effect at once. A device that is not on the list (revoked) is not.
+    fn trusted_now(&self, id: &str) -> bool {
+        let mut st = self.lock();
+        let _ = self.load_devices(&mut st);
+        st.devices.as_ref().and_then(|d| d.find(id)).is_some_and(|d| d.trusted)
     }
 
     /// The keyed hash of `c`; with `create`, the key is made in the keychain when it is not there yet.
@@ -547,7 +560,8 @@ impl Inner {
                         continue; // dropped unanswered
                     };
                     let inner = self.clone();
-                    let spawned = std::thread::Builder::new().name("csm-peer-conn".into()).spawn(move || inner.serve(stream, From::Addr(peer), gen_, ticket));
+                    let spawned =
+                        std::thread::Builder::new().name("csm-peer-conn".into()).spawn(move || inner.serve(stream, From::Addr(peer), gen_, ticket));
                     if spawned.is_err() {
                         self.leave(ticket);
                     }
@@ -626,7 +640,7 @@ impl Inner {
         }
     }
 
-    fn serve_inner(&self, stream: Stream, peer: From, gen_: u64, guard: &mut Unauth<'_>) -> Result<(), LinkError> {
+    fn serve_inner(self: &Arc<Self>, stream: Stream, peer: From, gen_: u64, guard: &mut Unauth<'_>) -> Result<(), LinkError> {
         let mut io = Io::new(stream).map_err(|e| LinkError::Io(e.to_string()))?;
         let deadline = Instant::now() + self.cfg.handshake_timeout;
         // The first frame is due sooner than the rest of the handshake: a real client sends it at once.
@@ -665,7 +679,8 @@ impl Inner {
 
     fn serve_pairing(&self, io: Io, host: &Identity, psk: &[u8; PSK_LEN], arrival: &Arrival, guard: &mut Unauth<'_>) -> Result<(), LinkError> {
         let Arrival { peer, gen_, deadline } = *arrival;
-        let Established { link, mut reader, remote_static, hash } = respond(io, host, Some(psk), &|_| true, deadline).map_err(|e| self.pairing_failed(psk, e))?;
+        let Established { link, mut reader, remote_static, hash } =
+            respond(io, host, Some(psk), &|_| true, deadline).map_err(|e| self.pairing_failed(psk, e))?;
         // The key is proven only when the first transport message decrypts: a failure before that
         // is a bad attempt on this slot, and only that kind counts against it.
         let hello = loop {
@@ -693,7 +708,15 @@ impl Inner {
                 s.consumed = true;
             }
             st.slot = None;
-            st.pending = Some(Pending { name: clean(&name), check_code: code, key: remote_static, since: Instant::now(), wrong: 0, answer: tx, relay_token: relay_token.clone() });
+            st.pending = Some(Pending {
+                name: clean(&name),
+                check_code: code,
+                key: remote_static,
+                since: Instant::now(),
+                wrong: 0,
+                answer: tx,
+                relay_token: relay_token.clone(),
+            });
         }
         guard.release();
         self.audit.record("pair_requested", json!({"device": clean(&name), "from": peer.to_string()}));
@@ -763,7 +786,7 @@ impl Inner {
         }
     }
 
-    fn serve_session(&self, io: Io, host: &Identity, arrival: &Arrival, guard: &mut Unauth<'_>) -> Result<(), LinkError> {
+    fn serve_session(self: &Arc<Self>, io: Io, host: &Identity, arrival: &Arrival, guard: &mut Unauth<'_>) -> Result<(), LinkError> {
         let Arrival { peer, gen_, deadline } = *arrival;
         let known = |k: &[u8; 32]| self.lock().devices.as_ref().is_some_and(|d| d.find_by_key(k).is_some());
         let Established { link, mut reader, remote_static, .. } = match respond(io, host, None, &known, deadline) {
@@ -837,7 +860,8 @@ impl Inner {
             return Err(LinkError::Closed);
         }
         self.set_ready(conn_id);
-        self.audit.record("connected", json!({"device_id": device.id, "device": clean(&device.name), "client": clean(&client), "from": peer.to_string()}));
+        self.audit
+            .record("connected", json!({"device_id": device.id, "device": clean(&device.name), "client": clean(&client), "from": peer.to_string()}));
         self.send_waiting_cards(&device, &link);
         let serving = self.engine.get().map(|engine| {
             let knobs = Knobs {
@@ -847,7 +871,13 @@ impl Inner {
                 snapshot_every: self.cfg.snapshot_every,
                 corrupt_next_delta: self.corrupt_knob(),
             };
-            Serving::new(engine.clone(), link.clone(), out.clone(), Who { conn_id, device_id: device.id.clone(), level: device.level }, knobs, self.drivers.clone(), self.audit.clone())
+            // Trust is looked up at each keystroke, so a change in the device list counts at once.
+            let trusted: crate::serve::TrustFn = {
+                let (inner, id) = (Arc::downgrade(self), device.id.clone());
+                Arc::new(move || inner.upgrade().is_some_and(|i| i.trusted_now(&id)))
+            };
+            let who = Who { conn_id, device_id: device.id.clone(), name: device.name.clone(), level: device.level, trusted };
+            Serving::new(engine.clone(), link.clone(), out.clone(), who, knobs, self.drivers.clone(), self.audit.clone())
         });
         if let Some(s) = &serving
             && s.start().is_err()
@@ -920,7 +950,15 @@ impl Inner {
     }
 
     /// `Some(reason)` ends the connection.
-    fn handle_frame(&self, frame: Frame, link: &Arc<Link>, out: &Outbox, device: &Device, serving: Option<&Arc<Serving>>, uploads: &mut UploadHub) -> Option<&'static str> {
+    fn handle_frame(
+        &self,
+        frame: Frame,
+        link: &Arc<Link>,
+        out: &Outbox,
+        device: &Device,
+        serving: Option<&Arc<Serving>>,
+        uploads: &mut UploadHub,
+    ) -> Option<&'static str> {
         if let Some(s) = serving
             && s.on_frame(&frame)
         {
@@ -933,7 +971,9 @@ impl Inner {
             Frame::Control(Msg::Bye { .. }) => return Some("client left"),
             Frame::Control(Msg::Call { id, tool, params }) => self.spawn_call(link, out, device, id, tool, params),
             Frame::Control(Msg::ConsentAnswer { request_id, allow }) => self.spawn_consent(out, device, request_id, allow),
-            Frame::Control(Msg::UploadBegin { id, session, name, size, kind }) => self.upload_begin(uploads, link, out, device, id, &session, &name, size, kind),
+            Frame::Control(Msg::UploadBegin { id, session, name, size, kind }) => {
+                self.upload_begin(uploads, link, out, device, id, &session, &name, size, kind)
+            }
             Frame::Control(Msg::UploadEnd { id, sha256 }) => {
                 if let Err(reason) = uploads.end(id, sha256) {
                     refuse_upload(out, id, reason);
@@ -957,7 +997,18 @@ impl Inner {
     /// Checks an upload's begin and starts it. Every refusal is logged by reason, never with the
     /// contents, and the link stays up.
     #[allow(clippy::too_many_arguments)]
-    fn upload_begin(&self, uploads: &mut UploadHub, link: &Arc<Link>, out: &Outbox, device: &Device, id: u64, session: &str, name: &str, size: u64, kind: UploadKind) {
+    fn upload_begin(
+        &self,
+        uploads: &mut UploadHub,
+        link: &Arc<Link>,
+        out: &Outbox,
+        device: &Device,
+        id: u64,
+        session: &str,
+        name: &str,
+        size: u64,
+        kind: UploadKind,
+    ) {
         let refuse = |reason: UploadRefused| {
             refuse_upload(out, id, reason);
             self.audit.record("upload_refused", json!({"session": clean(session), "device": device.id, "reason": uploads::reason_name(reason)}));
@@ -1015,7 +1066,11 @@ impl Inner {
         };
         if self.in_flight.fetch_add(1, Ordering::AcqRel) >= self.cfg.max_in_flight_calls {
             self.in_flight.fetch_sub(1, Ordering::AcqRel);
-            self.audit.record_coalesced("refused", &format!("too many calls|{}", device.id), json!({"why": "too many calls at once", "device_id": device.id, "tool": clean(&tool)}));
+            self.audit.record_coalesced(
+                "refused",
+                &format!("too many calls|{}", device.id),
+                json!({"why": "too many calls at once", "device_id": device.id, "tool": clean(&tool)}),
+            );
             out.send(Msg::Reply { id, outcome: err_outcome(ErrorKind::Refused, "too many calls at once; wait for one to finish") });
             return;
         }
@@ -1088,7 +1143,9 @@ impl Inner {
             let st = self.lock();
             st.conns
                 .values()
-                .filter(|c| c.ready && c.level.allows(Level::Full) && st.devices.as_ref().and_then(|d| d.find(&c.device_id)).is_some_and(|d| d.trusted))
+                .filter(|c| {
+                    c.ready && c.level.allows(Level::Full) && st.devices.as_ref().and_then(|d| d.find(&c.device_id)).is_some_and(|d| d.trusted)
+                })
                 .map(|c| c.out.clone())
                 .collect()
         };
@@ -1105,7 +1162,6 @@ impl Inner {
         }
     }
 }
-
 
 /// Where a connection came from, which listener run it belongs to, and when its handshake is due.
 #[derive(Clone, Copy)]
@@ -1299,7 +1355,9 @@ impl PeerHost for PeerServer {
             // The old listener is gone, so the saved choice must say so: what the person sees is what starts up.
             i.save_choice(false, None, false);
             i.audit.record("enable_failed", json!({"by": clean(by), "address": req.addr.to_string(), "old_choice_cleared": true}));
-            return Err(ToolError::Failed(format!("{e}. Check that the address belongs to this machine (for a WireGuard address, that the tunnel is up).")));
+            return Err(ToolError::Failed(format!(
+                "{e}. Check that the address belongs to this machine (for a WireGuard address, that the tunnel is up)."
+            )));
         }
         let bound = i.lock().run.as_ref().map(|r| r.addr);
         i.save_choice(true, bound, req.allow_all_interfaces);
@@ -1335,7 +1393,9 @@ impl PeerHost for PeerServer {
                 return Err(ToolError::Failed("the host key is not loaded".into()));
             };
             let peer_addr = PeerAddr::from_socket(addr).map_err(|_| {
-                ToolError::Refused("the server listens on every interface, so a pairing link has no one address to name; turn it on for one address instead".into())
+                ToolError::Refused(
+                    "the server listens on every interface, so a pairing link has no one address to name; turn it on for one address instead".into(),
+                )
             })?;
             st.slot = Some(Slot { id, psk, expires: Instant::now() + i.cfg.pair_ttl, attempts: 0, consumed: false });
             i.relay_open_slot(&id, i.cfg.pair_ttl.as_secs());
@@ -1386,7 +1446,10 @@ impl PeerHost for PeerServer {
                             let _ = done.answer.send(Answer::Allow(level));
                         }
                         drop(st);
-                        i.audit.record("paired", json!({"device_id": dev.id, "device": clean(&dev.name), "level": level_name(dev.level), "by": clean(by)}));
+                        i.audit.record(
+                            "paired",
+                            json!({"device_id": dev.id, "device": clean(&dev.name), "level": level_name(dev.level), "by": clean(by)}),
+                        );
                     }
                     Some(Err(e)) => {
                         if let Some(done) = st.pending.take() {
@@ -1430,11 +1493,7 @@ impl PeerHost for PeerServer {
     }
 
     fn device_trusted(&self, id: &str) -> bool {
-        // Looked up now, not from the connection's copy, so un-trusting takes effect at once. A
-        // device that is not on the list (revoked) is not trusted.
-        let mut st = self.inner.lock();
-        let _ = self.inner.load_devices(&mut st);
-        st.devices.as_ref().and_then(|d| d.find(id)).is_some_and(|d| d.trusted)
+        self.inner.trusted_now(id)
     }
 
     fn set_device_trusted(&self, id: &str, trusted: bool, by: &str) -> Result<(), ToolError> {
@@ -1566,7 +1625,11 @@ pub struct RelayConfig {
 impl std::fmt::Debug for RelayConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Neither secret reaches a log line.
-        f.debug_struct("RelayConfig").field("url", &self.url).field("host_secret", &"<hidden>").field("access", &self.access.as_ref().map(|_| "<hidden>")).finish()
+        f.debug_struct("RelayConfig")
+            .field("url", &self.url)
+            .field("host_secret", &"<hidden>")
+            .field("access", &self.access.as_ref().map(|_| "<hidden>"))
+            .finish()
     }
 }
 
@@ -1586,11 +1649,18 @@ impl PeerServer {
         let for_channels = i.clone();
         let on_channel: OnChannel = Box::new(move |stream, _info| for_channels.relay_channel(stream));
         let access_set = cfg.access.is_some();
-        let host = RelayHost::start(HostRoute { url: cfg.url, host_secret: cfg.host_secret, access: cfg.access }, allow, on_channel).map_err(|e| e.to_string())?;
+        let host = RelayHost::start(HostRoute { url: cfg.url, host_secret: cfg.host_secret, access: cfg.access }, allow, on_channel)
+            .map_err(|e| e.to_string())?;
         *lock_relay(i) = Some(RelayState { host, route, access_set });
         // A pairing offer that is open now was made before this relay was set up (or before it was
         // changed): tell the new relay about it, with the time the offer has left.
-        let open = i.lock().slot.as_ref().filter(|s| s.usable()).map(|s| (s.id, s.expires.saturating_duration_since(Instant::now()).as_secs())).filter(|(_, secs)| *secs > 0);
+        let open = i
+            .lock()
+            .slot
+            .as_ref()
+            .filter(|s| s.usable())
+            .map(|s| (s.id, s.expires.saturating_duration_since(Instant::now()).as_secs()))
+            .filter(|(_, secs)| *secs > 0);
         if let Some((id, secs)) = open {
             i.relay_open_slot(&id, secs);
         }
@@ -1758,7 +1828,9 @@ impl PeerServer {
             Some(s) => s,
             None => {
                 let s = crate::random::<32>().map_err(|e| Inner::io_failed("random numbers", &e))?;
-                store.set(RELAY_SERVICE, RELAY_SECRET_KEY, &b64_encode(&s)).map_err(|e| ToolError::Failed(format!("could not keep the relay secret: {e}")))?;
+                store
+                    .set(RELAY_SERVICE, RELAY_SECRET_KEY, &b64_encode(&s))
+                    .map_err(|e| ToolError::Failed(format!("could not keep the relay secret: {e}")))?;
                 s
             }
         };
@@ -1773,7 +1845,9 @@ impl PeerServer {
         match &token {
             Some(t) => {
                 store.set(RELAY_SERVICE, RELAY_TOKEN_KEY, t).map_err(|e| ToolError::Failed(format!("could not keep the enrolment token: {e}")))?;
-                store.set(RELAY_SERVICE, RELAY_TOKEN_URL_KEY, &url).map_err(|e| ToolError::Failed(format!("could not keep the enrolment token: {e}")))?;
+                store
+                    .set(RELAY_SERVICE, RELAY_TOKEN_URL_KEY, &url)
+                    .map_err(|e| ToolError::Failed(format!("could not keep the enrolment token: {e}")))?;
             }
             None => {
                 let _ = store.delete(RELAY_SERVICE, RELAY_TOKEN_KEY);
@@ -1823,7 +1897,13 @@ impl PeerServer {
             let guard = lock_relay(&self.inner);
             if let Some(r) = guard.as_ref() {
                 let st = r.host.status();
-                return Some(RelayInfo { url: r.route.url.clone(), host_id: r.route.host_id.clone(), connected: st.connected, last_error: st.last_error, access_set: r.access_set });
+                return Some(RelayInfo {
+                    url: r.route.url.clone(),
+                    host_id: r.route.host_id.clone(),
+                    connected: st.connected,
+                    last_error: st.last_error,
+                    access_set: r.access_set,
+                });
             }
         }
         self.saved_relay_info()
@@ -1850,7 +1930,9 @@ impl PeerServer {
 fn resume_notice(devices: usize, addr: SocketAddr, all: bool, unconfirmed: bool) -> String {
     let n = if devices == 1 { "1 device".to_owned() } else { format!("{devices} devices") };
     if unconfirmed {
-        format!("Remote access resumed: {n}, listening on this PC only. The saved every-interface setting could not be checked, so confirm it in Remote access to open it again.")
+        format!(
+            "Remote access resumed: {n}, listening on this PC only. The saved every-interface setting could not be checked, so confirm it in Remote access to open it again."
+        )
     } else if all {
         format!("Remote access resumed: {n}, listening on all interfaces.")
     } else {
@@ -1883,7 +1965,8 @@ mod tests {
 
     #[test]
     fn the_relay_pool_and_the_direct_pool_do_not_use_each_others_room() {
-        let s = server(ServerConfig { max_unauthenticated: 2, max_unauthenticated_relay: 2, max_unauthenticated_per_ip: 100, ..ServerConfig::default() });
+        let s =
+            server(ServerConfig { max_unauthenticated: 2, max_unauthenticated_relay: 2, max_unauthenticated_per_ip: 100, ..ServerConfig::default() });
         let i = &s.inner;
         let direct: Vec<u64> = (0..2).map(|n| i.admit(Pool::Direct, ip(n), None).unwrap()).collect();
         // The relay pool is empty, whatever the direct one holds.

@@ -66,11 +66,42 @@ pub(crate) struct Knobs {
     pub snapshot_every: Duration,
 }
 
+/// Whether the device is trusted, asked at each keystroke (so a change in the device list takes
+/// effect at once, even on an open connection).
+pub(crate) type TrustFn = Arc<dyn Fn() -> bool + Send + Sync>;
+
 /// Whose connection this is.
 pub(crate) struct Who {
     pub conn_id: u64,
     pub device_id: String,
+    pub name: String,
     pub level: Level,
+    pub trusted: TrustFn,
+}
+
+/// The most typed bytes held back for a session while the person is asked; what comes after is
+/// dropped (the device is told it waits).
+const HOLD_BYTES: usize = 4096;
+
+/// Whether an untrusted device may type into one session on this connection (SEC-78).
+enum Gate {
+    /// The office is asked (one card). The first [`HOLD_BYTES`] of typing wait here, in order; the
+    /// guard keeps the card up, and dropping it (the connection ended) takes the card down.
+    Asking {
+        held: Vec<Job>,
+        bytes: usize,
+        _guard: csm_engine::CallGuard,
+    },
+    Allowed,
+    /// The person said no: input to this session stays blocked for this connection.
+    Denied,
+}
+
+/// What the gate says about one input.
+enum GateSays {
+    Go,
+    /// Held back or dropped; nothing to write now.
+    Stop,
 }
 
 struct Stream {
@@ -107,7 +138,11 @@ pub(crate) struct Serving {
     out: Outbox,
     conn_id: u64,
     device_id: String,
+    name: String,
     level: Level,
+    trusted: TrustFn,
+    /// Per session: whether this connection of an untrusted device may type into it.
+    typing: Arc<Mutex<HashMap<String, Gate>>>,
     knobs: Knobs,
     drivers: Drivers,
     audit: Arc<Audit>,
@@ -146,7 +181,10 @@ impl Serving {
             out,
             conn_id: who.conn_id,
             device_id: who.device_id,
+            name: who.name,
             level: who.level,
+            trusted: who.trusted,
+            typing: Arc::new(Mutex::new(HashMap::new())),
             knobs,
             drivers,
             audit,
@@ -183,6 +221,8 @@ impl Serving {
         }
         self.drivers.lock().unwrap_or_else(PoisonError::into_inner).retain(|_, c| *c != self.conn_id);
         self.writer.lock().unwrap_or_else(PoisonError::into_inner).take();
+        // Approvals last as long as the connection; a card still up for it is taken down.
+        self.typing.lock().unwrap_or_else(PoisonError::into_inner).clear();
         self.flush_meter();
     }
 
@@ -367,6 +407,11 @@ impl Serving {
         }
         let found = self.lock_streams().get(&stream).map(|s| (s.session.clone(), s.handle.clone()));
         let Some((session, handle)) = found else { return };
+        // A focus report is not typing; everything else from an untrusted device waits for the
+        // person at the office, once per session per connection (SEC-78).
+        if !matches!(input, Input::Focus(_)) && !(self.trusted)() && matches!(self.gate(&session, &handle, input), GateSays::Stop) {
+            return;
+        }
         let n = match input {
             Input::Key(b) => {
                 self.drive(stream);
@@ -403,6 +448,53 @@ impl Serving {
         }
     }
 
+    /// The gate of an untrusted device's input into `session`. The first key or paste raises one
+    /// card on the office (`peer_input_request`, through the engine's consent rules); while it is
+    /// up the first [`HOLD_BYTES`] wait and the rest is dropped; a mouse report never asks and is
+    /// dropped until typing is allowed. "No" blocks the session for this connection.
+    fn gate(&self, session: &str, handle: &TerminalHandle, input: &Input) -> GateSays {
+        let mut typing = self.typing.lock().unwrap_or_else(PoisonError::into_inner);
+        match typing.get_mut(session) {
+            Some(Gate::Allowed) => GateSays::Go,
+            Some(Gate::Denied) => GateSays::Stop,
+            Some(Gate::Asking { held, bytes, .. }) => {
+                if let Some((job, n)) = held_job(handle, input)
+                    && bytes.saturating_add(n) <= HOLD_BYTES
+                {
+                    held.push(job);
+                    *bytes += n;
+                }
+                GateSays::Stop
+            }
+            None => {
+                let Some((job, n)) = held_job(handle, input) else { return GateSays::Stop };
+                let caller = csm_engine::Caller::Peer { device_id: self.device_id.clone(), name: self.name.clone(), level: self.level };
+                let (rx, guard) = self.engine.submit_watched(caller, csm_engine::PEER_INPUT_REQUEST, json!({"session_id": session}));
+                let held = if n <= HOLD_BYTES { vec![job] } else { Vec::new() };
+                typing.insert(session.to_owned(), Gate::Asking { held, bytes: n.min(HOLD_BYTES), _guard: guard });
+                drop(typing);
+                let shown = self.engine.view().session(session).map_or_else(|| session.to_owned(), |s| clean(&s.name));
+                self.toast(format!("Waiting for the office to allow typing into {shown}."));
+                self.audit.record("input_asked", json!({"device_id": self.device_id, "session": clean(session)}));
+                let (typing, out, writer, sid) =
+                    (self.typing.clone(), self.out.clone(), self.writer.lock().unwrap_or_else(PoisonError::into_inner).clone(), session.to_owned());
+                let spawned = std::thread::Builder::new().name("csm-peer-ask-input".into()).spawn(move || {
+                    let reply = rx.recv().unwrap_or_else(|_| Err(csm_engine::ToolError::Failed("the engine stopped".into())));
+                    answered(&typing, &out, writer.as_ref(), &sid, &shown, reply);
+                });
+                if let Err(e) = spawned {
+                    log::warn!("remote access: could not ask about typing: {e}");
+                    self.typing.lock().unwrap_or_else(PoisonError::into_inner).remove(session);
+                }
+                GateSays::Stop
+            }
+        }
+    }
+
+    fn toast(&self, message: String) {
+        self.out.send(Msg::Event { event: Some(Event::Toast { message }) });
+    }
+
     fn note_input(&self, session: &str, n: usize) {
         let due = {
             let mut m = self.meter.lock().unwrap_or_else(PoisonError::into_inner);
@@ -425,6 +517,69 @@ impl Serving {
             self.audit.record("input", json!({"device_id": self.device_id, "session": clean(&session), "bytes": bytes}));
         }
     }
+}
+
+// ---- typing from an untrusted device (SEC-78) ---------------------------------------------------
+
+/// A key or a paste as a write to hold until typing is allowed, and its size. `None` for what is
+/// not held: a mouse report (dropped until allowed) and a focus report (never gated).
+fn held_job(handle: &TerminalHandle, input: &Input) -> Option<(Job, usize)> {
+    match input {
+        Input::Key(b) => {
+            let (h, b) = (handle.clone(), b.clone());
+            let n = b.len();
+            Some((Box::new(move || h.send_key(AppAuthored(b))), n))
+        }
+        Input::Paste(t) => {
+            let (h, t) = (handle.clone(), t.clone());
+            let n = t.len();
+            Some((Box::new(move || h.paste(&t)), n))
+        }
+        Input::Mouse(_) | Input::Focus(_) => None,
+    }
+}
+
+/// The person answered the card (or it timed out, or the connection ended): allow and write the
+/// held typing in order, block the session for this connection, or forget the question so the
+/// next keystroke asks again. The device is told which, as a toast.
+fn answered(
+    typing: &Mutex<HashMap<String, Gate>>,
+    out: &Outbox,
+    writer: Option<&std::sync::mpsc::SyncSender<Job>>,
+    session: &str,
+    shown: &str,
+    reply: csm_engine::Reply,
+) {
+    let mut map = typing.lock().unwrap_or_else(PoisonError::into_inner);
+    // The connection ended (the map was cleared): nothing is written and nobody is told.
+    if !matches!(map.get(session), Some(Gate::Asking { .. })) {
+        return;
+    }
+    let message = match reply {
+        Ok(_) => {
+            // Queued while the map is locked, so typing that arrives now comes after it.
+            if let Some(Gate::Asking { held, .. }) = map.insert(session.to_owned(), Gate::Allowed)
+                && let Some(tx) = writer
+            {
+                for job in held {
+                    if tx.try_send(job).is_err() {
+                        log::warn!("remote access: held typing dropped, the session is not reading");
+                    }
+                }
+            }
+            format!("The office allowed typing into {shown}.")
+        }
+        Err(csm_engine::ToolError::Declined(_)) => {
+            map.insert(session.to_owned(), Gate::Denied);
+            format!("The office did not allow typing into {shown}. Connect again to ask again.")
+        }
+        Err(e) => {
+            map.remove(session);
+            format!("Typing into {shown} is not allowed yet ({e}). Type again to ask again.")
+        }
+    };
+    drop(map);
+    out.send(Msg::Event { event: Some(Event::Toast { message }) });
 }
 
 // ---- the snapshot publisher ------------------------------------------------------------------

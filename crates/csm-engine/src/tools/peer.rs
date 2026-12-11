@@ -126,7 +126,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         ToolSpec {
             id: "peer_device_revoke",
             title: "Revoke a device",
-            summary: "Delete one paired device's key (`id`) or every device's (`all`: true) and close their connections at once. They need a fresh pairing to come back. One device by `id` is open to every caller; `all` is the app's and the CLI's only.",
+            summary: "Delete one paired device's key (`id`) or every device's (`all`: true) and close their connections at once. They need a fresh pairing to come back. One device by `id` is open to every caller, but a paired device that is not trusted may revoke only itself; `all` is the app's and the CLI's only.",
             toolset: Toolset::App,
             // Not WRITES_FILESYSTEM on purpose (like peer_server_disable): that flag would put an
             // MCP consent card in front of closing a door, and closing must work for every caller.
@@ -135,12 +135,46 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             input_schema: schema_of::<RevokeParams>,
             run: peer_device_revoke,
         },
+        ToolSpec {
+            id: INPUT_REQUEST,
+            title: "Type into a session",
+            summary: "Asked by the peer server, for a paired device that is not trusted, before its first keystroke into a session's terminal on one connection: the person allows or denies it on a card on this screen. Paired devices only; the answer lasts as long as that connection.",
+            toolset: Toolset::App,
+            effects: Effects::SENDS_INPUT,
+            input_schema: schema_of::<InputRequestParams>,
+            run: peer_input_request,
+        },
     ]
+}
+
+/// The tool the peer server calls before an untrusted device's first keystroke into a session
+/// (SEC-78). Its effect (`SENDS_INPUT`) puts a card in front of it for an untrusted device.
+pub const INPUT_REQUEST: &str = "peer_input_request";
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct InputRequestParams {
+    /// The session the device wants to type into.
+    session_id: String,
+}
+
+fn peer_input_request(ctx: &mut Ctx<'_>, params: Value) -> Reply {
+    let Caller::Peer { name, .. } = ctx.caller else {
+        return Err(ToolError::Refused("only a paired device's connection asks this".into()));
+    };
+    let name = name.clone();
+    let p: InputRequestParams = parse_params(params)?;
+    super::find(ctx.state, &p.session_id)?;
+    Ok(ToolOutput::new(format!("{name} may type into this session while it stays connected."), json!({"session_id": p.session_id, "allowed": true})))
 }
 
 /// Refused before any consent card, whatever the person would answer: the tools that open a way
 /// in belong to the app's own window.
 pub(super) fn precheck(id: &str, caller: &Caller, host: &dyn PeerHost) -> Option<ToolError> {
+    // Asked only by the peer server for a device's own typing; refused before any card for others.
+    if id == INPUT_REQUEST && !matches!(caller, Caller::Peer { .. }) {
+        return Some(ToolError::Refused("only a paired device's connection asks this".into()));
+    }
     if !UI_ONLY.contains(&id) || *caller == Caller::Ui {
         return None;
     }
@@ -154,6 +188,11 @@ pub(super) fn precheck(id: &str, caller: &Caller, host: &dyn PeerHost) -> Option
 pub(crate) fn level_gate(caller: &Caller, spec: &ToolSpec) -> Option<ToolError> {
     use csm_peer_proto::msg::Level;
     match caller {
+        // An Operator types into terminals: asking to do that is its level's own business.
+        Caller::Peer { level, .. } if spec.id == INPUT_REQUEST && !level.allows(Level::Operator) => {
+            Some(ToolError::Refused(format!("`{}` needs the Operator level; this device is paired as {level:?}", spec.id)))
+        }
+        Caller::Peer { .. } if spec.id == INPUT_REQUEST => None,
         Caller::Peer { level, .. } if !level.allows(Level::Full) && !spec.effects.read_only_hint() => {
             Some(ToolError::Refused(format!("`{}` needs the Full level; this device is paired as {level:?}", spec.id)))
         }
@@ -315,6 +354,13 @@ fn peer_device_revoke(ctx: &mut Ctx<'_>, params: Value) -> Reply {
     };
     if matches!(target, Revoke::All) && ctx.caller.is_external() {
         return Err(ToolError::Refused("revoking every device is done in the app (or with the CLI); an MCP client or a paired device may revoke one device by `id`".into()));
+    }
+    // An untrusted device may close only its own door, not lock the person's other devices out (R-9).
+    if let (Revoke::One(id), Caller::Peer { device_id, .. }) = (&target, ctx.caller)
+        && id != device_id
+        && !host(ctx).device_trusted(device_id)
+    {
+        return Err(ToolError::Refused("a device that is not trusted may revoke only itself; revoke other devices in the office's app".into()));
     }
     let by = ctx.caller.describe();
     let n = host(ctx).revoke(target, &by)?;

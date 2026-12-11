@@ -1193,3 +1193,91 @@ fn half_an_attach_from_the_old_link_is_never_glued_to_the_next() {
         other => panic!("{other:?}"),
     }
 }
+
+// ---- typing from an untrusted device (SEC-78) ------------------------------------------------
+
+fn next_office_card(events: &mpsc::Receiver<csm_engine::Event>) -> Value {
+    loop {
+        match events.recv_timeout(Duration::from_secs(5)) {
+            Ok(csm_engine::Event::ConsentRequested { request }) => return request,
+            Ok(_) => {}
+            Err(e) => panic!("the office never showed a card: {e}"),
+        }
+    }
+}
+
+fn toasted(v: &View, text: &str) -> bool {
+    v.msgs.iter().any(|m| matches!(m, Msg::Event { event: Some(csm_peer_proto::Event::Toast { message }) } if message.contains(text)))
+}
+
+/// An untrusted device connected and following `id` on [`STREAM`].
+fn untrusted_view(rig: &Rig, dev: &Device, id: &str) -> View {
+    let mut v = dev.connect();
+    rig.ui("peer_device_trust", json!({"device_id": v.conn.welcome.device_id, "trusted": false})).unwrap();
+    v.conn.subscribe(STREAM, id, None).unwrap();
+    v.until("the attach", |v| v.attaches == 1);
+    v
+}
+
+#[test]
+fn an_untrusted_device_types_only_after_the_office_allows_it_and_its_first_keys_are_kept() {
+    let rig = Rig::new();
+    rig.enable();
+    let dev = rig.device("Laptop");
+    let (id, pty, _) = rig.session();
+    let office = rig.engine.subscribe();
+    let mut v = untrusted_view(&rig, &dev, &id);
+    v.conn.input(STREAM, Input::Key(b"ls".to_vec())).unwrap();
+    v.conn.input(STREAM, Input::Mouse(b"\x1b[<0;1;1M".to_vec())).unwrap();
+    v.conn.input(STREAM, Input::Key(b"\r".to_vec())).unwrap();
+    let card = next_office_card(&office);
+    assert_eq!(card["tool"], csm_engine::PEER_INPUT_REQUEST);
+    assert_eq!(card["client"], "Paired device Laptop");
+    assert_eq!(card["sessions"]["targets"][0]["id"], id);
+    v.until("the device is told it waits", |v| toasted(v, "Waiting for the office"));
+    v.settle(200);
+    assert!(pty.written().is_empty(), "nothing typed before the person allowed it: {:?}", pty.written());
+    assert_eq!(rig.ui("consent_list", json!({})).unwrap().data.as_array().unwrap().len(), 1, "one card, however much is typed");
+    // The device cannot answer its own card.
+    v.conn.answer_consent(card["request_id"].as_u64().unwrap(), true).unwrap();
+    v.until("its answer refused", |v| v.msgs.iter().any(|m| matches!(m, Msg::ConsentAck { outcome: ConsentOutcome::Forbidden, .. })));
+    rig.ui("consent_answer", json!({"request_id": card["request_id"], "answer": "allow_once"})).unwrap();
+    // The held keys arrive in order; the mouse report that came while waiting does not.
+    wait_for("the held keys", || (pty.written() == b"ls\r").then_some(()));
+    v.until("the device is told", |v| toasted(v, "allowed typing"));
+    v.conn.input(STREAM, Input::Key(b"x".to_vec())).unwrap();
+    wait_for("the next key", || (pty.written() == b"ls\rx").then_some(()));
+    // Allowed for this connection only: a new connection asks again.
+    drop(v);
+    let mut again = dev.connect();
+    again.conn.subscribe(STREAM, &id, None).unwrap();
+    again.until("the attach", |v| v.attaches == 1);
+    again.conn.input(STREAM, Input::Key(b"y".to_vec())).unwrap();
+    let card = next_office_card(&office);
+    assert_eq!(card["tool"], csm_engine::PEER_INPUT_REQUEST);
+    again.settle(200);
+    assert_eq!(pty.written(), b"ls\rx");
+}
+
+#[test]
+fn a_no_blocks_typing_into_that_session_for_the_connection_and_a_trusted_device_never_asks() {
+    let rig = Rig::new();
+    rig.enable();
+    let dev = rig.device("Laptop");
+    let (id, pty, _) = rig.session();
+    let office = rig.engine.subscribe();
+    let mut v = untrusted_view(&rig, &dev, &id);
+    v.conn.input(STREAM, Input::Paste("rm -rf ~".to_owned())).unwrap();
+    let card = next_office_card(&office);
+    rig.ui("consent_answer", json!({"request_id": card["request_id"], "answer": "deny"})).unwrap();
+    v.until("the device is told", |v| toasted(v, "did not allow"));
+    v.conn.input(STREAM, Input::Key(b"ls\r".to_vec())).unwrap();
+    v.settle(300);
+    assert!(pty.written().is_empty(), "{:?}", pty.written());
+    assert!(rig.ui("consent_list", json!({})).unwrap().data.as_array().unwrap().is_empty(), "no second card after a no");
+    // Trusted again: typing goes straight through, with no card.
+    rig.ui("peer_device_trust", json!({"device_id": v.conn.welcome.device_id, "trusted": true})).unwrap();
+    v.conn.input(STREAM, Input::Key(b"ok".to_vec())).unwrap();
+    wait_for("the trusted keys", || (pty.written() == b"ok").then_some(()));
+    assert!(rig.ui("consent_list", json!({})).unwrap().data.as_array().unwrap().is_empty());
+}
