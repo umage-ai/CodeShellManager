@@ -321,8 +321,8 @@ mod tests {
             Event::ScreenChanged { instance: "screen-1".into() },
             Event::ScreenFocusRequested { instance: "screen-1".into() },
             Event::SettingChanged { key: "ui_zoom".into(), value: json!(1.25) },
-            Event::NewSessionRequested { folder: Some("/work".into()), command: None },
-            Event::NewSessionRequested { folder: None, command: None },
+            Event::NewSessionRequested { folder: Some("/work".into()), command: None, filled_by: None },
+            Event::NewSessionRequested { folder: None, command: None, filled_by: None },
         ];
         for e in &events {
             let engine: Value = serde_json::to_value(e).unwrap();

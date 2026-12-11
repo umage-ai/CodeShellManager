@@ -558,7 +558,14 @@ pub struct QuickOpenState {
     /// An enabled add-on's launch profile (`addon-id.name`) the new session starts with; the
     /// engine takes the command from it (`session_new` `profile`).
     pub addon_profile: Option<String>,
+    /// Who filled the command in when it was not the person (an add-on's button, a `csm`
+    /// command), and when (`ctx` time): the dialog names them, and a bare Enter does not start
+    /// it during [`PREFILL_ENTER_HOLD`] after it opened (a click on Start does).
+    pub prefill_by: Option<(String, f64)>,
 }
+
+/// How long after a command was filled in by someone else the dialog ignores Enter, in seconds.
+pub const PREFILL_ENTER_HOLD: f64 = 1.0;
 
 /// What the quick-open's Profile picker says about the session's look.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -722,6 +729,9 @@ pub struct UiState {
     pub screens: Arc<Mutex<screens::addon_screen::ScreenUi>>,
     /// The add-on screens open this frame (fetched once per frame).
     pub screen_infos: Vec<csm_engine::ScreenInfo>,
+    /// The add-on whose screen button last asked for the New session dialog with a command, so
+    /// the dialog can say who filled it in (the engine sees the button as the app itself).
+    pub dialog_filled_by_addon: Option<String>,
 }
 
 impl UiState {
@@ -1428,15 +1438,21 @@ impl CsmApp {
                 // and the dialog opens with the folder typed in. Nothing starts until the person confirms.
                 // A screen button may also fill the command row (`claude setup-token`): the listed
                 // command when it is one, otherwise "Other…" with the command typed in.
-                csm_engine::Event::NewSessionRequested { folder, command } => {
+                // A command someone else filled in says who did, and a bare Enter does not start it
+                // for a moment (SEC-75): the window jumped forward under the person's typing.
+                csm_engine::Event::NewSessionRequested { folder, command, filled_by } => {
                     crate::notify::show_window(ctx);
                     self.shown();
                     self.run(ctx, Action::OpenQuickOpen { group: None });
                     if let Some(f) = folder {
                         self.ui.quick.query = f.clone();
                     }
+                    let addon = self.ui.dialog_filled_by_addon.take();
                     if let Some(c) = command {
                         self.fill_quick_command(c);
+                        if let Some(by) = filled_by.clone().or(addon) {
+                            self.ui.quick.prefill_by = Some((by, ctx.input(|i| i.time)));
+                        }
                     }
                 }
                 // A setting changed by the CLI or an MCP client: follow it as if set here.
@@ -2123,6 +2139,16 @@ impl CsmApp {
     /// parameters, because the button's label is the plugin's.
     fn screen_tool(&mut self, ctx: &egui::Context, instance: &str, tool: String, params: Value, confirm: bool) {
         if !confirm {
+            // The engine sees a button as the app; the dialog names the add-on itself.
+            if tool == "session_new_dialog" && params.get("command").is_some_and(|c| !c.is_null()) {
+                let name = self
+                    .ui
+                    .screen_infos
+                    .iter()
+                    .find(|i| i.instance == instance)
+                    .map_or_else(|| "an add-on".to_owned(), |i| format!("add-on {}", i.addon_name));
+                self.ui.dialog_filled_by_addon = Some(name);
+            }
             self.dispatch.submit(&tool, params);
             return;
         }

@@ -906,7 +906,9 @@ with the same tool. Which tools is decided when the tree is parsed, by the tool 
   `{"type":"button","label":"Open","action":{"tool":"remote_open","params":{"addon":"<its id>","remote_id":"agent-1"}}}`.
 - `session_new_dialog` runs directly: it only opens the New session dialog, and nothing starts until
   the person confirms there. It takes an optional `folder` and an optional `command` (one line, at
-  most 1024 characters, no control characters). The command is put in the dialog's command row: the
+  most 1024 characters; no control or format characters, no whitespace but plain spaces and no more
+  than three in a row). The dialog says "Filled in by add-on <name>", and a bare Enter does not
+  start it in the first second after it opened. The command is put in the dialog's command row: the
   listed launch command when it is one, otherwise "Other…" with the command typed in (for this
   session only):
   `{"type":"button","label":"Log in to Claude","action":{"tool":"session_new_dialog","params":{"command":"claude setup-token"}}}`.

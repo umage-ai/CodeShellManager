@@ -22,7 +22,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
     vec![ToolSpec {
         id: "session_new_dialog",
         title: "New session dialog…",
-        summary: "Bring the window to the front and open the New session dialog, with `folder` filled in when given (an absolute path to a folder that exists; relative, shell, device and URL paths are refused) and `command` put in its command row when given. It only shows the dialog: nothing starts and nothing is created until the person confirms in it. This is what Explorer's \"Open in CodeShellManager\" entry calls, and what an add-on screen's button may run (for example to offer `claude setup-token`).",
+        summary: "Bring the window to the front and open the New session dialog, with `folder` filled in when given (an absolute path to a folder that exists; relative, shell, device and URL paths are refused) and `command` put in its command row when given. It only shows the dialog: nothing starts and nothing is created until the person confirms in it. This is what Explorer's \"Open in CodeShellManager\" entry calls, and what an add-on screen's button may run (for example to offer `claude setup-token`). MCP clients may not give `command` (call `session_new`, which asks) and, like paired devices, may not name a network folder.",
         toolset: Toolset::Core,
         effects: Effects::CHANGES_UI_STATE,
         input_schema: schema_of::<DialogParams>,
@@ -45,9 +45,15 @@ struct DialogParams {
 /// The longest `command` the dialog takes, in characters.
 const MAX_COMMAND: usize = 1024;
 
-/// The command for the dialog: trimmed; a blank one is none; a control character or an over-long
-/// line is refused (it is filled into a field the person reads before starting it).
-fn clean_command(raw: Option<String>) -> Result<Option<String>, String> {
+/// The most spaces in a row a command may have: a long run can push the real payload out of the
+/// field the person reads.
+const MAX_SPACE_RUN: usize = 3;
+
+/// The command for the dialog: trimmed; a blank one is none. Refused: control characters, format
+/// characters (bidi overrides and isolates, zero-width ones: they make the text read differently
+/// from what runs), any whitespace but a plain space, more than [`MAX_SPACE_RUN`] spaces in a row,
+/// and an over-long line. It is filled into a field the person reads before starting it.
+pub(crate) fn clean_command(raw: Option<String>) -> Result<Option<String>, String> {
     let Some(c) = raw else { return Ok(None) };
     let c = c.trim();
     if c.is_empty() {
@@ -56,10 +62,31 @@ fn clean_command(raw: Option<String>) -> Result<Option<String>, String> {
     if c.chars().any(char::is_control) {
         return Err("the command contains control characters".into());
     }
+    if c.chars().any(csm_core::program_status_payload::is_format_char) {
+        return Err("the command contains invisible formatting characters".into());
+    }
+    if c.chars().any(|ch| ch.is_whitespace() && ch != ' ') {
+        return Err("the command contains whitespace other than plain spaces".into());
+    }
+    if c.contains(&" ".repeat(MAX_SPACE_RUN + 1)) {
+        return Err(format!("the command has more than {MAX_SPACE_RUN} spaces in a row"));
+    }
     if c.chars().count() > MAX_COMMAND {
         return Err(format!("the command is longer than {MAX_COMMAND} characters"));
     }
     Ok(Some(c.to_owned()))
+}
+
+/// Who filled the command in, for the dialog to say so ("Filled in by ..."). `None` from the app:
+/// the person's own click, or an add-on screen's button, which the app names itself.
+fn filled_by(caller: &Caller, command: &Option<String>) -> Option<String> {
+    command.as_ref()?;
+    match caller {
+        Caller::Cli => Some("a csm command".into()),
+        Caller::External { client, .. } => Some(client.clone()),
+        Caller::Peer { name, .. } => Some(format!("paired device {name}")),
+        Caller::Ui => None,
+    }
 }
 
 fn session_new_dialog(ctx: &mut Ctx<'_>, params: Value) -> Reply {
@@ -71,8 +98,9 @@ fn session_new_dialog(ctx: &mut Ctx<'_>, params: Value) -> Reply {
         Ok(c) => c,
         Err(why) => return Err(ToolError::InvalidParams(format!("Could not open the New session dialog: {why}."))),
     };
+    let filled_by = filled_by(ctx.caller, &command);
     let Some(raw) = p.folder else {
-        ctx.events.emit(Event::NewSessionRequested { folder: None, command });
+        ctx.events.emit(Event::NewSessionRequested { folder: None, command, filled_by });
         return Ok(ToolOutput::message("Opened the New session dialog."));
     };
     let folder = match csm_core::open_folder::clean(&raw) {
@@ -87,7 +115,7 @@ fn session_new_dialog(ctx: &mut Ctx<'_>, params: Value) -> Reply {
         engine.post(Box::new(move |ctx: &mut Ctx<'_>| {
             let answer = match is_dir {
                 Ok(true) => {
-                    ctx.events.emit(Event::NewSessionRequested { folder: Some(folder.clone()), command });
+                    ctx.events.emit(Event::NewSessionRequested { folder: Some(folder.clone()), command, filled_by });
                     Ok(ToolOutput::new(format!("Opened the New session dialog in {folder}."), json!({"folder": folder})))
                 }
                 Ok(false) => Err(not_shown(ctx, quiet, &format!("{folder} is a file, not a folder"))),
