@@ -11,6 +11,38 @@ with a native, GPU-rendered terminal (egui + wgpu over Windows ConPTY) in place 
 xterm.js, and a redesigned UI. Version numbers jump from 0.11 to 2.0 to mark the new app. It
 replaces 0.x: winget and Chocolatey upgrade it like any other release.
 
+### Consent: grants per project, untrusted devices ask before typing
+
+- **"Always" now holds in one project** (SEC-80). A grant is for one client, one tool and the
+  folder of the session the client runs in (or "no session"), and the button says where: "Always
+  for clients named X in api". Grants saved by earlier builds held everywhere; they are dropped, so
+  you are asked once more. Settings › MCP lists each grant's project.
+- **No "always" for enabling an add-on** (SEC-76). The card for `addon_enable` has no "Always"
+  button, an "always" answer counts as once, and such a grant kept from before is dropped.
+- **A card shows who is who** (SEC-79). The calling session and the sessions a call acts on are
+  shown by kind (local, SSH, WSL), host, folder and a short id, as they were when the card came up,
+  not only by a name an agent can change. Session names lose bidi and zero-width characters
+  (`session_rename`, `group_rename` and the OSC 9001 title).
+- **Untrusted devices ask before typing into a session** (SEC-78). Their first keystroke into a
+  session raises one card on the office; the remote window says it waits. Allow lets the held
+  typing through, in order, until the device disconnects; Don't allow blocks typing into that
+  session for the connection. Trusted devices are unchanged.
+- **Untrusted devices ask for more tool calls** (SEC-77). Writing files, discarding data and
+  enabling an add-on now need a card too, as typing and launching did; reads still do not. An
+  untrusted device may revoke only its own pairing.
+- **Agents and devices cannot make the app reach another machine** (SEC-74). `folder_probe`,
+  `session_new_dialog`, `notes_import_wpf`, `state_export` and the git folder tools refuse a
+  network path (`\\host\share`, WebDAV) from MCP clients and paired devices before looking at it,
+  which could have sent your Windows credentials to that host. The app and `csm` still may.
+- **An agent cannot stage a command in the New session dialog** (SEC-75). `session_new_dialog`
+  refuses `command` from MCP clients (`session_new` asks instead). A staged command with invisible
+  formatting characters, odd whitespace or long runs of spaces is refused. A command filled in by
+  an add-on's button or a `csm` command says "Filled in by ...", and Enter does not start it in the
+  first second after the dialog opened.
+- **`csm mcp` knows its session without `--session`** (SEC-81). It uses `CSM_SESSION_ID` when
+  `CSM_INSTANCE` names the app it talks to, so the "no typing into your own session" rule and
+  per-project grants work for the `csm mcp` that `csm setup` registers.
+
 ### macOS and Linux releases, and more ways to install
 
 - **Every release ships Windows, macOS and Linux together.** The tag's GitHub release now also
