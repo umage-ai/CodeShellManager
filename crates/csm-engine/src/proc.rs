@@ -178,9 +178,20 @@ pub fn spawn_piped(argv: &[String], dir: &std::path::Path) -> std::io::Result<st
 /// The program an add-on's `argv[0]` names: a bare name is looked up beside the app, then left to
 /// PATH; an absolute path is used as written; a relative path with a separator is joined to the
 /// add-on's folder and refused when it leaves it (`../x`).
+///
+/// The app's own programs (`csm`, `codeshell`, with or without `.exe`, by any path) are refused
+/// (SEC-88): `csm` would reach the app as the CLI, whose calls never ask. This is a courtesy
+/// check, not a sandbox: an add-on runs with the person's full rights and could start a renamed
+/// copy, which is why enabling one says so.
 pub fn resolve_program(program: &str, dir: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
     use std::path::{Component, Path, PathBuf};
     let path = Path::new(program);
+    if is_app_program(program) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("`{program}` is CodeShellManager's own program; an add-on may not run it"),
+        ));
+    }
     if path.is_absolute() || !program.contains(['/', '\\']) {
         return Ok(beside_app(program).unwrap_or_else(|| PathBuf::from(program)));
     }
@@ -240,9 +251,18 @@ pub fn kill_tree(child: &mut std::process::Child) {
     let _ = child.kill();
 }
 
-/// `<app folder>/<program><EXE_SUFFIX>` when `program` is a bare name and that file exists.
+/// Whether `program` names one of the app's own executables (`csm`, `codeshell`; any case, with
+/// or without `.exe`, bare or by a path of either separator).
+fn is_app_program(program: &str) -> bool {
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program).trim().to_ascii_lowercase();
+    let stem = name.strip_suffix(".exe").unwrap_or(&name);
+    matches!(stem, "csm" | "codeshell")
+}
+
+/// `<app folder>/<program><EXE_SUFFIX>` when `program` is a bare name and that file exists. Never
+/// one of the app's own programs ([`is_app_program`]).
 fn beside_app(program: &str) -> Option<std::path::PathBuf> {
-    if program.is_empty() || program.contains(['/', '\\']) || program == "." || program == ".." {
+    if program.is_empty() || program.contains(['/', '\\']) || program == "." || program == ".." || is_app_program(program) {
         return None;
     }
     let path = std::env::current_exe().ok()?.parent()?.join(format!("{program}{}", std::env::consts::EXE_SUFFIX));
@@ -280,6 +300,25 @@ mod tests {
         assert!(resolve_program("bin/../../evil.exe", &dir).is_err());
         // A bare name is not joined: PATH (or the app folder) finds it.
         assert_eq!(resolve_program("python", &dir).unwrap(), std::path::PathBuf::from("python"));
+        // The app's own programs are never an add-on's (SEC-88), however they are named.
+        for own in [
+            "csm",
+            "csm.exe",
+            "CSM.EXE",
+            "codeshell",
+            "Codeshell.exe",
+            "./csm",
+            "bin/codeshell.exe",
+            r"C:\Program Files\CodeShellManager\csm.exe",
+            "/usr/bin/csm",
+        ] {
+            let r = resolve_program(own, &dir);
+            assert!(matches!(&r, Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied), "{own}: {r:?}");
+        }
+        assert!(beside_app("csm").is_none() && beside_app("codeshell").is_none());
+        // Names that only start alike are fine (the bundled add-on programs).
+        assert!(resolve_program("csm-review", &dir).is_ok());
+        assert!(resolve_program("codeshell-helper", &dir).is_ok());
     }
 
     #[test]

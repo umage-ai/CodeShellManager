@@ -24,6 +24,27 @@ replaces 0.x: winget and Chocolatey upgrade it like any other release.
 - **A device cannot make a session huge or resize it in a loop** (SEC-84). Sizes from a device are
   capped at 500 columns by 300 rows, and each terminal takes at most one size change from a
   device every 100 ms; the latest one waits and is applied then.
+- **A hostile office cannot fill the laptop's memory** (SEC-85). The connection queues at most 128
+  frames for the remote window and then stops reading, so a fast office meets TCP backpressure.
+  Approval cards from an office are de-duplicated, at most 32 per link are open and at most 10
+  new ones a second come in; the window holds at most 128 cards in all. A card's parameters over
+  16 KiB are shown cut, never formatted whole, and are not kept on the card.
+- **Linux and macOS: your data folders are private** (SEC-86). The state folder, the index folder,
+  logs, crash reports and add-on data folders are made 0700, and `state.json`, its snapshots,
+  logs, crash reports and `index.db` (with its `-wal` and `-shm`) 0600, whatever the umask. A
+  folder an older build left readable by other accounts is tightened at start, and so is an old
+  `index.db`. Windows is unchanged: the profile's folders are already per-user.
+- **Imports check what they bring in** (SEC-87). Importing a 0.x `state.json` from somewhere other
+  than 0.x's own location no longer takes its default command and launch commands unless you ask
+  (`adopt_launch_settings: true`), as for a `.csm` backup. The 0.x and beta imports refuse sessions
+  whose SSH config or key file is a relative or network path. Importing 0.x notes refuses a
+  network path, needs a real `project_notes` table, does not trust the file's schema, and reads at
+  most 100,000 notes of up to 1 MiB each.
+- **The add-on Enable dialog says what an add-on can really do** (SEC-88). A process add-on runs a
+  program with your full user rights, and the app cannot limit what it reads, writes or runs; the
+  dialog now says so first instead of promising it keeps to its own folder. An add-on may no
+  longer run the app's own `csm` or `codeshell` program, whose calls reach the app as the CLI and
+  never ask.
 
 ### macOS and Linux releases, and more ways to install
 
