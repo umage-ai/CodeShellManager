@@ -34,6 +34,7 @@ pub mod peer_host;
 pub mod peer_client;
 pub mod remote_windows;
 pub mod persist;
+pub mod private_fs;
 pub mod proc;
 pub mod registry;
 pub mod runs;

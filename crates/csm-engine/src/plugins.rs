@@ -982,7 +982,7 @@ fn drive(
     let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
     // The data folder is made when the process starts (on demand, never for an add-on that did
     // not declare `stores_data`). If it cannot be made the plugin is told there is none.
-    let data_dir = spec.data_dir.as_ref().and_then(|d| match std::fs::create_dir_all(d) {
+    let data_dir = spec.data_dir.as_ref().and_then(|d| match crate::private_fs::create_private_dir(d) {
         Ok(()) => Some(d.display().to_string()),
         Err(e) => {
             log::warn!("add-on {}: could not create its data folder {}: {e}", env.addon, d.display());
