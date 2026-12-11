@@ -242,7 +242,15 @@ jobs:
             "packaging/linux/$id.metainfo.xml" > "$share/metainfo/$id.metainfo.xml"
           if grep -q '@[A-Z_]*@' "$share/metainfo/$id.metainfo.xml"; then echo "::error::an @PLACEHOLDER@ is left in the metainfo"; exit 1; fi
           # Errors and warnings fail the build; the one pedantic note (an id with capitals) is expected.
-          appstreamcli validate --no-net "$share/metainfo/$id.metainfo.xml"
+          # 22.04's appstream (0.15.2) predates the `vcs-browser` URL type and the <developer> tag
+          # (AppStream 1.0, which Flathub and current software centres read), so that one warning
+          # is let through; any other warning or error still fails.
+          out=$(appstreamcli validate --no-net "$share/metainfo/$id.metainfo.xml" 2>&1) || true
+          echo "$out"
+          if ! grep -q 'Validation' <<<"$out"; then echo "::error::appstreamcli printed no verdict"; exit 1; fi
+          if grep -E '^(E|W):' <<<"$out" | grep -qv 'url-invalid-type vcs-browser'; then
+            echo "::error::the AppStream metainfo has errors or warnings"; exit 1
+          fi
           find "$share" -type f | sort
           # The CLI must run on a machine with no display (it is what `csm mcp` clients start).
           "$app/csm" --help > /dev/null || echo "::warning::csm --help exited non-zero"
