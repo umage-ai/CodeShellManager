@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use common::{H, osc7501, test_app};
 use csm_core::models::{AppState, SessionGroup, ShellSession};
 use csm_engine::{Caller, Event, GridSize, State, Status, ToolError};
-use serde_json::json;
+use serde_json::{Value, json};
 
 fn ext(session: Option<&str>) -> Caller {
     Caller::External { client: "test-mcp".into(), session_id: session.map(str::to_owned) }
@@ -802,7 +802,7 @@ fn grants_persist_and_can_be_revoked() {
     h.ok("consent_answer", json!({"request_id": request["request_id"], "answer": "allow_always"}));
     rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
     let list = h.ok("grant_list", json!({}));
-    assert_eq!(list.data, json!([{"client": "test-mcp", "tool": "session_read_screen"}]));
+    assert_eq!(list.data, json!([{"client": "test-mcp", "tool": "session_read_screen", "scope": "none"}]));
     // Granted: runs without a card. The grant is part of the persisted state.
     assert!(h.engine.call(ext(None), "session_read_screen", json!({"session_id": id})).is_ok());
     let saved = h.ok("settings_get", json!({}));
@@ -815,10 +815,95 @@ fn grants_persist_and_can_be_revoked() {
     assert!(r.try_recv().is_err(), "revoked: asks again");
     // Round trip through state.json.
     let mut app = AppState::default();
-    app.mcp_grants.push(csm_core::models::McpGrant { client: "c".into(), tool: "t".into() });
+    app.mcp_grants.push(csm_core::models::McpGrant { client: "c".into(), tool: "t".into(), scope: "none".into() });
     let back: AppState = serde_json::from_str(&app.to_json().unwrap()).unwrap();
     assert_eq!(back.mcp_grants, app.mcp_grants);
     assert!(!AppState::default().to_json().unwrap().contains("McpGrants"), "absent when empty (WPF files stay clean)");
+}
+
+/// The next consent card on `events`.
+fn card(events: &std::sync::mpsc::Receiver<Event>) -> Value {
+    loop {
+        match events.recv_timeout(Duration::from_secs(5)) {
+            Ok(Event::ConsentRequested { request }) => return request,
+            Ok(_) => continue,
+            other => panic!("expected a consent request, got {other:?}"),
+        }
+    }
+}
+
+/// A session started in a folder of its own under the harness's folder.
+fn session_in(h: &H, sub: &str) -> String {
+    let folder = h.dir.path().join(sub);
+    std::fs::create_dir_all(&folder).unwrap();
+    let out = h.ok("session_new", json!({"folder": folder.to_string_lossy(), "command": "pwsh"}));
+    let id = out.data["id"].as_str().unwrap().to_owned();
+    h.wait_status(&id, csm_engine::Status::Idle);
+    id
+}
+
+#[test]
+fn an_always_grant_holds_only_in_the_project_it_was_given_in() {
+    let h = H::new();
+    let a = session_in(&h, "alpha");
+    let a2 = session_in(&h, "alpha");
+    let b = session_in(&h, "beta");
+    let events = h.engine.subscribe();
+    let rx = h.engine.submit(ext(Some(&a)), "session_read_screen", json!({"session_id": b}));
+    let request = card(&events);
+    // The card names where "always" holds, and shows the sessions as they are now (SEC-79).
+    assert_eq!(request["always"]["label"], "alpha");
+    assert_eq!(request["sessions"]["from"]["kind"], "local");
+    assert_eq!(request["sessions"]["from"]["short_id"], a.chars().take(8).collect::<String>());
+    assert!(request["sessions"]["from"]["folder"].as_str().unwrap().ends_with("alpha"));
+    assert_eq!(request["sessions"]["targets"][0]["id"], b);
+    assert!(request["sessions"]["targets"][0]["folder"].as_str().unwrap().ends_with("beta"));
+    h.ok("consent_answer", json!({"request_id": request["request_id"], "answer": "allow_always"}));
+    rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+    let scope = csm_core::folder_key::folder_key(&h.dir.path().join("alpha").to_string_lossy());
+    assert_eq!(h.ok("grant_list", json!({})).data, json!([{"client": "test-mcp", "tool": "session_read_screen", "scope": scope}]));
+    // Another session in the same folder: granted.
+    assert!(h.engine.call(ext(Some(&a2)), "session_read_screen", json!({"session_id": b})).is_ok());
+    // Another project, or no session at all: asked again.
+    for caller in [ext(Some(&b)), ext(None)] {
+        let rx = h.engine.submit(caller.clone(), "session_read_screen", json!({"session_id": a}));
+        let request = card(&events);
+        h.ok("consent_answer", json!({"request_id": request["request_id"], "answer": "deny"}));
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), Err(ToolError::Declined(_))), "{caller:?}");
+    }
+    // A client naming a session that is not ours is never offered "always".
+    let rx = h.engine.submit(ext(Some("not-ours")), "session_read_screen", json!({"session_id": a}));
+    let request = card(&events);
+    assert!(request["always"].is_null());
+    assert_eq!(request["sessions"]["from"]["unknown"], true);
+    h.ok("consent_answer", json!({"request_id": request["request_id"], "answer": "allow_always"}));
+    rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+    assert_eq!(h.ok("grant_list", json!({})).data.as_array().unwrap().len(), 1, "always was once there");
+    // Revoking by scope takes only that one.
+    let out = h.ok("grant_revoke", json!({"client": "test-mcp", "scope": "elsewhere"}));
+    assert_eq!(out.data["removed"], 0);
+    let out = h.ok("grant_revoke", json!({"client": "test-mcp", "scope": scope}));
+    assert_eq!(out.data["removed"], 1);
+}
+
+#[test]
+fn always_is_never_kept_for_a_tool_that_turns_on_an_extension() {
+    let mut app = test_app();
+    app.mcp_grants.push(csm_core::models::McpGrant { client: "test-mcp".into(), tool: "addon_enable".into(), scope: "none".into() });
+    app.mcp_grants.push(csm_core::models::McpGrant { client: "test-mcp".into(), tool: "session_read_screen".into(), scope: "none".into() });
+    let h = H::start(app, |_| {});
+    // An older grant for it is dropped when the engine starts; the others stay.
+    assert_eq!(h.ok("grant_list", json!({})).data, json!([{"client": "test-mcp", "tool": "session_read_screen", "scope": "none"}]));
+    let events = h.engine.subscribe();
+    for _ in 0..2 {
+        let rx = h.engine.submit(ext(None), "addon_enable", json!({"id": "nope", "version": "1", "digest": "x"}));
+        let request = card(&events);
+        assert!(request["always"].is_null(), "no \"always\" button");
+        // Answered "always" anyway (an old window): treated as once, nothing kept.
+        h.ok("consent_answer", json!({"request_id": request["request_id"], "answer": "allow_always"}));
+        let _ = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(h.ok("grant_list", json!({})).data.as_array().unwrap().len(), 1);
+    }
 }
 
 #[test]
@@ -970,7 +1055,8 @@ fn an_ssh_config_alias_session_runs_ssh_with_the_file_and_the_remote_command_as_
 #[test]
 fn an_ssh_key_file_is_one_argument_kept_by_edit_reopen_and_duplicate() {
     let h = H::new();
-    let out = h.ok("session_new", json!({"kind": "ssh", "name": "box", "focus": false, "ssh": {"host": "h", "key_file": "  C:\\my keys\\id \"w\"  "}}));
+    let out =
+        h.ok("session_new", json!({"kind": "ssh", "name": "box", "focus": false, "ssh": {"host": "h", "key_file": "  C:\\my keys\\id \"w\"  "}}));
     let id = out.data["id"].as_str().unwrap().to_owned();
     let argv = h.pty(0).argv.clone();
     assert_eq!(argv[..3], ["ssh", "-i", "C:\\my keys\\id \"w\""], "{argv:?}");
@@ -993,7 +1079,14 @@ fn an_ssh_key_file_is_one_argument_kept_by_edit_reopen_and_duplicate() {
 #[test]
 fn a_rerun_session_comes_back_without_a_claude_resume_flag() {
     let mut app = test_app();
-    let mut s = ShellSession { id: "r".into(), command: "claude".into(), args: "--model x".into(), resume_rerun: true, claude_session_id: Some("11111111-2222-3333-4444-555555555555".into()), ..Default::default() };
+    let mut s = ShellSession {
+        id: "r".into(),
+        command: "claude".into(),
+        args: "--model x".into(),
+        resume_rerun: true,
+        claude_session_id: Some("11111111-2222-3333-4444-555555555555".into()),
+        ..Default::default()
+    };
     s.working_folder = std::env::temp_dir().to_string_lossy().into_owned();
     app.sessions.push(s);
     let h = H::start(app, |_| {});

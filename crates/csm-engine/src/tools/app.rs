@@ -119,7 +119,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         t(
             "grant_list",
             "MCP grants",
-            "Clients allowed to call a tool without asking (\"Always for this client\" on a consent card).",
+            "Clients allowed to call a tool without asking (\"Always\" on a consent card), each in one project: `scope` is the folder of the session the client ran in, or `none`.",
             Toolset::App,
             Effects::READ_ONLY,
             empty_schema,
@@ -128,7 +128,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         t(
             "grant_revoke",
             "Revoke an MCP grant",
-            "Make a client ask again before calling a tool (or, without `tool`, before calling any tool).",
+            "Make a client ask again before calling a tool (or, without `tool`, before calling any tool), in one `scope` or, without it, everywhere.",
             Toolset::App,
             Effects::MUTATES_STATE.union(Effects::IDEMPOTENT),
             schema_of::<RevokeParams>,
@@ -747,7 +747,7 @@ fn notification_test(ctx: &mut Ctx<'_>, _p: Value) -> Reply {
 }
 
 fn grant_list(ctx: &mut Ctx<'_>, _p: Value) -> Reply {
-    let list: Vec<Value> = ctx.state.app.mcp_grants.iter().map(|g| json!({"client": g.client, "tool": g.tool})).collect();
+    let list: Vec<Value> = ctx.state.app.mcp_grants.iter().map(|g| json!({"client": g.client, "tool": g.tool, "scope": g.scope})).collect();
     Ok(ToolOutput::new(format!("{} grants", list.len()), json!(list)))
 }
 
@@ -759,12 +759,18 @@ struct RevokeParams {
     /// One tool id; omit to revoke every grant this client has.
     #[serde(default)]
     tool: Option<String>,
+    /// One scope (a project folder key, or `none`), as `grant_list` shows it; omit for every scope.
+    #[serde(default)]
+    scope: Option<String>,
 }
 
 fn grant_revoke(ctx: &mut Ctx<'_>, params: Value) -> Reply {
     let p: RevokeParams = parse_params(params)?;
     let before = ctx.state.app.mcp_grants.len();
-    ctx.state.app.mcp_grants.retain(|g| !(g.client == p.client && p.tool.as_ref().is_none_or(|t| &g.tool == t)));
+    ctx.state
+        .app
+        .mcp_grants
+        .retain(|g| !(g.client == p.client && p.tool.as_ref().is_none_or(|t| &g.tool == t) && p.scope.as_ref().is_none_or(|s| &g.scope == s)));
     let removed = before - ctx.state.app.mcp_grants.len();
     if removed > 0 {
         ctx.state.persist();
