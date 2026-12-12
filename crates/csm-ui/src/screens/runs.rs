@@ -556,7 +556,7 @@ mod tests {
         let frame = |ctx: &egui::Context| {
             let mut drawn = None;
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-                drawn = Some(output_text(ui, &text, egui::Color32::WHITE));
+                drawn = Some(output_text(ui, &text, Tokens::for_kind(theme::ThemeKind::Mocha).term_fg));
             });
             out.textures_delta.clear();
             drawn.unwrap_or_else(|| unreachable!("the frame draws the output"))
