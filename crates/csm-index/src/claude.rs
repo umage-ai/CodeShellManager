@@ -758,7 +758,7 @@ mod tests {
             db.claude_ingest(&ing, &price).unwrap();
         }
         let ids: Vec<String> = (0..30).map(|s| format!("s{s}")).collect();
-        let mut time = |db: &Db| {
+        let time = |db: &Db| {
             let t = std::time::Instant::now();
             for _ in 0..5 {
                 assert_eq!(db.claude_live(&ids).unwrap().len(), 30);
