@@ -175,6 +175,38 @@ impl EngineBackend {
         self.snap = Arc::new(m);
     }
 
+    /// After a git, usage or docs reply: puts what it changed into the published model, without
+    /// mapping the snapshot again. A reply that changed nothing (most polls) publishes nothing.
+    /// Returns whether anything changed.
+    fn publish_details(&mut self) -> bool {
+        let cur = &self.snap;
+        let git = cur.git != self.git.map;
+        let worktrees = cur.folder_worktrees != self.git.folders;
+        let probes = cur.folder_probes != self.git.probes;
+        let usage = cur.usage != self.usage;
+        let docs = cur.docs != self.docs;
+        if !(git || worktrees || probes || usage || docs) {
+            return false;
+        }
+        let m = Arc::make_mut(&mut self.snap);
+        if git {
+            m.git = self.git.map.clone();
+        }
+        if worktrees {
+            m.folder_worktrees = self.git.folders.clone();
+        }
+        if probes {
+            m.folder_probes = self.git.probes.clone();
+        }
+        if usage {
+            m.usage = self.usage.clone();
+        }
+        if docs {
+            m.docs = self.docs.clone();
+        }
+        true
+    }
+
     fn start_waker(&mut self, ctx: &egui::Context) {
         if self.waker.is_some() {
             return;
@@ -274,17 +306,17 @@ impl Backend for EngineBackend {
     /// calls that start, stop or import something (UI-state calls stay quiet).
     fn on_reply(&mut self, call: &Call, reply: &Reply, port: &dyn ToolPort) -> Vec<Notice> {
         if let Some(notices) = self.git.on_reply(call, reply) {
-            self.refresh(true);
+            self.publish_details();
             return notices;
         }
         // Usage replies (often a periodic poll) never toast: the screens show their errors.
         if self.usage.on_reply(call, reply).is_some() {
-            self.refresh(true);
+            self.publish_details();
             return Vec::new();
         }
         // The Docs tab polls: its errors are shown in the tab, never toasted.
         if self.docs.on_reply(call, reply).is_some() {
-            self.refresh(true);
+            self.publish_details();
             return Vec::new();
         }
         match reply {
@@ -596,17 +628,18 @@ fn session_from_engine(s: &csm_engine::SessionView) -> SessionView {
 
 /// A linked worktree's session nests under a session in its repo's main checkout (same repo
 /// root, not itself a worktree), as the sidebar shows worktree clusters.
-fn worktree_parents(sessions: &mut [SessionView], view: &Snapshot) {
-    let root = |id: &str| view.session(id).and_then(|s| s.repo_root.as_deref()).map(str::to_lowercase);
-    let mains: Vec<(String, String)> = view
-        .sessions
-        .iter()
-        .filter(|s| s.worktree_of.is_none())
-        .filter_map(|s| s.repo_root.as_deref().map(|r| (r.to_lowercase(), s.id.clone())))
-        .collect();
+fn worktree_parents(sessions: &mut [SessionView]) {
+    // The first session of each repository's main checkout, by lower-cased root: one pass, not a
+    // scan per worktree session.
+    let mut mains: HashMap<String, SessionId> = HashMap::new();
+    for s in sessions.iter().filter(|s| s.worktree_of.is_none()) {
+        if let Some(r) = s.repo_root.as_deref() {
+            mains.entry(r.to_lowercase()).or_insert_with(|| s.id.clone());
+        }
+    }
     for s in sessions.iter_mut().filter(|s| s.worktree_of.is_some()) {
-        if let Some(r) = root(&s.id) {
-            s.parent = mains.iter().find(|(mr, id)| *mr == r && *id != s.id).map(|(_, id)| id.clone());
+        if let Some(r) = s.repo_root.as_deref() {
+            s.parent = mains.get(&r.to_lowercase()).filter(|id| **id != s.id).cloned();
         }
     }
 }
@@ -694,7 +727,7 @@ fn folders(sessions: &[SessionView], extra: &[String]) -> Vec<FolderSuggestion> 
 /// The whole mapping, pure (tested without an engine thread).
 pub fn map_snapshot(view: &Snapshot, opts: &EngineOptions, theme: ThemeKind) -> UiModel {
     let mut sessions: Vec<SessionView> = view.sessions.iter().map(session_from_engine).collect();
-    worktree_parents(&mut sessions, view);
+    worktree_parents(&mut sessions);
     let groups =
         view.groups.iter().map(|g| GroupView { id: g.id.clone(), name: g.name.clone(), torn_off: g.torn_off, collapsed: !g.expanded }).collect();
     let layouts = view.layouts.iter().map(|(k, l)| (scope_key_from_engine(k), layout_from_core(l))).collect();
@@ -1041,6 +1074,42 @@ mod tests {
         b.watch_output(&[], &[]);
         assert!(lock(&b.watch).terms.is_empty());
         engine.shutdown();
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used, clippy::expect_used)]
+    fn a_details_reply_that_changes_nothing_publishes_nothing() {
+        let engine = crate::demo_engine().expect("the demo engine starts");
+        let port = crate::EnginePort::new(engine.clone());
+        let mut b = EngineBackend::new(engine.clone(), EngineOptions::default());
+        let probe = Call { id: "folder_probe".into(), params: serde_json::json!({"path": "C:/nowhere"}) };
+        let failed: Reply = Err(csm_engine::ToolError::Failed("no".into()));
+        let before = b.model();
+        b.on_reply(&probe, &failed, &port);
+        let after = b.model();
+        assert!(!Arc::ptr_eq(&before, &after), "the first answer is news");
+        assert_eq!(after.folder_probes.len(), before.folder_probes.len() + 1);
+        assert_eq!(after.sessions, before.sessions, "only the details changed");
+        // The same answer again (a poll): the model the screens hold stays the very same.
+        b.on_reply(&probe, &failed, &port);
+        assert!(Arc::ptr_eq(&after, &b.model()), "an unchanged reply publishes nothing");
+        engine.shutdown();
+    }
+
+    #[test]
+    fn worktree_sessions_nest_under_the_first_session_of_their_main_checkout() {
+        let s = |id: &str, root: &str, wt: bool| SessionView {
+            id: id.into(),
+            repo_root: Some(root.into()),
+            worktree_of: wt.then(|| "repo".into()),
+            ..SessionView::default()
+        };
+        let mut list = vec![s("a", "C:/Repo", false), s("b", "c:/repo", false), s("w", "C:/REPO", true), s("x", "C:/other", true)];
+        worktree_parents(&mut list);
+        let parent = |id: &str| list.iter().find(|s| s.id == id).and_then(|s| s.parent.clone());
+        assert_eq!(parent("w").as_deref(), Some("a"));
+        assert_eq!(parent("x"), None, "no main checkout of that repository");
+        assert_eq!(parent("a"), None);
     }
 
     #[test]
