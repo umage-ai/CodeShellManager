@@ -107,7 +107,8 @@ fn an_unchanged_terminal_is_drawn_without_its_lock() {
 fn a_view_whose_terminal_is_busy_tries_again_shortly_not_at_once() {
     // A preview: an interactive view would set its grid, which takes the lock (the test holds it).
     let mut h = harness(false);
-    for _ in 0..3 {
+    // Past the preview's rebuild limit, so the next change is drawn at once.
+    for _ in 0..15 {
         h.step();
     }
     let term = h.state().source.term.clone();
@@ -120,4 +121,35 @@ fn a_view_whose_terminal_is_busy_tries_again_shortly_not_at_once() {
     drop(held);
     assert!(h.state().renderer.frame.lock_misses >= 1);
     assert!(delay > std::time::Duration::ZERO && delay < std::time::Duration::from_millis(50), "a short retry, not a spin: {delay:?}");
+}
+
+#[test]
+fn a_streaming_preview_is_rebuilt_a_few_times_a_second_not_every_frame() {
+    for interactive in [false, true] {
+        let mut h = harness(interactive);
+        for _ in 0..15 {
+            h.step();
+        }
+        let rebuilds = h.state().renderer.frame.rebuilds;
+        // One second of output on every frame (60 frames at 60 fps).
+        for i in 0..60 {
+            h.state().source.feed(format!("line {i}\r\n").as_bytes());
+            h.step();
+        }
+        let built = h.state().renderer.frame.rebuilds - rebuilds;
+        if interactive {
+            assert_eq!(built, 60, "the pane being worked in follows every change");
+        } else {
+            assert!((4..=7).contains(&built), "about 5 a second: {built}");
+            // The last output is drawn once its turn comes, without more output to prompt it.
+            let delay = h.output().viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.repaint_delay).unwrap();
+            assert!(delay <= std::time::Duration::from_millis(200), "{delay:?}");
+            for _ in 0..15 {
+                h.step();
+            }
+            let line = h.state().source.term.lock().unwrap().last_text_line(80);
+            assert_eq!(line.as_deref(), Some("line 59"));
+            assert!(h.state().renderer.frame.rebuilds - rebuilds > built, "the last change was drawn");
+        }
+    }
 }

@@ -121,6 +121,11 @@ const PREVIEW_MIN_ZOOM: f32 = 0.66;
 /// frame as "now"). Output that keeps coming repaints through the waker anyway.
 const LOCK_RETRY: std::time::Duration = std::time::Duration::from_millis(25);
 
+/// A preview (Overview card, Board thumbnail) whose output keeps changing is rebuilt at most this
+/// often (5 a second): each rebuild walks the whole grid, and many previews stream at once. Its
+/// layout changing (moved, zoomed, restyled, atlas evicted) still rebuilds at once.
+const PREVIEW_REBUILD: f64 = 0.2;
+
 /// UI → terminal changes, applied when the view next gets the emulator's lock.
 #[derive(Debug, Clone)]
 enum Op {
@@ -148,6 +153,8 @@ struct RenderCache {
     mesh: Arc<Mesh>,
     key: CacheKey,
     cursor_rect: Rect,
+    /// When it was built (egui's clock, seconds): previews rebuild at most every [`PREVIEW_REBUILD`].
+    built_at: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -582,7 +589,26 @@ impl TerminalView {
                 };
                 hover_ok && now_key == c.key
             });
-        if let Some(term) = term.filter(|_| !reuse) {
+        // A preview drawn moments ago, laid out the same: only its content moved. It waits for its
+        // turn (the old mesh stands meanwhile) and asks for a frame then.
+        let wait = self
+            .cache
+            .as_ref()
+            .filter(|_| !opts.interactive && !reuse && self.ops.is_empty())
+            .filter(|c| {
+                c.key.origin == origin
+                    && c.key.ppp == ppp
+                    && c.key.focused == focused
+                    && c.key.px == m.px
+                    && c.key.style == style_key(&opts.style)
+                    && Some(c.key.epoch) == renderer.atlas.as_ref().map(|a| a.epoch)
+            })
+            .map(|c| PREVIEW_REBUILD - (ctx.input(|i| i.time) - c.built_at))
+            .filter(|w| *w > 0.0);
+        if let Some(w) = wait {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(w));
+        }
+        if let Some(term) = term.filter(|_| !reuse && wait.is_none()) {
             let guard = match term.try_lock() {
                 Ok(g) => Some(g),
                 Err(std::sync::TryLockError::Poisoned(p)) => Some(p.into_inner()),
@@ -639,7 +665,8 @@ impl TerminalView {
                             ctx.request_repaint_after(atlas.overflow_repaint_delay(now));
                         }
                         renderer.frame.build_ms += tb.elapsed().as_secs_f32() * 1000.0;
-                        self.cache = Some(RenderCache { mesh: Arc::new(built.mesh), key, cursor_rect: built.cursor_rect });
+                        self.cache =
+                            Some(RenderCache { mesh: Arc::new(built.mesh), key, cursor_rect: built.cursor_rect, built_at: ctx.input(|i| i.time) });
                     }
                 }
                 None => {
