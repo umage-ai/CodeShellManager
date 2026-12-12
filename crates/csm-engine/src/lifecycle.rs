@@ -1000,6 +1000,9 @@ pub(crate) fn apply_term_events(ctx: &mut Ctx<'_>, id: &str, instance: u64, even
         return;
     }
     let mut persist = false;
+    // Only a real change rebuilds the snapshot: a program repeating its title (a spinner that
+    // settles, a prompt redraw) must not cost a snapshot of every session each time.
+    let mut changed = false;
     for ev in events {
         match ev {
             // Trust model (SEC-32): OSC 9001/7501/133 come from whatever writes to the pane, so a
@@ -1019,11 +1022,15 @@ pub(crate) fn apply_term_events(ctx: &mut Ctx<'_>, id: &str, instance: u64, even
                             }
                         }
                         "git-branch" => {
-                            rt.git_branch = si::sanitize_branch(&v);
+                            let branch = si::sanitize_branch(&v);
+                            changed |= rt.git_branch != branch || !rt.git_osc;
+                            rt.git_branch = branch;
                             rt.git_osc = true;
                         }
                         "git-dirty" => {
-                            rt.git_dirty = si::parse_dirty(&v);
+                            let dirty = si::parse_dirty(&v);
+                            changed |= rt.git_dirty != dirty || !rt.git_osc;
+                            rt.git_dirty = dirty;
                             rt.git_osc = true;
                         }
                         "title" => {
@@ -1046,6 +1053,9 @@ pub(crate) fn apply_term_events(ctx: &mut Ctx<'_>, id: &str, instance: u64, even
                 if exited && matches!(report.state, ProgramState::Working | ProgramState::Blocked | ProgramState::Idle) {
                     continue;
                 }
+                // A status report (rare) always republishes: its message or progress may differ
+                // even when the records call it the same state.
+                changed = true;
                 let is_clear = report.state == ProgramState::Clear;
                 let (changed, _entered) = rt.records.apply_noting_attention(report);
                 if !rt.has_program_status && !is_clear {
@@ -1056,14 +1066,27 @@ pub(crate) fn apply_term_events(ctx: &mut Ctx<'_>, id: &str, instance: u64, even
                 }
             }
             TermEvent::Tap(TapEvent::Prompt(PromptMark::PromptStart)) => {
-                if rt.records.drop_transient() && rt.records.count() == 0 && rt.has_program_status {
-                    rt.rearm();
+                if rt.records.drop_transient() {
+                    changed = true;
+                    if rt.records.count() == 0 && rt.has_program_status {
+                        rt.rearm();
+                    }
                 }
             }
             TermEvent::Tap(TapEvent::Cwd(uri)) => {
-                rt.cwd = Some(uri.chars().filter(|c| !c.is_control()).take(1024).collect());
+                let cwd: String = uri.chars().filter(|c| !c.is_control()).take(1024).collect();
+                if rt.cwd.as_deref() != Some(cwd.as_str()) {
+                    rt.cwd = Some(cwd);
+                    changed = true;
+                }
             }
-            TermEvent::Title(t) => rt.title = si::sanitize_title(&t),
+            TermEvent::Title(t) => {
+                let title = si::sanitize_title(&t);
+                if rt.title != title {
+                    rt.title = title;
+                    changed = true;
+                }
+            }
             // OSC 52 copy (#156). The UI sets the clipboard on its own thread; the text never
             // rides an event. Only the
             // focused session may do it, and the person is told which one did. Queries (reads) are never answered (`csm_term`).
@@ -1077,7 +1100,12 @@ pub(crate) fn apply_term_events(ctx: &mut Ctx<'_>, id: &str, instance: u64, even
                 } else if text.len() <= csm_term::MAX_CLIPBOARD_STORE_BYTES {
                     ctx.engine.offer_clipboard(text);
                     ctx.events.emit(Event::ClipboardOffered { session_id: id.to_owned() });
-                    let name = state.app.sessions.get(i).map(|s| s.name.chars().filter(|c| !c.is_control()).take(40).collect::<String>()).unwrap_or_default();
+                    let name = state
+                        .app
+                        .sessions
+                        .get(i)
+                        .map(|s| s.name.chars().filter(|c| !c.is_control()).take(40).collect::<String>())
+                        .unwrap_or_default();
                     ctx.events.emit(Event::Toast { message: format!("Copied to the clipboard by {name}") });
                 }
             }
@@ -1086,7 +1114,7 @@ pub(crate) fn apply_term_events(ctx: &mut Ctx<'_>, id: &str, instance: u64, even
     }
     if persist {
         state.persist();
-    } else {
+    } else if changed {
         state.touch();
     }
 }
@@ -1652,7 +1680,11 @@ pub(crate) fn quit(ctx: &mut Ctx<'_>, force: bool, reply: Option<ParkedReply>) {
     let total = targets.len();
     // Claude sessions close `slots` at a time (`QuitClaudeConcurrency`), each with its own wait
     // (`shutdown_budget`); the budget the board shows is the waves of those waits plus the pauses.
-    let pool = PoolOptions { slots: ctx.state.app.settings.quit_slots(), per_session: ctx.state.options.shutdown_budget, settle: Duration::from_millis(u64::try_from(ctx.state.app.settings.claude_launch_stagger_ms).unwrap_or(0)) };
+    let pool = PoolOptions {
+        slots: ctx.state.app.settings.quit_slots(),
+        per_session: ctx.state.options.shutdown_budget,
+        settle: Duration::from_millis(u64::try_from(ctx.state.app.settings.claude_launch_stagger_ms).unwrap_or(0)),
+    };
     let claudes = targets.iter().filter(|(_, _, c)| *c).count();
     let budget = pool.budget(claudes);
     ctx.state.rt.quit = Some(Progress { done: 0, total });
@@ -1667,7 +1699,9 @@ pub(crate) fn quit(ctx: &mut Ctx<'_>, force: bool, reply: Option<ParkedReply>) {
     let configs = if ctx.state.options.saves() { ctx.state.options.claude_configs.clone() } else { crate::claude_config::ClaudeConfigs::None };
     let backup_dir = ctx.state.options.save_path.as_deref().and_then(crate::claude_config::backup_dir_for);
     let restart_workers = ctx.state.rt.restart_workers.clone();
-    let restart_wait = ctx.state.options.exit_wait + Duration::from_millis(u64::try_from(ctx.state.app.settings.claude_launch_stagger_ms).unwrap_or(0)) + Duration::from_secs(2);
+    let restart_wait = ctx.state.options.exit_wait
+        + Duration::from_millis(u64::try_from(ctx.state.app.settings.claude_launch_stagger_ms).unwrap_or(0))
+        + Duration::from_secs(2);
     let worker = move || {
         let forced_now = || forced.load(std::sync::atomic::Ordering::Acquire);
         let done = |engine: &Engine| {
@@ -1682,7 +1716,11 @@ pub(crate) fn quit(ctx: &mut Ctx<'_>, force: bool, reply: Option<ParkedReply>) {
         for (id, pty, _) in others {
             let t0 = Instant::now();
             pty.kill();
-            events.emit(Event::QuitProgress { session_id: id, phase: "clean".into(), elapsed_ms: u64::try_from(t0.elapsed().as_millis()).unwrap_or(u64::MAX) });
+            events.emit(Event::QuitProgress {
+                session_id: id,
+                phase: "clean".into(),
+                elapsed_ms: u64::try_from(t0.elapsed().as_millis()).unwrap_or(u64::MAX),
+            });
             done(&engine);
         }
         let guard = match (&backup_dir, claude_targets.is_empty()) {
