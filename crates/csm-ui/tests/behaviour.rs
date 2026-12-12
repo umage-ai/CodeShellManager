@@ -1148,3 +1148,17 @@ fn the_inspector_edge_drags_its_width_and_a_double_click_resets_it() {
     assert_eq!(last_call(&h), ("inspector_panel_set".to_string(), serde_json::json!({"reset": true})));
     assert_eq!(h.state().model.inspector_width, None);
 }
+
+#[test]
+fn a_finished_remote_access_resume_has_the_indicator_ask_again() {
+    // The indicator's start-up read usually runs before the resume worker set anything, and the
+    // page makes no calls while closed: the resume's end (whatever it found) must ask again.
+    let mut h = h();
+    let ctx = h.ctx.clone();
+    let asked = |h: &Harness<'static, csm_ui::CsmApp>| h.state().submitted().iter().filter(|c| c.id == "peer_status").count();
+    let before = asked(&h);
+    h.state_mut().remote_access_resumed(&ctx, None);
+    assert_eq!(asked(&h), before + 1, "a resume that started nothing still refreshes the indicator");
+    h.state_mut().remote_access_resumed(&ctx, Some("Remote access resumed: 1 device, listening on 127.0.0.1:47300.".into()));
+    assert_eq!(asked(&h), before + 2);
+}

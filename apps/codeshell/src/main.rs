@@ -340,13 +340,17 @@ impl eframe::App for App {
             match rx.try_recv() {
                 Ok(notice) => {
                     self.resumed = None;
-                    if let Some(n) = notice {
+                    if let Some(n) = &notice {
                         log::info!("{n}");
-                        self.app.toast(ctx, n);
                     }
+                    // Shows the notice, and the title bar's indicator asks again whatever happened.
+                    self.app.remote_access_resumed(ctx, notice);
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
-                Err(mpsc::TryRecvError::Disconnected) => self.resumed = None,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.resumed = None;
+                    self.app.remote_access_resumed(ctx, None);
+                }
             }
         }
     }

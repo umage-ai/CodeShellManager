@@ -1007,6 +1007,16 @@ impl CsmApp {
         self.push_toast(ctx, text.into(), false);
     }
 
+    /// The host replayed the saved remote-access choice on its worker (`notice` is what it says
+    /// when it started something). Whatever the outcome, the title bar's indicator asks again: its
+    /// first `peer_status` usually ran before the resume had set anything, and answered off.
+    pub fn remote_access_resumed(&mut self, ctx: &egui::Context, notice: Option<String>) {
+        if let Some(n) = notice {
+            self.toast(ctx, n);
+        }
+        self.dispatch.submit("peer_status", json!({}));
+    }
+
     /// A toast that says something failed, and why: drawn as an error, and it stays longer.
     pub fn error_toast(&mut self, ctx: &egui::Context, text: impl Into<String>) {
         self.push_toast(ctx, text.into(), true);
