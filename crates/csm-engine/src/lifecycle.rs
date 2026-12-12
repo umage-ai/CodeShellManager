@@ -257,10 +257,11 @@ pub(crate) fn tick(ctx: &mut Ctx<'_>) {
         .map(|s| s.id.clone())
         .collect();
     for id in unruled {
-        if let Some(rt) = ctx.state.rt.sessions.get_mut(&id)
-            && rt.addon_status.take().is_some()
-        {
-            ctx.state.rt.dirty = true;
+        if let Some(rt) = ctx.state.rt.sessions.get_mut(&id) {
+            rt.addon_seen = None;
+            if rt.addon_status.take().is_some() {
+                ctx.state.rt.dirty = true;
+            }
         }
     }
     for (id, rules) in rules_for {
@@ -270,28 +271,28 @@ pub(crate) fn tick(ctx: &mut Ctx<'_>) {
             continue;
         }
         rt.addon_checked_ms = now_ms;
-        let io = rt.io.clone();
-        let instance = io.instance;
-        let engine = ctx.engine.clone();
+        // Nothing was drawn since the last read with these rules: it would say the same.
+        let generation = rt.io.generation();
+        if rt.addon_seen.as_ref().is_some_and(|(g, r)| *g == generation && *r == rules) {
+            continue;
+        }
+        rt.addon_seen = Some((generation, rules.clone()));
         let busy = rt.addon_busy.clone();
         busy.store(true, Ordering::Release);
-        let worker_busy = busy.clone();
-        let spawned = std::thread::Builder::new().name("csm-addon-status".into()).spawn(move || {
-            let text = crate::screen::screen(&mut io.lock_terminal());
-            let status = crate::addons::screen_status(&rules, &text);
-            worker_busy.store(false, Ordering::Release);
-            engine.post(Box::new(move |ctx: &mut Ctx<'_>| {
-                if let Some(rt) = ctx.state.rt.sessions.get_mut(&id)
-                    && rt.io.instance == instance
-                    && rt.addon_status != status
-                {
-                    rt.addon_status = status;
-                    ctx.state.rt.dirty = true;
+        let job = AddonRead { io: rt.io.clone(), rules, id: id.clone(), engine: ctx.engine.clone(), busy: busy.clone() };
+        let sent = match &ctx.state.rt.addon_status_worker {
+            Some(tx) => tx.send(job).map_err(|e| e.0),
+            None => Err(job),
+        };
+        if let Err(job) = sent {
+            // No worker yet (or it stopped): start one and hand it the read.
+            ctx.state.rt.addon_status_worker = start_addon_worker().and_then(|tx| tx.send(job).ok().map(|()| tx));
+            if ctx.state.rt.addon_status_worker.is_none() {
+                busy.store(false, Ordering::Release);
+                if let Some(rt) = ctx.state.rt.sessions.get_mut(&id) {
+                    rt.addon_seen = None;
                 }
-            }));
-        });
-        if spawned.is_err() {
-            busy.store(false, Ordering::Release);
+            }
         }
     }
 
@@ -319,6 +320,52 @@ pub(crate) fn tick(ctx: &mut Ctx<'_>) {
     if ctx.state.rt.tasks_save_due.is_some_and(|d| now >= d) {
         ctx.state.rt.tasks_save_due = None;
         save_tasks_now(ctx.state);
+    }
+}
+
+/// One screen read for a profile's status rules, for the status worker.
+pub(crate) struct AddonRead {
+    io: Arc<SessionIo>,
+    rules: Vec<csm_core::addons::StatusRule>,
+    id: String,
+    engine: Engine,
+    busy: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// The one thread that reads screens for profile status rules (it was a thread per read, per
+/// session, every second). It ends when the engine's state, which holds the sender, goes.
+fn start_addon_worker() -> Option<std::sync::mpsc::Sender<AddonRead>> {
+    let (tx, rx) = std::sync::mpsc::channel::<AddonRead>();
+    let spawned = thread::Builder::new().name("csm-addon-status".into()).spawn(move || {
+        for job in rx {
+            let AddonRead { io, rules, id, engine, busy } = job;
+            let instance = io.instance;
+            let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let text = crate::screen::screen(&mut io.lock_terminal());
+                crate::addons::screen_status(&rules, &text)
+            }));
+            busy.store(false, Ordering::Release);
+            let Ok(status) = read else {
+                log::warn!("add-on status: reading the screen of {id} failed");
+                continue;
+            };
+            engine.post(Box::new(move |ctx: &mut Ctx<'_>| {
+                if let Some(rt) = ctx.state.rt.sessions.get_mut(&id)
+                    && rt.io.instance == instance
+                    && rt.addon_status != status
+                {
+                    rt.addon_status = status;
+                    ctx.state.rt.dirty = true;
+                }
+            }));
+        }
+    });
+    match spawned {
+        Ok(_) => Some(tx),
+        Err(e) => {
+            log::warn!("add-on status: could not start the worker: {e}");
+            None
+        }
     }
 }
 

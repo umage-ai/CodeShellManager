@@ -347,6 +347,9 @@ pub(crate) struct Wait {
 /// Runtime-only state: never persisted.
 #[derive(Default)]
 pub(crate) struct Runtime {
+    /// The worker that reads screens for profile status rules (`lifecycle::tick`), started on
+    /// first use.
+    pub(crate) addon_status_worker: Option<std::sync::mpsc::Sender<crate::lifecycle::AddonRead>>,
     /// SSH port forwards (`port_forward.rs`): runtime only, never persisted or restored.
     pub(crate) forwards: Vec<crate::port_forward::Forward>,
     /// Forwards that failed to start or stopped by themselves, and why (the Ports list shows them).
@@ -482,7 +485,8 @@ impl State {
         let focused = app.ui.focused_session.clone().filter(|f| app.sessions.iter().any(|s| &s.id == f));
         let mut rt = Runtime { focused, dirty: true, index: crate::index::open(&options), ..Runtime::default() };
         let mode = crate::usage_tail::mode_of(&app.settings, &options);
-        rt.usage = crate::usage_tail::UsageTail::start(rt.index.as_ref(), &options.claude_roots, options.save_path.as_deref(), options.usage_poll, mode);
+        rt.usage =
+            crate::usage_tail::UsageTail::start(rt.index.as_ref(), &options.claude_roots, options.save_path.as_deref(), options.usage_poll, mode);
         if options.writes_state()
             && let Some(path) = &options.save_path
         {

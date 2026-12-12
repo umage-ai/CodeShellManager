@@ -61,6 +61,9 @@ pub(crate) struct SessionRt {
     pub addon_checked_ms: i64,
     /// A screen read for those rules is still on its worker: no second one starts meanwhile.
     pub addon_busy: Arc<AtomicBool>,
+    /// The terminal generation and the rules of the last read: an unchanged screen is not read
+    /// again for the same rules.
+    pub addon_seen: Option<(u64, Vec<csm_core::addons::StatusRule>)>,
     /// Pushed by OSC 9001 (`git-branch`, `git-dirty`); display only.
     pub git_branch: Option<String>,
     pub git_dirty: bool,
@@ -108,6 +111,7 @@ impl SessionRt {
             addon_status: None,
             addon_checked_ms: 0,
             addon_busy: Arc::new(AtomicBool::new(false)),
+            addon_seen: None,
             git_branch: None,
             git_dirty: false,
             git_osc: false,
@@ -250,6 +254,11 @@ impl SessionIo {
 
     pub(crate) fn bump(&self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Changes whenever the visible content may have changed (output, resize).
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
     }
 
     /// Asks the engine to start the PTY (once).
