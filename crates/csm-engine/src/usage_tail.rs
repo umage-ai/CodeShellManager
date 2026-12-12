@@ -372,9 +372,9 @@ struct Tailer {
     history_files: usize,
     /// See [`HISTORY_QUIET`] (tests set it to zero).
     history_quiet: Duration,
-    /// The `<id>/subagents` folder's time when the history last listed it, by main transcript
-    /// (this process only): an unchanged main is skipped only while that folder is unchanged too.
-    history_subagents: HashMap<PathBuf, Option<std::time::SystemTime>>,
+    /// What the history saw of each main transcript's subagents when it last listed them (this
+    /// process only): an unchanged main is skipped only while all of that is unchanged too.
+    history_subagents: HashMap<PathBuf, SubagentsSeen>,
     /// Each followed session's subagent usage as the index last said, and when: asked again only
     /// after a pass read new subagent bytes, or after [`AGENT_USAGE_EVERY`] (a reprice, a trim).
     agent_usage: HashMap<String, (Instant, HashMap<String, csm_core::subagents::AgentUsage>)>,
@@ -397,6 +397,22 @@ struct Tailer {
 }
 
 type SessionStamp = (u64, Option<std::time::SystemTime>);
+
+/// A main transcript's subagents as the history last listed them: every folder of
+/// `<id>/subagents/**` with its own time (a file added or removed changes only its own folder's),
+/// and every subagent transcript with its size and time (one appended to changes no folder).
+#[derive(Debug, Default)]
+struct SubagentsSeen {
+    dirs: Vec<(PathBuf, Option<std::time::SystemTime>)>,
+    files: Vec<(PathBuf, Option<(u64, i64)>)>,
+}
+
+impl SubagentsSeen {
+    /// Whether the disk still shows what was seen: a stat per folder and per file, no listing.
+    fn unchanged(&self) -> bool {
+        self.dirs.iter().all(|(d, t)| discover::dir_mtime(d) == *t) && self.files.iter().all(|(p, m)| tail::stat_meta(p).ok() == *m)
+    }
+}
 
 /// Disk work done by the reader, counted (what its caches are there to keep low).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -903,12 +919,21 @@ impl Tailer {
             let project = self.files.get(&main.to_string_lossy().into_owned()).and_then(|f| f.project.clone());
             self.io.walks += 1;
             let (agents, dirs) = discover::subagent_files_and_dirs(&main);
-            self.history_subagents.insert(main.clone(), dirs.first().and_then(|(_, t)| *t));
+            let mut seen = SubagentsSeen { dirs, files: Vec::with_capacity(agents.len()) };
             for (agent, path) in agents {
+                // Taken before the read: bytes written during it make the next look differ.
+                seen.files.push((path.clone(), tail::stat_meta(&path).ok()));
                 let r = self.file(None, &sid, Some(agent), &path, project.clone());
+                if r.more
+                    && let Some(last) = seen.files.last_mut()
+                {
+                    // Read part of the way: never "unchanged", so the rest is read.
+                    last.1 = None;
+                }
                 more |= r.more;
                 reads += usize::from(r.read);
             }
+            self.history_subagents.insert(main.clone(), seen);
             if more {
                 // Mid-way through a big file: on with it next pass.
                 self.history.push_front((main, listed_ms));
@@ -998,11 +1023,13 @@ impl Tailer {
     /// or one a killed app never read, is looked at again.
     fn subagents_unchanged(&self, main: &Path, main_ms: i64) -> bool {
         let (Some(stem), Some(parent)) = (main.file_stem(), main.parent()) else { return true };
-        let now = discover::dir_mtime(&parent.join(stem).join("subagents"));
-        match (self.history_subagents.get(main), now) {
-            (_, None) => true,
-            (Some(seen), now) => *seen == now,
-            (None, Some(t)) => {
+        if let Some(seen) = self.history_subagents.get(main) {
+            return seen.unchanged();
+        }
+        // Not listed in this process: a folder newer than the main may hold something unread.
+        match discover::dir_mtime(&parent.join(stem).join("subagents")) {
+            None => true,
+            Some(t) => {
                 let ms = t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
                 ms <= main_ms
             }
@@ -1613,5 +1640,50 @@ mod tests {
         t.history_subagents.clear();
         round(&mut t);
         assert_eq!(read(&t, &missed), Some(std::fs::metadata(&missed).unwrap().len()), "the missed subagent is read");
+    }
+
+    /// A quiet main's subagents can change below the top folder (a workflow run's folder, which
+    /// alone gets the new file's time) or by a subagent transcript growing (which changes no
+    /// folder): both are read, and a round with nothing new still skips the main.
+    #[test]
+    fn the_history_pass_sees_nested_and_appended_subagents_of_a_quiet_main() {
+        let root = tempfile::tempdir().unwrap();
+        conversation(root.path(), "n", "nnnn-0");
+        let mut t = tailer(root.path());
+        t.history_quiet = Duration::ZERO;
+        let mode = Mode { usage: true, history: true };
+        let round = |t: &mut Tailer| {
+            std::thread::sleep(Duration::from_millis(5));
+            t.history_at = t.history_at.and_then(|h| h.checked_sub(t.history_every));
+            while t.step(&[], mode, Duration::ZERO) {}
+        };
+        while t.step(&[], mode, Duration::ZERO) {}
+        round(&mut t);
+        let walks = t.io.walks;
+        round(&mut t);
+        assert_eq!(t.io.walks, walks, "nothing new: skipped");
+        let subs = root.path().join("projects").join("C--work-n").join("nnnn-0").join("subagents");
+        let read = |t: &Tailer, p: &Path| t.files.get(&p.to_string_lossy().into_owned()).map(|f| f.offset);
+        let size = |p: &Path| std::fs::metadata(p).unwrap().len();
+        // A new subagent in the workflow run's folder.
+        std::thread::sleep(Duration::from_millis(20));
+        let nested = subs.join("workflows").join("wf_1").join("agent-w2.jsonl");
+        std::fs::write(&nested, line(r"C:\work\n")).unwrap();
+        round(&mut t);
+        assert_eq!(read(&t, &nested), Some(size(&nested)), "the nested subagent is read");
+        assert_eq!(t.io.walks, walks + 1);
+        // A known subagent that grew.
+        std::thread::sleep(Duration::from_millis(20));
+        let grown = subs.join("agent-a1.jsonl");
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&grown)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, line(r"C:\work\n").as_bytes()))
+            .unwrap();
+        round(&mut t);
+        assert_eq!(read(&t, &grown), Some(size(&grown)), "the appended lines are read");
+        assert_eq!(t.io.walks, walks + 2);
+        round(&mut t);
+        assert_eq!(t.io.walks, walks + 2, "and then skipped again");
     }
 }
