@@ -221,6 +221,8 @@ pub(crate) fn attempt(ctx: &mut Ctx<'_>, id: &str) -> Result<(), String> {
             // A replayed title or status report is not news from the new process.
             let _ = t.take_events();
         }
+        // A pane may already have drawn the new, empty terminal: the seeded screen is a change.
+        new.bump();
         *new.first_size.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(size);
         // The pane already has its size: no need to wait for it to be measured again.
         lifecycle::start_spawn(ctx, id, new.instance);

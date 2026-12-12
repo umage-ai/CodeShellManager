@@ -602,7 +602,15 @@ impl TerminalHandle {
     fn scroll_to_bottom(&self) {
         // try_lock: never wait for the reader thread on the UI thread for a cosmetic scroll.
         if let Ok(mut t) = self.0.terminal.try_lock() {
+            let before = t.generation();
             t.scroll_to_bottom();
+            let moved = t.generation() != before;
+            drop(t);
+            // The view was scrolled up: panes that reuse their last frame while the generation
+            // holds must draw the bottom now, not when the program next prints.
+            if moved {
+                self.0.bump();
+            }
         }
     }
 }
@@ -655,6 +663,31 @@ mod tests {
         assert_eq!(io.generation() - before, slices, "one bump per slice: the pane sees the burst arrive");
         assert_eq!(io.term_offset.load(Ordering::Acquire), burst.len() as u64);
         assert!(crate::screen::screen(&mut io.lock_terminal()).contains("the last line"));
+        engine.shutdown();
+    }
+
+    /// A keystroke or paste into a pane scrolled up into history brings it to the bottom, and the
+    /// generation moves so a pane reusing its last frame draws the bottom at once.
+    #[test]
+    fn typing_into_a_scrolled_up_pane_moves_the_generation() {
+        let engine = Engine::start(crate::state::State::default(), vec![]).unwrap();
+        let io = SessionIo::new("s1", "s", 1, GridSize::new(80, 24), engine.clone(), None, false, 1000);
+        let handle = TerminalHandle(io.clone());
+        let mut sink = io.sink();
+        for i in 0..100 {
+            sink(format!("line {i}\r\n").as_bytes());
+        }
+        io.lock_terminal().scroll(10);
+        let before = io.generation();
+        handle.paste("dropped file path");
+        assert!(io.generation() > before, "the paste scrolled the pane to the bottom");
+        let before = io.generation();
+        handle.send_key(AppAuthored(b"x".to_vec()));
+        assert_eq!(io.generation(), before, "already at the bottom: nothing to redraw");
+        io.lock_terminal().scroll(3);
+        let before = io.generation();
+        handle.send_key(AppAuthored(b"y".to_vec()));
+        assert!(io.generation() > before, "a keystroke scrolled the pane to the bottom");
         engine.shutdown();
     }
 }
