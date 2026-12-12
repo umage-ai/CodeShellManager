@@ -157,6 +157,9 @@ fn restore_sessions(ctx: &mut Ctx<'_>, ids: &[String]) {
         match outcome {
             Ok(()) => {
                 ctx.state.rt.restore_pending.insert(id.clone());
+                if let Some(rt) = ctx.state.rt.sessions.get_mut(id) {
+                    rt.background = true;
+                }
             }
             Err(msg) => {
                 log::info!("restore: {id} not started: {msg}");
@@ -209,7 +212,7 @@ pub(crate) fn tick(ctx: &mut Ctx<'_>) {
         .map(|(id, rt)| (id.clone(), rt.io.instance))
         .collect();
     for (id, instance) in due {
-        start_spawn(ctx, &id, instance);
+        start_spawn(ctx, &id, instance, false);
     }
 
     // The screen heuristic, for Claude sessions that don't report their status. A plain shell
@@ -704,9 +707,11 @@ pub(crate) fn launch(ctx: &mut Ctx<'_>, id: &str, restoring: bool) -> Result<(),
     Ok(())
 }
 
-/// Starts the spawn worker (once per runtime). Called when the UI reported a size, or by the
-/// tick when the fallback deadline passed.
-pub(crate) fn start_spawn(ctx: &mut Ctx<'_>, id: &str, instance: u64) {
+/// Starts the spawn worker (once per runtime). Called when the UI reported a size (`shown`: a pane
+/// shows it), or by the tick when the fallback deadline passed. Only a background start (restore,
+/// reconnect) that no pane shows and that has not the focus waits its turn in the spawn gate:
+/// what the person started or looks at jumps the queue.
+pub(crate) fn start_spawn(ctx: &mut Ctx<'_>, id: &str, instance: u64, shown: bool) {
     let state = &mut *ctx.state;
     let Some(rt) = state.rt.sessions.get(id) else { return };
     if rt.io.instance != instance || rt.phase != Phase::Starting {
@@ -737,6 +742,7 @@ pub(crate) fn start_spawn(ctx: &mut Ctx<'_>, id: &str, instance: u64) {
     .then(|| session.claude_session_id.clone())
     .flatten()
     .map(|cid| SeedJob { roots: state.options.claude_roots.clone(), cid, folder: session.working_folder.clone() });
+    let gated = rt.background && !shown && state.rt.focused.as_deref() != Some(id);
     let job = SpawnJob {
         io: rt.io.clone(),
         session,
@@ -744,6 +750,7 @@ pub(crate) fn start_spawn(ctx: &mut Ctx<'_>, id: &str, instance: u64) {
         factory: state.options.pty.clone(),
         gate: state.rt.claude_gate.clone(),
         spawns: state.rt.spawn_gate.clone(),
+        gated,
         stagger: Duration::from_millis(u64::try_from(state.app.settings.claude_launch_stagger_ms).unwrap_or(0)),
         resume: rt.restoring && state.app.settings.auto_resume_claude,
         sole_in_folder,
@@ -789,6 +796,8 @@ struct SpawnJob {
     stagger: Duration,
     /// At most [`SPAWNS_AT_ONCE`] workers seed or start a process at once.
     spawns: Arc<SpawnGate>,
+    /// Waits for a place in `spawns` (a background start); otherwise takes one at once.
+    gated: bool,
     resume: bool,
     /// No other CSM Claude session works in this folder (a resume may adopt a newer transcript
     /// of the folder: a `/clear` in Claude).
@@ -817,7 +826,7 @@ impl SpawnJob {
         // Inside the spawn gate: a start-up that seeds many sessions reads a few at a time.
         if let Some(seed) = self.seed.take() {
             let spawns = self.spawns.clone();
-            let _permit = spawns.enter();
+            let _permit = spawns.enter(self.gated);
             let deadline = Instant::now() + crate::rc_seed::SEED_BUDGET;
             let roots = crate::usage_tail::resolve_roots(&seed.roots);
             let found = crate::rc_seed::seed(&roots, &seed.cid, &seed.folder, crate::rc_seed::MAX_SEED_BYTES, deadline);
@@ -851,7 +860,7 @@ impl SpawnJob {
         }
         // Held to the end: the process start and its wiring.
         let spawns = self.spawns.clone();
-        let _permit = spawns.enter();
+        let _permit = spawns.enter(self.gated);
         if self.io.closed.load(Ordering::Acquire) {
             return Err("the session was closed before it started".into());
         }
@@ -929,10 +938,12 @@ impl SpawnGate {
         SpawnGate { limit: limit.max(1), busy: Mutex::new(0), freed: std::sync::Condvar::new() }
     }
 
-    /// Waits for a free place and holds it until the permit is dropped.
-    pub(crate) fn enter(&self) -> SpawnPermit<'_> {
+    /// Holds a place until the permit is dropped. `wait`: for a free one (a background start);
+    /// otherwise taken at once even when all are busy (what the person started or looks at), and
+    /// counted, so the background starts behind wait for it too.
+    pub(crate) fn enter(&self, wait: bool) -> SpawnPermit<'_> {
         let mut busy = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
-        while *busy >= self.limit {
+        while wait && *busy >= self.limit {
             busy = self.freed.wait(busy).unwrap_or_else(PoisonError::into_inner);
         }
         *busy += 1;

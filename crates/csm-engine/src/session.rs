@@ -96,6 +96,10 @@ pub(crate) struct SessionRt {
     /// The process failed within seconds of starting: why (`csm_core::exit_explain`), read from
     /// its last lines on a worker after it exited.
     pub exit_explanation: Option<csm_core::exit_explain::Explanation>,
+    /// Started by the start-up restore or an automatic reconnect, not by the person: unless a pane
+    /// shows it or it has the focus, its start waits its turn in the spawn gate
+    /// ([`crate::lifecycle::SPAWNS_AT_ONCE`]).
+    pub background: bool,
 }
 
 impl SessionRt {
@@ -126,6 +130,7 @@ impl SessionRt {
             rc_off: csm_core::remote_control::OffWatch::default(),
             starts_at_ms: None,
             exit_explanation: None,
+            background: false,
         }
     }
 
@@ -281,7 +286,7 @@ impl SessionIo {
     pub(crate) fn request_spawn(&self) {
         if !self.spawn_requested.swap(true, Ordering::AcqRel) {
             let (id, instance) = (self.id.clone(), self.instance);
-            self.engine.post(Box::new(move |ctx| crate::lifecycle::start_spawn(ctx, &id, instance)));
+            self.engine.post(Box::new(move |ctx| crate::lifecycle::start_spawn(ctx, &id, instance, true)));
         }
     }
 

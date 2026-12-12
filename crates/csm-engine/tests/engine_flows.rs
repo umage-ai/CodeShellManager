@@ -1504,15 +1504,20 @@ fn a_restore_shows_when_each_waiting_claude_starts_and_counts_only_started_ones(
     assert!(v.sessions.iter().all(|s| s.status != Status::Starting || s.starts_at_ms.is_none()));
 }
 
-/// Sessions nobody looks at all reach their fallback start in the same tick: at most a few start
-/// their process at once (`SPAWNS_AT_ONCE`), and every one still starts.
+/// Restored sessions nobody looks at all reach their fallback start in the same tick: at most a few
+/// start their process at once (`SPAWNS_AT_ONCE`), and every one still starts.
 #[test]
 fn sessions_started_together_spawn_a_few_at_a_time() {
     use std::sync::Arc;
     use std::sync::atomic::AtomicUsize;
     let (busy, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let (b, m) = (busy.clone(), most.clone());
-    let h = H::start(test_app(), move |o| {
+    let mut app = test_app();
+    let folder = std::env::temp_dir().to_string_lossy().into_owned();
+    for i in 0..16 {
+        app.sessions.push(ShellSession { id: format!("s{i}"), command: "pwsh".into(), working_folder: folder.clone(), ..Default::default() });
+    }
+    let h = H::start(app, move |o| {
         let inner = o.pty.clone();
         o.first_size_timeout = Duration::from_millis(100);
         o.pty = Arc::new(move |opts| {
@@ -1523,9 +1528,7 @@ fn sessions_started_together_spawn_a_few_at_a_time() {
             inner(opts)
         });
     });
-    let folder = h.dir.path().to_string_lossy().into_owned();
-    let ids: Vec<String> =
-        (0..16).map(|_| h.ok("session_new", json!({"folder": folder, "command": "pwsh"})).data["id"].as_str().unwrap().to_owned()).collect();
+    let ids: Vec<String> = (0..16).map(|i| format!("s{i}")).collect();
     for id in &ids {
         h.wait_status(id, Status::Idle);
     }
@@ -1533,4 +1536,45 @@ fn sessions_started_together_spawn_a_few_at_a_time() {
     let most = most.load(Ordering::SeqCst);
     eprintln!("16 sessions: at most {most} process starts at once");
     assert!((1..=4).contains(&most), "{most}");
+}
+
+/// A start-up restore fills the spawn gate with sessions nobody looks at; a session the person
+/// starts meanwhile does not queue behind them.
+#[test]
+fn a_session_the_person_starts_jumps_the_restore_queue() {
+    use std::sync::{Arc, Mutex};
+    let started: Arc<Mutex<Vec<(String, Instant)>>> = Arc::default();
+    let log = started.clone();
+    let mut app = test_app();
+    let folder = std::env::temp_dir().to_string_lossy().into_owned();
+    for i in 0..12 {
+        app.sessions.push(ShellSession { id: format!("r{i}"), command: "pwsh".into(), working_folder: folder.clone(), ..Default::default() });
+    }
+    let h = H::start(app, move |o| {
+        let inner = o.pty.clone();
+        o.first_size_timeout = Duration::from_millis(50);
+        o.pty = Arc::new(move |opts| {
+            let id = opts.env.iter().find(|(k, _)| k == "CSM_SESSION_ID").and_then(|(_, v)| v.clone()).unwrap_or_default();
+            log.lock().unwrap().push((id.to_string_lossy().into_owned(), Instant::now()));
+            // Each start takes a while: 12 restored sessions, 4 at a time, take about a second.
+            std::thread::sleep(Duration::from_millis(250));
+            inner(opts)
+        });
+    });
+    h.wait_until("the restore fills the gate", |_| started.lock().unwrap().len() >= 4);
+    let asked = Instant::now();
+    let new = h.ok("session_new", json!({"folder": folder, "command": "pwsh"})).data["id"].as_str().unwrap().to_owned();
+    h.wait_status(&new, Status::Idle);
+    let log = started.lock().unwrap().clone();
+    let at = log.iter().find(|(id, _)| *id == new).map(|(_, t)| *t).unwrap();
+    let restored_before = log.iter().filter(|(id, t)| *id != new && *t < at).count();
+    assert!(
+        at.saturating_duration_since(asked) < Duration::from_millis(200),
+        "the new session started {:?} after it was asked for, behind {restored_before} restored ones",
+        at.saturating_duration_since(asked)
+    );
+    assert!(restored_before < 12, "it did not wait for the whole restore");
+    for i in 0..12 {
+        h.wait_status(&format!("r{i}"), Status::Idle);
+    }
 }

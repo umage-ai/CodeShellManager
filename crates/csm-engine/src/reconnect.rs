@@ -202,6 +202,9 @@ pub(crate) fn attempt(ctx: &mut Ctx<'_>, id: &str) -> Result<(), String> {
         ctx.events.toast(format!("Could not reconnect {}: {msg}", lifecycle::display_name(ctx.state, id)));
         return Err(msg);
     }
+    if let Some(rt) = ctx.state.rt.sessions.get_mut(id) {
+        rt.background = true;
+    }
     let attempt_n = ctx.state.rt.reconnect.entry(id.to_owned()).or_insert(Retry { attempt: 1, ..Retry::default() });
     attempt_n.attempt = attempt_n.attempt.max(1);
     attempt_n.launched(mono);
@@ -225,7 +228,7 @@ pub(crate) fn attempt(ctx: &mut Ctx<'_>, id: &str) -> Result<(), String> {
         new.bump();
         *new.first_size.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(size);
         // The pane already has its size: no need to wait for it to be measured again.
-        lifecycle::start_spawn(ctx, id, new.instance);
+        lifecycle::start_spawn(ctx, id, new.instance, false);
     }
     ctx.state.touch();
     Ok(())
