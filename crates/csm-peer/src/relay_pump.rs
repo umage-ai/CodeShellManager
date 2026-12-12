@@ -774,7 +774,6 @@ impl HostState {
         if let Some(slot) = self.slot_to_replay(Instant::now()) {
             self.send_control(&mut ws, &slot)?;
         }
-        let mut last_ping = Instant::now();
         let mut wait = POLL;
         let mut last_ping = Instant::now();
         loop {
