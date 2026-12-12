@@ -22,12 +22,12 @@ serde_json = "1"
 # MIT OR Apache-2.0; its RustCrypto dependencies were already in Cargo.lock through the dev-dependency.
 snow = "0.10"
 # The digest of an upload, computed while the bytes are written (the same crate csm-peer-proto uses).
-sha2 = "0.10"
-getrandom = "0.3"
+sha2 = "0.11"
+getrandom = "0.4"
 # This machine's interfaces and addresses, for the address picker (a read-only system query). MIT OR BSD-3-Clause.
-if-addrs = "0.15"
+if-addrs = "0.16"
 # The WebSocket client for the relay (sync; TLS with the bundled webpki roots, the same ones the relay uses). MIT OR Apache-2.0.
-tungstenite = { version = "0.29", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
+tungstenite = { version = "0.30", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
 
 [features]
 # Test-only knobs (a corrupted delta to force a resync). Enabled by the dev-dependencies of the crates

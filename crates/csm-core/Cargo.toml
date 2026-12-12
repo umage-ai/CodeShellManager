@@ -11,7 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-base64 = "0.22"
+base64 = "0.23"
 regex = "1"
 schemars = "1"
 serde = { version = "1", features = ["derive"] }

@@ -37,7 +37,7 @@ csm-remote = { path = "../../crates/csm-remote" }
 # `csm installer-close`: find and end processes by image path (a safe API: no `unsafe` here).
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 # `csm installer-close`: the person's local app data folder from the known-folder API.
-dirs = "6"
+dirs = "7"
 
 [dev-dependencies]
 serde = { version = "1", features = ["derive"] }

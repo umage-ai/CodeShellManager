@@ -22,11 +22,11 @@ csm-remote = { path = "../../crates/csm-remote" }
 csm-services = { path = "../../crates/csm-services" }
 csm-setup = { path = "../../crates/csm-setup" }
 # `wayland` and `x11`: both Linux backends, and the Wayland app id (`with_wayland_app_id`). No-ops elsewhere.
-eframe = { version = "0.36", default-features = false, features = ["default_fonts", "wgpu", "accesskit", "wayland", "x11"] }
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "wgpu", "accesskit", "wayland", "x11"] }
 # Native folder dialogs that never block the event loop (the quick-open's Browse…). egui-free,
 # at the one craft-libs pin (docs/plan.md section 7).
 craft-dialogs = { git = "https://github.com/storytold/craft-libs", rev = "692a7fe5c95947e11850eeefc4e071623d4bbf47" }
-egui = "0.36"
+egui = "0.38"
 # eframe's own winit (same version; no features of its own): the event loop is run here so the
 # monitor list can be read from it, which only an active winit event loop can do.
 winit = { version = "0.30", default-features = false }
@@ -36,7 +36,7 @@ serde_json = "1"
 # The tray icon (Windows, macOS; a Linux tray needs a GTK main loop that eframe doesn't run) and
 # OS notifications. All MIT OR Apache-2.0.
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
-tray-icon = { version = "0.26", default-features = false }
+tray-icon = { version = "0.28", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 tauri-winrt-notification = "0.8"
@@ -48,4 +48,4 @@ notify-rust = "4.19"
 # Embeds assets/codeshell.ico as the exe's icon (Windows only; needs rc.exe from the Windows SDK).
 winresource = "0.1"
 # build.rs compares the bundled ConPTY files by content hash.
-sha2 = "0.10"
+sha2 = "0.11"
