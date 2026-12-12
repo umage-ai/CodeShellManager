@@ -325,28 +325,12 @@ fn output(ui: &mut Ui, app: &mut CsmApp, t: &Tokens, s: &SessionView, r: &RunVie
                 .stick_to_bottom(true)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    let shown: std::sync::Arc<str> = if text.is_empty() {
-                        if r.state == RunState::NotRun && r.exit_code.is_none() { "Not run yet." } else { "No output yet." }.into()
+                    let shown: &str = if text.is_empty() {
+                        if r.state == RunState::NotRun && r.exit_code.is_none() { "Not run yet." } else { "No output yet." }
                     } else {
-                        text.clone()
+                        &text
                     };
-                    // Laid out once per text, width and colour, not every frame (64 KB of text).
-                    let (font, width) = (theme::mono(text::MONO_SM), ui.available_width());
-                    let size = (u64::from(width.to_bits()) << 32) | u64::from(ui.ctx().pixels_per_point().to_bits());
-                    let gkey = Id::new(("runs-output-galley", s.id.clone(), r.id.clone()));
-                    // The text itself is kept (compared by pointer, never freed and reused while held).
-                    type Laid = (std::sync::Arc<str>, u64, egui::Color32, std::sync::Arc<egui::Galley>);
-                    let laid: Option<Laid> = ui.ctx().data(|d| d.get_temp(gkey));
-                    let galley = match laid {
-                        Some((p, w, c, g)) if std::sync::Arc::ptr_eq(&p, &shown) && w == size && c == t.term_fg => g,
-                        _ => {
-                            let g = ui.painter().layout(shown.to_string(), font, t.term_fg, width);
-                            let laid: Laid = (shown.clone(), size, t.term_fg, g.clone());
-                            ui.ctx().data_mut(|d| d.insert_temp(gkey, laid));
-                            g
-                        }
-                    };
-                    ui.add(egui::Label::new(galley).selectable(true));
+                    output_text(ui, shown, t.term_fg);
                 });
         });
     ui.horizontal_wrapped(|ui| {
@@ -385,6 +369,17 @@ fn output(ui: &mut Ui, app: &mut CsmApp, t: &Tokens, s: &SessionView, r: &RunVie
 
 /// How many rows buttons `widths` wide take when they wrap in `avail` with `gap` between them
 /// (at least one). Pure.
+/// The output text, laid out through egui's galley cache: while the same text is drawn at the
+/// same width every frame, egui hands back the same galley, and it drops its cache when the fonts
+/// or their atlas change. The screen must never keep a galley across frames itself: one holds UV
+/// positions in the font atlas, which egui rebuilds when it fills up or the fonts change (the
+/// theme's `set_fonts`), and a kept one then draws garbage. Returns the galley drawn.
+fn output_text(ui: &mut Ui, shown: &str, color: egui::Color32) -> std::sync::Arc<egui::Galley> {
+    let galley = ui.painter().layout(shown.to_owned(), theme::mono(text::MONO_SM), color, ui.available_width());
+    ui.add(egui::Label::new(galley.clone()).selectable(true));
+    galley
+}
+
 fn button_rows(widths: &[f32], avail: f32, gap: f32) -> usize {
     let mut rows = 1;
     let mut x = 0.0;
@@ -552,6 +547,32 @@ mod tests {
         let big = "x".repeat(SEND_MAX + 10);
         assert!(fenced("c", &big).len() < SEND_MAX + 64);
         assert!(fenced("a`b", "").starts_with("Output of `a'b`"));
+    }
+
+    #[test]
+    fn the_output_galley_is_reused_while_drawn_and_laid_out_again_with_new_fonts() {
+        let ctx = egui::Context::default();
+        let text = "line one\nline two\n".repeat(200);
+        let frame = |ctx: &egui::Context| {
+            let mut drawn = None;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                drawn = Some(output_text(ui, &text, egui::Color32::WHITE));
+            });
+            out.textures_delta.clear();
+            drawn.unwrap_or_else(|| unreachable!("the frame draws the output"))
+        };
+        let (a, b) = (frame(&ctx), frame(&ctx));
+        assert!(std::sync::Arc::ptr_eq(&a, &b), "egui's cache hands back the galley while it is drawn");
+        // New fonts (a theme change): egui rebuilds the atlas, and the output must be laid out
+        // again, not drawn from a galley that points into the old atlas.
+        let mut fonts = egui::FontDefinitions::default();
+        for list in fonts.families.values_mut() {
+            list.reverse();
+        }
+        ctx.set_fonts(fonts);
+        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+        let c = frame(&ctx);
+        assert!(!std::sync::Arc::ptr_eq(&b, &c), "laid out again after the fonts changed");
     }
 
     #[test]
