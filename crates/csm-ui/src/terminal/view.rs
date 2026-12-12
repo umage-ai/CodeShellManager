@@ -307,7 +307,10 @@ pub struct TerminalView {
     copy_reply: bool,
     /// The source's lock-free generation ([`TerminalSource::generation`]) when the view last held
     /// the lock: while it stands still the mesh is reused without locking.
-    src_gen: Option<(u64, usize)>,
+    src_gen: Option<u64>,
+    /// The emulator the view last showed, held weakly: while it is held its address cannot be
+    /// taken by a new terminal (a restart or reconnect), so a pointer match is the same emulator.
+    term_seen: Option<std::sync::Weak<std::sync::Mutex<Terminal>>>,
     /// The terminal's size then.
     term_size: Option<GridSize>,
     /// A synchronized update was open then: it must be flushed by its deadline, under the lock.
@@ -448,6 +451,7 @@ impl TerminalView {
             paste_req: None,
             copy_reply: false,
             src_gen: None,
+            term_seen: None,
             term_size: None,
             sync_open: false,
         }
@@ -491,10 +495,22 @@ impl TerminalView {
         let clicked = resp.is_pointer_button_down_on() || resp.clicked();
 
         let term = source.terminal();
+        // Another emulator than the one last shown (a restarted or reconnected session): its
+        // counts start over, so nothing read from the old one stands, not even a mesh whose
+        // generation the new one happens to reach. The old one is held weakly, so the new one
+        // can never sit at its address.
+        if let Some(t) = &term
+            && self.term_seen.as_ref().is_none_or(|w| w.as_ptr() != Arc::as_ptr(t))
+        {
+            self.term_seen = Some(Arc::downgrade(t));
+            self.src_gen = None;
+            self.term_size = None;
+            self.cache = None;
+            self.hover = None;
+        }
         // The source's lock-free generation: when it has not moved since the view last held the
         // lock (and no synchronized update waits for its deadline), what was read then still holds.
-        // Keyed by the emulator too: a restarted session is a new terminal whose count starts over.
-        let src_gen = source.generation().zip(term.as_ref().map(|t| Arc::as_ptr(t) as usize));
+        let src_gen = source.generation().filter(|_| term.is_some());
         let still = src_gen.is_some() && src_gen == self.src_gen && !self.sync_open;
         // Interactive: the grid follows the rect. Preview: the grid stays; the font shrinks.
         let (grid, zoom) = if opts.interactive {

@@ -220,9 +220,11 @@ pub fn age(now_ms: u64, since_ms: Option<u64>) -> String {
 }
 
 /// The "doing now" lines read so far, per session: what they were read at (the emulator and its
-/// generation) and the line. Shared by every window's Board (egui's temp data).
+/// generation) and the line. Shared by every window's Board (egui's temp data). The emulator is
+/// held weakly: while it is, a new terminal (a restart or reconnect) cannot take its address, so a
+/// pointer match is the same emulator.
 #[derive(Default)]
-pub struct ScreenLines(std::collections::HashMap<String, ((usize, u64), Option<String>)>);
+pub struct ScreenLines(std::collections::HashMap<String, ((std::sync::Weak<Mutex<csm_term::Terminal>>, u64), Option<String>)>);
 
 /// The screen's last line of text, for the "doing now" line. Never waits, and reads the grid only
 /// when the screen changed since the last read; while the terminal is busy (its reader holds it)
@@ -232,8 +234,7 @@ pub fn screen_line(ctx: &egui::Context, id: &str, src: &dyn crate::terminal::Ter
     let cache =
         ctx.data_mut(|d| d.get_temp_mut_or_insert_with(Id::new("board-screen-lines"), || Arc::new(Mutex::new(ScreenLines::default()))).clone());
     let mut cache = crate::terminal::lock(&cache);
-    let at = Arc::as_ptr(&term) as usize;
-    let known = cache.0.get(id).filter(|((p, _), _)| *p == at);
+    let known = cache.0.get(id).filter(|((p, _), _)| p.as_ptr() == Arc::as_ptr(&term));
     // The source's lock-free count: unchanged means the same screen, no lock at all.
     if let (Some(g), Some(((_, cg), line))) = (src.generation(), known)
         && g == *cg
@@ -252,7 +253,7 @@ pub fn screen_line(ctx: &egui::Context, id: &str, src: &dyn crate::terminal::Ter
     if cache.0.len() > SCREEN_LINES_MAX {
         cache.0.clear();
     }
-    cache.0.insert(id.to_string(), ((at, g), line.clone()));
+    cache.0.insert(id.to_string(), ((Arc::downgrade(&term), g), line.clone()));
     line
 }
 
@@ -630,6 +631,57 @@ mod tests {
         drop(held);
         term.lock().unwrap().advance(b"Running tests\r\n");
         assert_eq!(screen_line(&ctx, "a", &src).as_deref(), Some("Running tests"), "a changed screen is read again");
+    }
+
+    /// A source like the engine's after a restart: a fresh emulator whose lock-free count starts
+    /// over at the same small number.
+    struct Restarted(Arc<Mutex<csm_term::Terminal>>);
+
+    impl crate::terminal::TerminalSource for Restarted {
+        fn terminal(&self) -> Option<Arc<Mutex<csm_term::Terminal>>> {
+            Some(self.0.clone())
+        }
+        fn mode(&self) -> csm_term::alacritty_terminal::term::TermMode {
+            csm_term::alacritty_terminal::term::TermMode::empty()
+        }
+        fn generation(&self) -> Option<u64> {
+            Some(1)
+        }
+        fn set_grid(&self, _: csm_term::GridSize) {}
+        fn write(&self, _: &[u8]) {}
+        fn state(&self) -> crate::terminal::SourceState {
+            crate::terminal::SourceState::Running
+        }
+    }
+
+    struct Discard;
+    impl csm_term::ReplySink for Discard {
+        fn send(&self, _: &[u8]) {}
+    }
+
+    fn emulator(text: &[u8]) -> Arc<Mutex<csm_term::Terminal>> {
+        let mut t = csm_term::Terminal::new(csm_term::GridSize::new(40, 4), csm_term::TermConfig::default(), Arc::new(Discard));
+        t.advance(text);
+        Arc::new(Mutex::new(t))
+    }
+
+    #[test]
+    fn a_restarted_terminal_at_the_old_address_is_read_again() {
+        let ctx = egui::Context::default();
+        let old = emulator(b"old screen\r\n");
+        let at = Arc::as_ptr(&old) as usize;
+        assert_eq!(screen_line(&ctx, "a", &Restarted(old)).as_deref(), Some("old screen"));
+        // The old emulator is gone; a restart's often lands at its address (the allocator reuses
+        // it), with the same count. Try for that; keep the misses so each try is a new address.
+        let mut misses = Vec::new();
+        let new = loop {
+            let t = emulator(b"new screen\r\n");
+            if Arc::as_ptr(&t) as usize == at || misses.len() >= 64 {
+                break t;
+            }
+            misses.push(t);
+        };
+        assert_eq!(screen_line(&ctx, "a", &Restarted(new)).as_deref(), Some("new screen"), "the new terminal's screen, not the old line");
     }
 
     fn session(id: &str, group: &str, status: Status, project: &str) -> SessionView {

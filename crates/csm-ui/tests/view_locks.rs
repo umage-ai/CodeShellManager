@@ -153,3 +153,81 @@ fn a_streaming_preview_is_rebuilt_a_few_times_a_second_not_every_frame() {
         }
     }
 }
+
+/// A source whose emulator is replaced (a restart or reconnect) by one whose lock-free count
+/// starts over at the same number.
+struct Swapped {
+    term: Mutex<Arc<Mutex<Terminal>>>,
+    mode: Arc<AtomicU32>,
+}
+
+impl TerminalSource for Swapped {
+    fn terminal(&self) -> Option<Arc<Mutex<Terminal>>> {
+        Some(self.term.lock().unwrap().clone())
+    }
+    fn mode(&self) -> TermMode {
+        load_mode(&self.mode)
+    }
+    fn generation(&self) -> Option<u64> {
+        Some(1)
+    }
+    fn set_grid(&self, _: GridSize) {}
+    fn write(&self, _: &[u8]) {}
+    fn state(&self) -> SourceState {
+        SourceState::Running
+    }
+}
+
+fn emulator(text: &[u8]) -> Arc<Mutex<Terminal>> {
+    let mut t = Terminal::new(GridSize::new(40, 6), TermConfig::default(), Arc::new(Discard));
+    t.advance(text);
+    Arc::new(Mutex::new(t))
+}
+
+#[test]
+fn a_restarted_terminal_at_the_old_address_is_drawn_anew() {
+    for interactive in [true, false] {
+        let first = emulator(b"old screen\r\n");
+        let mode = first.lock().unwrap().shared_mode();
+        let source = Arc::new(Swapped { term: Mutex::new(first), mode });
+        let renderer = TerminalRenderer::new(FontSet::new(embedded_mono().unwrap(), Vec::new(), 13.0, true));
+        struct S {
+            source: Arc<Swapped>,
+            view: TerminalView,
+            renderer: TerminalRenderer,
+        }
+        let state = S { source, view: TerminalView::new(Id::new("swap")), renderer };
+        let mut h = Harness::builder().with_size(vec2(420.0, 160.0)).with_step_dt(1.0 / 60.0).with_pixels_per_point(1.0).build_ui_state(
+            move |ui, s: &mut S| {
+                let opts = ViewOptions { interactive, ..ViewOptions::default() };
+                let rect = ui.max_rect();
+                let src = s.source.clone();
+                s.view.show(ui, src.as_ref(), &mut s.renderer, rect, &opts);
+            },
+            state,
+        );
+        // Past a preview's rebuild limit, so a change is drawn at once.
+        for _ in 0..15 {
+            h.step();
+        }
+        let (locks, rebuilds) = (h.state().renderer.frame.locks, h.state().renderer.frame.rebuilds);
+        // The restart: the old emulator is dropped, and the new one often lands at its address
+        // (the allocator reuses it). Try for that; keep the misses so each try is a new address.
+        let at = Arc::as_ptr(&h.state().source.term.lock().unwrap()) as usize;
+        *h.state().source.term.lock().unwrap() = emulator(b"placeholder\r\n");
+        let mut misses = Vec::new();
+        let new = loop {
+            let t = emulator(b"new screen\r\n");
+            if Arc::as_ptr(&t) as usize == at || misses.len() >= 64 {
+                break t;
+            }
+            misses.push(t);
+        };
+        // The placeholder stood in only so the old one could be freed first.
+        *h.state().source.term.lock().unwrap() = new;
+        h.step();
+        h.step();
+        assert!(h.state().renderer.frame.locks > locks, "the new terminal is read (interactive: {interactive})");
+        assert!(h.state().renderer.frame.rebuilds > rebuilds, "and drawn (interactive: {interactive})");
+    }
+}
