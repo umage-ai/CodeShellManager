@@ -169,7 +169,7 @@ jobs:
           persist-credentials: false
 
       # The gate's toolchain (see ci.yml).
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.97"
       # The Linux job holds no secrets (read-only token, artifacts only), so a dry run may use the
@@ -441,7 +441,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.97"
           targets: aarch64-apple-darwin,x86_64-apple-darwin
@@ -776,7 +776,7 @@ jobs:
       # updates the release that workflow created, and with no body and generate_release_notes on,
       # the action would append a second copy of the generated notes to the existing text.
       - name: Attach to the GitHub release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: ${{ github.ref_name }}
           prerelease: ${{ needs.version.outputs.prerelease == 'true' }}

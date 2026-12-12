@@ -89,7 +89,7 @@ jobs:
 
       # The gate's toolchain (see ci.yml). Pinned to a commit of the action's master branch (it
       # has no release tags to pin by); the toolchain is the input.
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.97"
 
@@ -521,7 +521,7 @@ jobs:
           } > release-notes-header.md
 
       - name: Create GitHub release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           prerelease: ${{ needs.build.outputs.prerelease == 'true' }}
           make_latest: ${{ steps.check.outputs.latest }}
