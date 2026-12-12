@@ -148,6 +148,11 @@ impl Db {
         }
         let mut db = Db { conn };
         db.migrate()?;
+        // In memory the tables are empty: the read indexes cost nothing, so they are made now. A
+        // file's are made by the index thread once it is idle (`build_read_indexes`).
+        if path.is_none() {
+            db.build_read_indexes();
+        }
         Ok(db)
     }
 
@@ -180,10 +185,22 @@ impl Db {
             tx.pragma_update(None, "user_version", 4)?;
             tx.commit()?;
         }
-        // Read-path indexes: no schema change, so not a version step (an older build still opens
-        // the file, and keeps them up to date as SQLite does for any index).
-        self.conn.execute_batch(crate::claude::INDEXES)?;
         Ok(())
+    }
+
+    /// The read-path indexes: no schema change, so not a version step (an older build still opens
+    /// the file, and keeps them up to date as SQLite does for any index). Only speed depends on
+    /// them, so a failure (a full disk, a busy file) is logged and the index works without them;
+    /// the next start tries again. On a large existing file the first build takes a while, so the
+    /// index thread runs it when it has nothing else to do, never in `open`.
+    pub fn build_read_indexes(&self) -> bool {
+        match self.conn.execute_batch(crate::claude::INDEXES) {
+            Ok(()) => true,
+            Err(e) => {
+                log::warn!("index: could not build the read indexes ({e}); reads work without them");
+                false
+            }
+        }
     }
 
     pub fn schema_version(&self) -> i64 {

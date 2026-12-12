@@ -220,6 +220,9 @@ fn open(location: &IndexLocation, shared: &Shared) -> Result<Db, IndexError> {
     Db::open(None)
 }
 
+/// The read indexes of a file are built by then even if the thread is never idle.
+const INDEX_BUILD_LATEST: Duration = Duration::from_secs(30);
+
 #[derive(Default)]
 struct Batch {
     lines: Vec<String>,
@@ -241,6 +244,9 @@ fn run(rx: Receiver<Msg>, opts: IndexOptions, shared: Arc<Shared>) {
     let mut batches: HashMap<String, Batch> = HashMap::new();
     let mut batched_bytes = 0usize;
     let mut last_flush = Instant::now();
+    // A file's read indexes are built the first time the thread is idle: the calls queued at start
+    // are answered first (an in-memory index made them when it opened).
+    let mut indexes_pending = matches!(opts.location, IndexLocation::File(_));
 
     let flush = |db: &mut Result<Db, IndexError>, batches: &mut HashMap<String, Batch>, bytes: &mut usize| {
         if batches.is_empty() {
@@ -262,7 +268,9 @@ fn run(rx: Receiver<Msg>, opts: IndexOptions, shared: Arc<Shared>) {
         *bytes = 0;
     };
 
+    let started = Instant::now();
     loop {
+        let mut idle = false;
         match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(Msg::Feed { session_id, ts, bytes }) => {
                 shared.pending.fetch_sub(bytes.len(), Ordering::AcqRel);
@@ -297,7 +305,7 @@ fn run(rx: Receiver<Msg>, opts: IndexOptions, shared: Arc<Shared>) {
                 flush(&mut db, &mut batches, &mut batched_bytes);
                 return;
             }
-            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Timeout) => idle = true,
         }
         // A prompt with no newline is searchable once the session has been quiet a while.
         let now = now_ms();
@@ -314,6 +322,13 @@ fn run(rx: Receiver<Msg>, opts: IndexOptions, shared: Arc<Shared>) {
         if batched_bytes >= 256 * 1024 || (!batches.is_empty() && last_flush.elapsed() >= opts.flush_interval) {
             flush(&mut db, &mut batches, &mut batched_bytes);
             last_flush = Instant::now();
+        }
+        // Idle, or (a thread that is never idle) half a minute after the start at the latest.
+        if indexes_pending && (idle || started.elapsed() >= INDEX_BUILD_LATEST) {
+            indexes_pending = false;
+            if let Ok(d) = db.as_ref() {
+                d.build_read_indexes();
+            }
         }
     }
 }
@@ -395,6 +410,49 @@ mod tests {
         ix.shutdown();
         let aside = std::fs::read_dir(dir.path()).unwrap().filter_map(Result::ok).any(|e| e.file_name().to_string_lossy().contains(".bad-"));
         assert!(aside);
+    }
+
+    #[test]
+    fn a_read_index_that_cannot_be_built_does_not_cost_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("i.db");
+        {
+            let mut db = Db::open(Some(&p)).unwrap();
+            db.insert_output("s", 1, &["kept from before".to_owned()], 1 << 20).unwrap();
+            // A table under the index's name: CREATE INDEX IF NOT EXISTS fails on it, as a full
+            // disk or a busy file would make it fail.
+            db.conn.execute_batch("CREATE TABLE claude_requests_live(x)").unwrap();
+        }
+        let ix = Index::start(IndexOptions::new(IndexLocation::File(p.clone()))).unwrap();
+        // Long enough for the idle build to have run (and failed).
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(search(&ix, "kept from before").len(), 1, "the old output is still there");
+        assert!(!ix.is_fallback());
+        ix.shutdown();
+        let aside = std::fs::read_dir(dir.path()).unwrap().filter_map(Result::ok).any(|e| e.file_name().to_string_lossy().contains(".bad-"));
+        assert!(!aside, "the database was not moved aside");
+    }
+
+    #[test]
+    fn a_file_gets_its_read_indexes_once_the_thread_is_idle() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("i.db");
+        let ix = Index::start(IndexOptions::new(IndexLocation::File(p))).unwrap();
+        let has = |ix: &Index| {
+            ix.call_blocking(|db| {
+                Ok(db.conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'claude_requests_live'", [], |r| {
+                    r.get::<_, i64>(0)
+                })?)
+            })
+            .unwrap()
+        };
+        let end = Instant::now() + Duration::from_secs(10);
+        while has(&ix) == 0 {
+            assert!(Instant::now() < end, "the index was never built");
+            // Slower than the thread's 100 ms idle wait: asking keeps it busy.
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        ix.shutdown();
     }
 
     #[test]
