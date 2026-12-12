@@ -235,6 +235,7 @@ fn full_settings(s: &AppSettings) -> Result<Value, serde_json::Error> {
         m.entry("IndexMaxMb").or_insert(json!(s.index_max_mb));
         m.entry("ClaudeUsageRetentionDays").or_insert(json!(s.claude_usage_retention_days));
         m.entry("QuitClaudeConcurrency").or_insert(json!(s.quit_claude_concurrency));
+        m.entry("TerminalScrollbackLines").or_insert(json!(s.terminal_scrollback_lines));
     }
     Ok(v)
 }
@@ -345,6 +346,9 @@ fn apply_setting(ctx: &mut Ctx<'_>, key: String, value: Value) -> Reply {
     if key == "QuitClaudeConcurrency" && !csm_core::models::QUIT_CLAUDE_CONCURRENCY_RANGE.contains(&updated.quit_claude_concurrency) {
         return Err(ToolError::InvalidParams("QuitClaudeConcurrency is from 1 (one after another) to 8".into()));
     }
+    if key == "TerminalScrollbackLines" && !csm_core::models::SCROLLBACK_LINES_RANGE.contains(&updated.terminal_scrollback_lines) {
+        return Err(ToolError::InvalidParams("TerminalScrollbackLines is from 500 to 100000 (lines)".into()));
+    }
     if key == "TerminalSlashedZero" && !(value.is_boolean() || value.is_null()) {
         return Err(ToolError::InvalidParams("TerminalSlashedZero is true, false, or null (follow the font: on for the built-in one)".into()));
     }
@@ -361,6 +365,8 @@ fn apply_setting(ctx: &mut Ctx<'_>, key: String, value: Value) -> Reply {
     let restart = matches!(key.as_str(), "UseBundledConPty");
     let msg = if restart {
         format!("{key} saved; it takes effect when the app restarts.")
+    } else if key == "TerminalScrollbackLines" {
+        format!("{key} saved; a session keeps that much from its next start (running ones keep theirs).")
     } else if key == FONT_FAMILY_KEY {
         match value.as_str() {
             Some("") | None => format!("{key} saved: the built-in {BUILTIN_FAMILY}."),

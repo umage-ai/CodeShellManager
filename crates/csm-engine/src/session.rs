@@ -217,6 +217,8 @@ pub(crate) struct SessionIo {
 }
 
 impl SessionIo {
+    /// `scrollback`: the lines of history the terminal keeps (`TerminalScrollbackLines`).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         id: &str,
         name: &str,
@@ -225,9 +227,10 @@ impl SessionIo {
         engine: Engine,
         index: Option<csm_index::Index>,
         claude: bool,
+        scrollback: usize,
     ) -> Arc<Self> {
         let cell: Arc<OnceLock<Arc<dyn Pty>>> = Arc::new(OnceLock::new());
-        let term = Terminal::new(size, TermConfig::default(), Arc::new(Replies(cell.clone())));
+        let term = Terminal::new(size, TermConfig { scrollback, ..TermConfig::default() }, Arc::new(Replies(cell.clone())));
         let mode = term.shared_mode();
         Arc::new(Self {
             id: id.to_owned(),
@@ -620,7 +623,7 @@ mod tests {
     fn only_a_claude_run_feeds_the_heuristic() {
         let engine = Engine::start(crate::state::State::default(), vec![]).unwrap();
         for claude in [false, true] {
-            let io = SessionIo::new("s1", "s", 1, GridSize::new(80, 24), engine.clone(), None, claude);
+            let io = SessionIo::new("s1", "s", 1, GridSize::new(80, 24), engine.clone(), None, claude, 1000);
             let mut sink = io.sink();
             sink(b"Do you want to proceed?\r\n");
             assert_eq!(io.detector().deadline_ms().is_some(), claude, "claude={claude}");
@@ -633,7 +636,7 @@ mod tests {
     #[test]
     fn a_burst_is_parsed_in_slices_and_ends_at_its_offset() {
         let engine = Engine::start(crate::state::State::default(), vec![]).unwrap();
-        let io = SessionIo::new("s1", "s", 1, GridSize::new(80, 24), engine.clone(), None, false);
+        let io = SessionIo::new("s1", "s", 1, GridSize::new(80, 24), engine.clone(), None, false, 1000);
         let mut sink = io.sink();
         let mut burst = Vec::new();
         while burst.len() < 64 * 1024 {

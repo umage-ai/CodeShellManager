@@ -1197,6 +1197,25 @@ fn quit_claude_concurrency_is_a_setting_with_a_default_and_a_range() {
 }
 
 #[test]
+fn terminal_scrollback_is_a_setting_new_sessions_start_with() {
+    use csm_term::alacritty_terminal::grid::Dimensions;
+    let h = H::new();
+    assert_eq!(h.ok("settings_get", json!({"key": "TerminalScrollbackLines"})).data["value"], json!(5000));
+    for bad in [json!(0), json!(499), json!(100_001), json!("lots")] {
+        assert!(matches!(h.ui("settings_set", json!({"key": "TerminalScrollbackLines", "value": bad})), Err(ToolError::InvalidParams(_))), "{bad}");
+    }
+    h.ok("settings_set", json!({"key": "TerminalScrollbackLines", "value": 600}));
+    let folder = h.dir.path().to_string_lossy().into_owned();
+    let id = h.ok("session_new", json!({"folder": folder, "command": "pwsh"})).data["id"].as_str().unwrap().to_owned();
+    let handle = h.wait_until("a terminal handle", |v| v.terminal(&id).is_some()).terminal(&id).cloned().unwrap();
+    let mut t = handle.terminal().lock().unwrap();
+    for i in 0..2000 {
+        t.advance(format!("line {i}\r\n").as_bytes());
+    }
+    assert_eq!(t.term().grid().history_size(), 600, "the session keeps the scrollback the setting says");
+}
+
+#[test]
 fn quit_closes_claude_sessions_in_a_bounded_pool_and_the_board_gets_the_slot_count() {
     // Five wedged Claudes, two slots, 300 ms each: never more than two closing at once, all five
     // forced after their own wait, and the budget is three waves of waits, not five.
