@@ -223,14 +223,7 @@ impl EngineBackend {
         let (tx, rx) = std::sync::mpsc::channel::<Wake>();
         lock(&watch).nudge = Some(tx.clone());
         let events = engine.subscribe();
-        let forwarded = std::thread::Builder::new().name("csm-ui-waker-events".into()).spawn(move || {
-            // Ends when the engine's channel closes or the waker is gone (its receiver dropped).
-            while events.recv().is_ok() {
-                if tx.send(Wake::Event).is_err() {
-                    break;
-                }
-            }
-        });
+        let forwarded = std::thread::Builder::new().name("csm-ui-waker-events".into()).spawn(move || forward_events(&events, &tx));
         if let Err(e) = forwarded {
             log::error!("ui: no waker event thread ({e}); engine events repaint at the waker's pace");
         }
@@ -248,7 +241,21 @@ impl Drop for EngineBackend {
         if let Some(s) = &self.waker {
             s.store(true, Ordering::Release);
         }
+        // Wakes nothing any more: the waker ends at its next check.
+        lock(&self.watch).nudge = None;
     }
+}
+
+/// Passes engine events on to the waker. Ends when the waker is gone (its receiver dropped), or
+/// when the engine's channel closes (it shut down): then it tells the waker to end too, which
+/// would otherwise keep reading a dead engine's snapshot (the nudge keeps its channel open).
+fn forward_events(events: &std::sync::mpsc::Receiver<Event>, tx: &std::sync::mpsc::Sender<Wake>) {
+    while events.recv().is_ok() {
+        if tx.send(Wake::Event).is_err() {
+            return;
+        }
+    }
+    let _ = tx.send(Wake::Closed);
 }
 
 /// What the waker watches for output: the terminals and run outputs the last frame read
@@ -272,6 +279,8 @@ enum Wake {
     /// A frame drew watched output while the waker was slow (input into a pane): go back to the
     /// fast pace. The frame is already drawn, so this alone repaints nothing.
     Frame,
+    /// The engine shut down (its event channel closed): the waker ends.
+    Closed,
 }
 
 impl Watch {
@@ -325,13 +334,18 @@ fn waker(wake: std::sync::mpsc::Receiver<Wake>, version: impl Fn() -> u64, repai
             w.idle = pace == WAKER_IDLE;
             pace
         };
-        let mut event = match wake.recv_timeout(pace) {
-            Ok(w) => w == Wake::Event,
-            Err(RecvTimeoutError::Timeout) => false,
+        let first = match wake.recv_timeout(pace) {
+            Ok(w) => Some(w),
+            Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => break,
         };
-        while let Ok(w) = wake.try_recv() {
+        let (mut event, mut closed) = (false, false);
+        for w in first.into_iter().chain(wake.try_iter()) {
             event |= w == Wake::Event;
+            closed |= w == Wake::Closed;
+        }
+        if closed {
+            break;
         }
         let sum = lock(&watch).sum(version());
         let moved = sum != last;
@@ -341,6 +355,8 @@ fn waker(wake: std::sync::mpsc::Receiver<Wake>, version: impl Fn() -> u64, repai
             repaint();
         }
     }
+    // Frames drawn from now on nudge nothing.
+    lock(&watch).nudge = None;
 }
 
 impl Backend for EngineBackend {
@@ -1064,6 +1080,30 @@ mod tests {
         drop(tx);
         lock(&watch).nudge = None;
         thread.join().unwrap();
+    }
+
+    /// After the engine shut down its event channel closes: the forwarder tells the waker, which
+    /// ends although the nudge still holds its channel open (the backend is not dropped yet).
+    #[test]
+    #[allow(clippy::unwrap_used, clippy::expect_used)]
+    fn the_waker_ends_when_the_engine_shuts_down() {
+        let watch: Arc<Mutex<Watch>> = Arc::default();
+        let (tx, rx) = std::sync::mpsc::channel::<Wake>();
+        lock(&watch).nudge = Some(tx.clone());
+        let (events_tx, events) = std::sync::mpsc::channel::<Event>();
+        let forwarder = std::thread::spawn(move || forward_events(&events, &tx));
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        {
+            let watch = watch.clone();
+            std::thread::spawn(move || {
+                waker(rx, || 1, || {}, Arc::new(AtomicBool::new(false)), watch);
+                let _ = done_tx.send(());
+            });
+        }
+        drop(events_tx);
+        forwarder.join().unwrap();
+        done_rx.recv_timeout(Duration::from_secs(10)).expect("the waker ended with the engine");
+        assert!(lock(&watch).nudge.is_none(), "frames drawn after it nudge nothing");
     }
 
     /// A PTY whose output the test writes (through the sink the engine installs).
