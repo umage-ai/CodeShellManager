@@ -284,21 +284,22 @@ fn run_row(ui: &mut Ui, t: &Tokens, s: &SessionView, r: &RunView, on: bool, acti
 fn output(ui: &mut Ui, app: &mut CsmApp, t: &Tokens, s: &SessionView, r: &RunView, actions: &mut Vec<Action>) {
     // Read the live output only when it changed (one short lock), else reuse the cached tail.
     app.ui.shown_runs.push((s.id.clone(), r.id.clone()));
-    let text: String = match app.backend.run_output(&s.id, &r.id) {
+    // Shared, not copied: the tail is up to 64 KB and is drawn every frame.
+    let text: std::sync::Arc<str> = match app.backend.run_output(&s.id, &r.id) {
         Some(h) => {
             let key = Id::new(("runs-output", s.id.clone(), r.id.clone()));
-            let cached: Option<(u64, String)> = ui.ctx().data(|d| d.get_temp(key));
+            let cached: Option<(u64, std::sync::Arc<str>)> = ui.ctx().data(|d| d.get_temp(key));
             match cached {
                 Some((g, txt)) if g == h.generation() => txt,
                 _ => {
                     let g = h.generation();
-                    let txt = h.tail(OUTPUT_TAIL);
+                    let txt: std::sync::Arc<str> = h.tail(OUTPUT_TAIL).into();
                     ui.ctx().data_mut(|d| d.insert_temp(key, (g, txt.clone())));
                     txt
                 }
             }
         }
-        None => r.output.clone(),
+        None => r.output.as_str().into(),
     };
     widgets::caps(ui, &format!("Output · {}", r.label));
     // The buttons under the output wrap when narrow: leave room for every row of them.
@@ -324,12 +325,28 @@ fn output(ui: &mut Ui, app: &mut CsmApp, t: &Tokens, s: &SessionView, r: &RunVie
                 .stick_to_bottom(true)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    let shown = if text.is_empty() {
-                        if r.state == RunState::NotRun && r.exit_code.is_none() { "Not run yet." } else { "No output yet." }
+                    let shown: std::sync::Arc<str> = if text.is_empty() {
+                        if r.state == RunState::NotRun && r.exit_code.is_none() { "Not run yet." } else { "No output yet." }.into()
                     } else {
-                        text.as_str()
+                        text.clone()
                     };
-                    ui.add(egui::Label::new(egui::RichText::new(shown).font(theme::mono(text::MONO_SM)).color(t.term_fg)).wrap().selectable(true));
+                    // Laid out once per text, width and colour, not every frame (64 KB of text).
+                    let (font, width) = (theme::mono(text::MONO_SM), ui.available_width());
+                    let size = (u64::from(width.to_bits()) << 32) | u64::from(ui.ctx().pixels_per_point().to_bits());
+                    let gkey = Id::new(("runs-output-galley", s.id.clone(), r.id.clone()));
+                    // The text itself is kept (compared by pointer, never freed and reused while held).
+                    type Laid = (std::sync::Arc<str>, u64, egui::Color32, std::sync::Arc<egui::Galley>);
+                    let laid: Option<Laid> = ui.ctx().data(|d| d.get_temp(gkey));
+                    let galley = match laid {
+                        Some((p, w, c, g)) if std::sync::Arc::ptr_eq(&p, &shown) && w == size && c == t.term_fg => g,
+                        _ => {
+                            let g = ui.painter().layout(shown.to_string(), font, t.term_fg, width);
+                            let laid: Laid = (shown.clone(), size, t.term_fg, g.clone());
+                            ui.ctx().data_mut(|d| d.insert_temp(gkey, laid));
+                            g
+                        }
+                    };
+                    ui.add(egui::Label::new(galley).selectable(true));
                 });
         });
     ui.horizontal_wrapped(|ui| {
@@ -344,7 +361,7 @@ fn output(ui: &mut Ui, app: &mut CsmApp, t: &Tokens, s: &SessionView, r: &RunVie
             actions.push(Action::Tool("run_start", json!({"session_id": s.id, "run_id": r.id})));
         }
         if widgets::button(ui, ButtonKind::Secondary, Some("copy"), "Copy", None).clicked() {
-            actions.push(Action::CopyAs(text.clone(), format!("Copied the output of {}.", r.label)));
+            actions.push(Action::CopyAs(text.to_string(), format!("Copied the output of {}.", r.label)));
         }
         if s.is_claude() {
             if widgets::button(ui, ButtonKind::Secondary, Some("send"), "Send to Claude", None)
@@ -358,8 +375,10 @@ fn output(ui: &mut Ui, app: &mut CsmApp, t: &Tokens, s: &SessionView, r: &RunVie
             .on_hover_text("Copies the output: pasting it into a shell would run each line")
             .clicked()
         {
-            actions
-                .push(Action::CopyAs(text.clone(), "Copied the output: a shell would run each pasted line, so paste it where you mean to.".into()));
+            actions.push(Action::CopyAs(
+                text.to_string(),
+                "Copied the output: a shell would run each pasted line, so paste it where you mean to.".into(),
+            ));
         }
     });
 }
