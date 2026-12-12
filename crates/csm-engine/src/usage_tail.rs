@@ -66,6 +66,28 @@ pub(crate) struct Link {
     pub started_ms: i64,
 }
 
+/// The local Claude sessions per folder ([`discover::folder_key`]; blank folders left out): what
+/// [`sole_claude_in_folder`] answers for every session at once, each folder normalised once.
+fn claude_folders(sessions: &[csm_core::models::ShellSession]) -> HashMap<String, usize> {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for s in sessions {
+        if counts_as_claude_in(s) {
+            *counts.entry(discover::folder_key(&s.working_folder)).or_default() += 1;
+        }
+    }
+    counts
+}
+
+fn counts_as_claude_in(s: &csm_core::models::ShellSession) -> bool {
+    s.kind == csm_core::models::SessionKind::Local && crate::launch::is_claude_command(&s.command) && !s.working_folder.trim().is_empty()
+}
+
+/// [`sole_claude_in_folder`] from [`claude_folders`].
+fn sole_in(counts: &HashMap<String, usize>, session: &csm_core::models::ShellSession) -> bool {
+    let here = counts.get(&discover::folder_key(&session.working_folder)).copied().unwrap_or(0);
+    here.saturating_sub(usize::from(counts_as_claude_in(session))) == 0
+}
+
 /// Whether `session` is the only CSM Claude session working in its folder.
 pub(crate) fn sole_claude_in_folder(sessions: &[csm_core::models::ShellSession], session: &csm_core::models::ShellSession) -> bool {
     !sessions.iter().any(|o| {
@@ -245,6 +267,7 @@ impl UsageTail {
 
 /// The sessions to follow: live local Claude sessions. Pure.
 pub(crate) fn links(state: &State) -> Vec<Link> {
+    let folders = claude_folders(&state.app.sessions);
     state
         .app
         .sessions
@@ -255,7 +278,7 @@ pub(crate) fn links(state: &State) -> Vec<Link> {
             csm_session: s.id.clone(),
             claude_sid: s.claude_session_id.clone().filter(|c| discover::is_safe_session_id(c)),
             folder: s.working_folder.trim().to_owned(),
-            sole: sole_claude_in_folder(&state.app.sessions, s),
+            sole: sole_in(&folders, s),
             started_ms,
         })
         .collect()
@@ -1401,6 +1424,58 @@ mod tests {
         eprintln!("full searches in 8 rounds of one base interval: {}", t.io.full_scans);
         assert!(t.io.full_scans <= 4, "{}", t.io.full_scans);
         assert!(t.io.full_scans >= 2, "it still looks: {}", t.io.full_scans);
+    }
+
+    fn sessions_in(folders: &[&str], n: usize) -> Vec<csm_core::models::ShellSession> {
+        (0..n)
+            .map(|i| {
+                let mut s = csm_core::models::ShellSession {
+                    id: format!("s{i}"),
+                    working_folder: folders[i % folders.len()].to_owned(),
+                    ..Default::default()
+                };
+                s.command = match i % 4 {
+                    0 | 1 => "claude".into(),
+                    2 => "claude --resume abc".into(),
+                    _ => "pwsh".into(),
+                };
+                if i % 7 == 0 {
+                    s.kind = csm_core::models::SessionKind::Ssh;
+                }
+                s
+            })
+            .collect()
+    }
+
+    /// Counting the folders once answers as asking each pair did.
+    #[test]
+    fn sole_in_folder_from_counts_matches_the_pairwise_answer() {
+        let folders = [r"C:\work\a", "c:/work/a/", r"C:\work\b", "", "  ", "/", r"\", "/home/x", "/home/x/", "/Home/X"];
+        for n in [1, 2, 3, 5, 9, 40] {
+            let sessions = sessions_in(&folders, n);
+            let counts = claude_folders(&sessions);
+            for s in &sessions {
+                assert_eq!(sole_in(&counts, s), sole_claude_in_folder(&sessions, s), "{n} sessions, {:?} in {:?}", s.command, s.working_folder);
+            }
+        }
+    }
+
+    /// `cargo test -p csm-engine --release --lib sole_in_folder_bench -- --ignored --nocapture`
+    #[test]
+    #[ignore = "timing, release mode"]
+    fn sole_in_folder_bench() {
+        let folders: Vec<String> = (0..50).map(|i| format!(r"C:\work\project{i}")).collect();
+        let refs: Vec<&str> = folders.iter().map(String::as_str).collect();
+        let sessions = sessions_in(&refs, 2000);
+        let t = Instant::now();
+        let pairwise = sessions.iter().filter(|s| sole_claude_in_folder(&sessions, s)).count();
+        let before = t.elapsed();
+        let t = Instant::now();
+        let counts = claude_folders(&sessions);
+        let counted = sessions.iter().filter(|s| sole_in(&counts, s)).count();
+        let after = t.elapsed();
+        assert_eq!(pairwise, counted);
+        eprintln!("2000 sessions: pairwise {before:?}, counted {after:?}");
     }
 
     /// The history pass skips transcripts whose listed time is the one already read, and forgets

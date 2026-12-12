@@ -185,11 +185,14 @@ pub fn project_dir_names(folder: &str) -> Vec<String> {
 /// Two working folders are the same folder (case-insensitive on Windows, trailing separators
 /// and slash direction ignored).
 pub fn same_folder(a: &str, b: &str) -> bool {
-    let norm = |s: &str| {
-        let s = s.trim().trim_end_matches(['\\', '/']).replace('\\', "/");
-        if cfg!(windows) { s.to_lowercase() } else { s }
-    };
-    !a.trim().is_empty() && norm(a) == norm(b)
+    !a.trim().is_empty() && folder_key(a) == folder_key(b)
+}
+
+/// The form [`same_folder`] compares: two non-blank folders are the same folder when their keys
+/// are equal (for a caller comparing many folders, which normalises each once).
+pub fn folder_key(folder: &str) -> String {
+    let s = folder.trim().trim_end_matches(['\\', '/']).replace('\\', "/");
+    if cfg!(windows) { s.to_lowercase() } else { s }
 }
 
 /// The `cwd` of a transcript: the first line (within the first 256 KiB) that names one.
