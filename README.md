@@ -12,14 +12,17 @@ A desktop app for running **many AI coding agents side by side**: Claude Code, C
 GitHub Copilot, or any CLI tool, each in a real terminal, with one place that tells you which of
 them needs you.
 
-Native and GPU-rendered (Rust, egui + wgpu, Windows ConPTY). Drive it from its own window, from the
+Native and GPU-rendered (Rust, egui + wgpu), on Windows, macOS and Linux. Drive it from its own window, from the
 `csm` command line, or let your agents drive it over MCP.
 
-![CodeShellManager with three sessions side by side, the Needs you inbox and the session sidebar](docs/screens/01-main.png)
+[![Watch the demo (1 min 23 s): CodeShellManager with several agent sessions side by side](docs/media/demo-thumbnail.png)](docs/media/codeshellmanager-2-demo.mp4)
 
-> **Upgrading from 0.x?** CodeShellManager 2.0 is a rewrite of the WPF app (0.11 and earlier).
-> See [What's new in 2.0](#whats-new-in-20-upgrading-from-0x) for what changes, and
-> [docs/upgrading.md](docs/upgrading.md) for how your sessions come across.
+> **New in 2.0:** a ground-up rewrite, now on Windows, macOS and Linux, with the Needs you inbox,
+> the Board, remote access from your laptop, the `csm` CLI and MCP server, and much more.
+> **[See what's new in 2.0 →](docs/whats-new.md)**
+>
+> **Upgrading from 0.x?** Your sessions come across on the first start: see
+> [Upgrading from 0.x](#whats-new-in-20-upgrading-from-0x) and [docs/upgrading.md](docs/upgrading.md).
 
 ---
 
@@ -47,6 +50,8 @@ long-lived agent sessions as real terminals**, and helps you keep track of all o
 - **Your agents can use it too.** Every action in the app is a tool, so `csm` (the CLI) and
   `csm mcp` (an MCP server) can do anything the UI can. Anything risky waits for your OK on a
   consent card.
+- **Your office, from your laptop.** Pair a laptop with the CodeShellManager on your office machine
+  and work its sessions in a remote window, over your VPN or through a relay. A phone app is coming.
 - **Local, SSH and WSL** sessions side by side. Install with winget or Chocolatey; no account; MIT.
 
 ## How it compares
@@ -54,7 +59,7 @@ long-lived agent sessions as real terminals**, and helps you keep track of all o
 A condensed view. Competitor columns as of December 2026. See
 [docs/comparison.md](docs/comparison.md) for the full matrix, more tools and sources.
 
-✅ has it · ◐ partial · ❌ doesn't · ? unconfirmed
+✅ has it · ◐ partial · 🔜 coming · ❌ doesn't · ? unconfirmed
 
 | | **CodeShellManager** | Claude Code Desktop | Herdr | Orca | Nimbalyst | T3 Code | Emdash |
 |---|---|---|---|---|---|---|---|
@@ -68,7 +73,12 @@ A condensed view. Competitor columns as of December 2026. See
 | Task board across agents | ✅ with subagents | ? | ❌ | ◐ | ✅ | ? | ◐ |
 | Per-session run commands | ✅ | ◐ preview servers | ◐ | ◐ | ❌ | ? | ? |
 | Agents and scripts drive the app (CLI / MCP) | ✅ both, with consent cards | ◐ built-in tools | ◐ CLI, no MCP | ◐ CLI, no MCP | ◐ | ✅ | ? |
-| Phone app | ❌ | ✅ | ✅ | ✅ | ✅ iOS | ✅ | ❌ |
+| Agents start and message other agents | ✅ over MCP, each step asks you | ◐ | ✅ | ✅ | ◐ | ✅ | ? |
+| SSH sessions | ✅ | ✅ | ✅ | ✅ | ? | ? | ✅ |
+| WSL sessions | ✅ | ◐ limited | ✅ | ✅ | ◐ | ◐ | ? |
+| Another machine's sessions in your window | ✅ over VPN; relay 🔜 | ✅ | ✅ | ✅ | ? | ✅ | ✅ |
+| Add-on / plugin system | ✅ packs and add-on programs | ✅ | ✅ | ✅ | ✅ | ? | ? |
+| Phone app | 🔜 with the relay | ✅ | ✅ | ✅ | ✅ iOS | ✅ | ❌ |
 | Agents survive quitting the app | ❌ tray only | ✅ cloud | ✅ herdr-core | ✅ daemon | ? | ◐ | ? |
 | Git worktrees | ◐ one click | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Diff / review view | ◐ Review add-on | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
@@ -235,8 +245,8 @@ there is no VPN. The remote window types into the sessions and answers their con
 only the person at the app can. Each paired device has a level (Full, Operator or Viewer) and may
 be trusted or not; an untrusted device needs your OK on the office for a tool call that types
 into a session or starts a program (keystrokes in a remote window never ask). See
-[docs/remote-access.md](docs/remote-access.md). The app connects to a relay, but the relay server itself (`csm-relay`, which you host) and a phone remote add-on do not ship with the
-app: they live in the separate, private `umage-ai/csm-relay` repository until they are released.
+[docs/remote-access.md](docs/remote-access.md). The app connects to a relay, but the relay server itself (`csm-relay`, which you host) and the phone app are not released yet; both are coming. Until then they
+live in the separate, private `umage-ai/csm-relay` repository.
 
 ### And more
 
@@ -417,7 +427,7 @@ Settings › Keyboard; [docs/keyboard.md](docs/keyboard.md) has the whole list a
 CodeShellManager 2.0.0 replaces the WPF app (versions 0.x, the last being 0.11). It is a
 ground-up rewrite in Rust with a native, GPU-rendered terminal instead of WebView2 and xterm.js,
 and a redesigned UI. winget and Chocolatey upgrade it like any other release.
-[CHANGELOG.md](CHANGELOG.md) has the full list.
+[docs/whats-new.md](docs/whats-new.md) shows the highlights with pictures, and [CHANGELOG.md](CHANGELOG.md) has the full list.
 
 **Upgrading** is covered step by step in [docs/upgrading.md](docs/upgrading.md), including how
 to go back to 0.11. In short:
