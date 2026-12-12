@@ -521,10 +521,12 @@ impl TerminalHandle {
         let mut t = self.0.lock_terminal();
         t.flush_sync_if_due(Instant::now() + std::time::Duration::from_secs(3600));
         let size = t.size();
-        let vt = csm_term::replay::serialize(&mut t, history);
+        let snap = csm_term::replay::snapshot(&mut t, history);
         let offset = self.0.term_offset.load(Ordering::Acquire);
         let resize_seq = self.0.resizes.lock().unwrap_or_else(PoisonError::into_inner).last_seq;
         drop(t);
+        // Written out as VT bytes with the lock released: the reader thread is not held up.
+        let vt = csm_term::replay::render(&snap);
         AttachSnapshot { instance: self.0.instance, cols: size.cols, rows: size.rows, offset, resize_seq, vt }
     }
 
