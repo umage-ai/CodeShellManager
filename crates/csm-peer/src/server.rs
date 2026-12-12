@@ -648,6 +648,9 @@ impl Inner {
         if let Some(p) = pending {
             let _ = p.answer.send(Answer::Deny);
         }
+        for c in conns.values() {
+            c.link.mark_closing();
+        }
         // One wait for every goodbye (this runs on the engine thread when a tool turns it off).
         let deadline = Instant::now() + crate::link::BYE_WAIT;
         for (_, c) in conns {
@@ -1590,6 +1593,10 @@ impl PeerHost for PeerServer {
             i.relay_resync();
             let keys: Vec<u64> = st.conns.iter().filter(|(_, c)| ids.contains(&c.device_id)).map(|(k, _)| *k).collect();
             let closing: Vec<Conn> = keys.iter().filter_map(|k| st.conns.remove(k)).collect();
+            // Every revoked link stops sending now, before any goodbye waits for a busy writer.
+            for c in &closing {
+                c.link.mark_closing();
+            }
             // A device waiting to pair under a revoke-all is withdrawn as well.
             if matches!(target, Revoke::All)
                 && let Some(p) = st.pending.take()
