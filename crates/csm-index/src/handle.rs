@@ -246,13 +246,19 @@ fn run(rx: Receiver<Msg>, opts: IndexOptions, shared: Arc<Shared>) {
         if batches.is_empty() {
             return;
         }
-        for (sid, b) in batches.drain() {
-            if let Ok(db) = db.as_mut()
-                && let Err(e) = db.insert_output(&sid, b.ts, &b.lines, opts.max_bytes_per_session)
-            {
-                log::warn!("index: could not write output: {e}");
+        // One transaction for every session's lines (a savepoint each).
+        if let Ok(db) = db.as_mut() {
+            let all: Vec<(&str, i64, &[String])> = batches.iter().map(|(sid, b)| (sid.as_str(), b.ts, b.lines.as_slice())).collect();
+            match db.insert_outputs(&all, opts.max_bytes_per_session) {
+                Ok(failed) => {
+                    for (_, e) in failed {
+                        log::warn!("index: could not write output: {e}");
+                    }
+                }
+                Err(e) => log::warn!("index: could not write output: {e}"),
             }
         }
+        batches.clear();
         *bytes = 0;
     };
 

@@ -198,43 +198,75 @@ impl Db {
         if lines.is_empty() {
             return Ok(());
         }
-        const ROW_BYTES: usize = 32 * 1024;
         let tx = self.conn.transaction()?;
-        let mut added: i64 = 0;
-        {
-            let mut ins = tx.prepare_cached("INSERT INTO output(session_id, ts, text) VALUES (?1, ?2, ?3)")?;
-            let mut cur = String::new();
-            for l in lines {
-                if !cur.is_empty() && cur.len() + l.len() + 1 > ROW_BYTES {
-                    added += i64::try_from(cur.len()).unwrap_or(i64::MAX);
-                    ins.execute(params![session_id, ts, cur])?;
-                    cur.clear();
-                }
-                if !cur.is_empty() {
-                    cur.push('\n');
-                }
-                cur.push_str(l);
-            }
-            if !cur.is_empty() {
-                added += i64::try_from(cur.len()).unwrap_or(i64::MAX);
-                ins.execute(params![session_id, ts, cur])?;
-            }
-        }
-        tx.execute(
-            "INSERT INTO sessions(session_id, name, folder, group_id, first_seen, last_seen, bytes) VALUES (?1, '', '', '', ?2, ?2, ?3)
-             ON CONFLICT(session_id) DO UPDATE SET bytes = bytes + excluded.bytes, last_seen = excluded.last_seen",
-            params![session_id, ts, added],
-        )?;
-        let bytes: i64 = tx.query_row("SELECT bytes FROM sessions WHERE session_id = ?1", [session_id], |r| r.get(0))?;
-        let cap = i64::try_from(max_bytes).unwrap_or(i64::MAX);
-        if bytes > cap {
-            let freed = trim(&tx, session_id, bytes - cap)?;
-            tx.execute("UPDATE sessions SET bytes = MAX(0, bytes - ?2) WHERE session_id = ?1", params![session_id, freed])?;
-        }
+        insert_output_in(&tx, session_id, ts, lines, max_bytes)?;
         tx.commit()?;
         Ok(())
     }
 
+    /// [`insert_output`](Self::insert_output) for many sessions in one transaction (one flush of the
+    /// index thread). Each session is its own savepoint: one that fails is rolled back alone, as
+    /// before, and its error is returned with the others in the order given.
+    pub fn insert_outputs(&mut self, batches: &[(&str, i64, &[String])], max_bytes: u64) -> Result<Vec<(String, IndexError)>, IndexError> {
+        let mut failed = Vec::new();
+        let mut tx = self.conn.transaction()?;
+        for (session_id, ts, lines) in batches {
+            if lines.is_empty() {
+                continue;
+            }
+            let sp = tx.savepoint()?;
+            match insert_output_in(&sp, session_id, *ts, lines, max_bytes) {
+                Ok(()) => sp.commit()?,
+                // Dropped: rolled back.
+                Err(e) => failed.push(((*session_id).to_owned(), e)),
+            }
+        }
+        tx.commit()?;
+        Ok(failed)
+    }
+}
+
+/// Inserts one session's lines inside `tx` and trims it (see [`Db::insert_output`]). Past the cap
+/// the oldest rows go until the session is at [`TRIM_TO_PERCENT`] of it, so a session that stays
+/// at its cap is trimmed now and then, not on every write.
+fn insert_output_in(tx: &rusqlite::Connection, session_id: &str, ts: i64, lines: &[String], max_bytes: u64) -> Result<(), IndexError> {
+    const ROW_BYTES: usize = 32 * 1024;
+    let mut added: i64 = 0;
+    {
+        let mut ins = tx.prepare_cached("INSERT INTO output(session_id, ts, text) VALUES (?1, ?2, ?3)")?;
+        let mut cur = String::new();
+        for l in lines {
+            if !cur.is_empty() && cur.len() + l.len() + 1 > ROW_BYTES {
+                added += i64::try_from(cur.len()).unwrap_or(i64::MAX);
+                ins.execute(params![session_id, ts, cur])?;
+                cur.clear();
+            }
+            if !cur.is_empty() {
+                cur.push('\n');
+            }
+            cur.push_str(l);
+        }
+        if !cur.is_empty() {
+            added += i64::try_from(cur.len()).unwrap_or(i64::MAX);
+            ins.execute(params![session_id, ts, cur])?;
+        }
+    }
+    tx.execute(
+        "INSERT INTO sessions(session_id, name, folder, group_id, first_seen, last_seen, bytes) VALUES (?1, '', '', '', ?2, ?2, ?3)
+             ON CONFLICT(session_id) DO UPDATE SET bytes = bytes + excluded.bytes, last_seen = excluded.last_seen",
+        params![session_id, ts, added],
+    )?;
+    let bytes: i64 = tx.query_row("SELECT bytes FROM sessions WHERE session_id = ?1", [session_id], |r| r.get(0))?;
+    let cap = i64::try_from(max_bytes).unwrap_or(i64::MAX);
+    if bytes > cap {
+        let keep = cap / 100 * TRIM_TO_PERCENT;
+        let freed = trim(tx, session_id, bytes - keep)?;
+        tx.execute("UPDATE sessions SET bytes = MAX(0, bytes - ?2) WHERE session_id = ?1", params![session_id, freed])?;
+    }
+    Ok(())
+}
+
+impl Db {
     pub fn set_session(&mut self, id: &str, name: &str, folder: &str, group_id: &str, now: i64) -> Result<(), IndexError> {
         self.conn.execute(
             "INSERT INTO sessions(session_id, name, folder, group_id, first_seen, last_seen) VALUES (?1, ?2, ?3, ?4, ?5, ?5)
@@ -429,11 +461,16 @@ fn key_of(folder: &str) -> Result<String, IndexError> {
 }
 
 /// Deletes the oldest rows of a session until at least `excess` bytes are gone; returns the bytes freed.
-fn trim(tx: &rusqlite::Transaction<'_>, session_id: &str, excess: i64) -> rusqlite::Result<i64> {
+/// What a session over its output cap is trimmed down to, in percent of the cap.
+const TRIM_TO_PERCENT: i64 = 90;
+
+/// Deletes a session's oldest rows until `excess` bytes (UTF-8, as they were counted on the way
+/// in) are gone. Returns the bytes freed.
+fn trim(tx: &rusqlite::Connection, session_id: &str, excess: i64) -> rusqlite::Result<i64> {
     let mut freed = 0i64;
     let mut last_id = 0i64;
     {
-        let mut st = tx.prepare("SELECT id, length(text) FROM output WHERE session_id = ?1 ORDER BY id ASC")?;
+        let mut st = tx.prepare("SELECT id, length(CAST(text AS BLOB)) FROM output WHERE session_id = ?1 ORDER BY id ASC")?;
         let mut rows = st.query([session_id])?;
         while let Some(r) = rows.next()? {
             last_id = r.get(0)?;
@@ -800,5 +837,70 @@ mod tests {
         // A network path is refused before anything is opened.
         assert!(matches!(db.import_wpf_notes(Path::new(r"\\host\share\output.db")), Err(IndexError::Message(m)) if m.contains("network")));
         assert!(matches!(db.import_wpf_notes(Path::new("//host/share/output.db")), Err(IndexError::Message(m)) if m.contains("network")));
+    }
+
+    fn output_bytes(db: &Db, sid: &str) -> (i64, i64, i64) {
+        let rows: i64 = db.conn.query_row("SELECT COUNT(*) FROM output WHERE session_id = ?1", [sid], |r| r.get(0)).unwrap();
+        let real: i64 =
+            db.conn.query_row("SELECT COALESCE(SUM(length(CAST(text AS BLOB))), 0) FROM output WHERE session_id = ?1", [sid], |r| r.get(0)).unwrap();
+        let counted: i64 = db.conn.query_row("SELECT bytes FROM sessions WHERE session_id = ?1", [sid], |r| r.get(0)).unwrap();
+        (rows, real, counted)
+    }
+
+    /// Past its cap a session is trimmed to 90% of it, so the writes after that trim nothing until
+    /// it is over the cap again; and bytes are counted as bytes (UTF-8), the way they were added.
+    #[test]
+    fn a_session_over_its_cap_is_trimmed_with_room_to_spare_and_counted_in_bytes() {
+        let mut db = mem();
+        let line = "é".repeat(50); // 100 bytes, 50 chars
+        for i in 0..10 {
+            db.insert_output("s", i, &[line.clone()], 1000).unwrap();
+        }
+        assert_eq!(output_bytes(&db, "s"), (10, 1000, 1000), "at the cap, nothing trimmed");
+        db.insert_output("s", 10, &[line.clone()], 1000).unwrap();
+        let (rows, real, counted) = output_bytes(&db, "s");
+        assert_eq!(real, counted, "the count matches the bytes stored");
+        assert!(real <= 900 && rows == 9, "trimmed to 90% of the cap: {rows} rows, {real} bytes");
+        db.insert_output("s", 11, &[line.clone()], 1000).unwrap();
+        assert_eq!(output_bytes(&db, "s"), (10, 1000, 1000), "the next write fits: no trim");
+    }
+
+    /// One flush writes every session in one transaction; each session is its own savepoint.
+    #[test]
+    fn a_flush_writes_every_session_at_once() {
+        let mut db = mem();
+        let (a, b) = (vec!["one".to_owned()], vec!["two".to_owned(), "three".to_owned()]);
+        let failed = db.insert_outputs(&[("a", 1, a.as_slice()), ("b", 2, b.as_slice()), ("c", 3, &[])], 1000).unwrap();
+        assert!(failed.is_empty());
+        assert_eq!(output_bytes(&db, "a"), (1, 3, 3));
+        assert_eq!(output_bytes(&db, "b"), (1, 9, 9));
+        let none: i64 = db.conn.query_row("SELECT COUNT(*) FROM sessions WHERE session_id = 'c'", [], |r| r.get(0)).unwrap();
+        assert_eq!(none, 0, "a session with no lines is not touched");
+    }
+
+    /// 40 sessions with a few lines each, as one index-thread flush, on a file: a transaction per
+    /// session, and one for all.
+    #[test]
+    #[ignore = "timing, release mode"]
+    fn flush_bench() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Db::open(Some(&dir.path().join("i.db"))).unwrap();
+        let lines: Vec<String> = (0..5).map(|i| format!("PS C:\\work> line {i} {}", "x".repeat(60))).collect();
+        let sids: Vec<String> = (0..40).map(|i| format!("s{i}")).collect();
+        let n = 50u32;
+        let t = std::time::Instant::now();
+        for round in 0..n {
+            for s in &sids {
+                db.insert_output(s, i64::from(round), &lines, 1 << 20).unwrap();
+            }
+        }
+        let each = t.elapsed() / n;
+        let t = std::time::Instant::now();
+        for round in 0..n {
+            let all: Vec<(&str, i64, &[String])> = sids.iter().map(|s| (s.as_str(), i64::from(round), lines.as_slice())).collect();
+            db.insert_outputs(&all, 1 << 20).unwrap();
+        }
+        let one = t.elapsed() / n;
+        eprintln!("a flush of 40 sessions: {each:?} with a transaction each, {one:?} with one");
     }
 }
