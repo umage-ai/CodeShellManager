@@ -328,13 +328,19 @@ impl SessionIo {
             }
             // Non-blocking too: the ring drops its oldest bytes, and no subscriber is waited for.
             let end = io.output.feed(bytes);
-            let events = {
+            // Parsed in slices, the lock released between them, so a pane's try_lock gets a turn
+            // while a burst streams in. Each slice moves the offset to where the grid has got.
+            let mut events = Vec::new();
+            let mut left = bytes.len();
+            for piece in bytes.chunks(ADVANCE_SLICE) {
+                left -= piece.len();
                 let mut t = io.lock_terminal();
-                t.advance(bytes);
-                io.term_offset.store(end, Ordering::Release);
-                t.take_events()
-            };
-            io.bump();
+                t.advance(piece);
+                io.term_offset.store(end.saturating_sub(left as u64), Ordering::Release);
+                events.extend(t.take_events());
+                drop(t);
+                io.bump();
+            }
             if io.detector_active.load(Ordering::Acquire) {
                 io.detector().feed(&String::from_utf8_lossy(bytes), now);
             }
@@ -351,6 +357,9 @@ impl SessionIo {
 
 /// How many size changes a session remembers for stream resume.
 const RESIZE_LOG_CAP: usize = 64;
+
+/// The most PTY output parsed under one hold of the terminal lock.
+const ADVANCE_SLICE: usize = 16 * 1024;
 
 /// One size change of a terminal: from output offset `offset` on, the grid is `cols` x `rows`.
 /// `seq` counts the changes of this run, from 1.
@@ -616,6 +625,28 @@ mod tests {
             sink(b"Do you want to proceed?\r\n");
             assert_eq!(io.detector().deadline_ms().is_some(), claude, "claude={claude}");
         }
+        engine.shutdown();
+    }
+
+    /// A burst is parsed in slices (the lock is free between them), and the grid ends where the
+    /// output does: the offset a stream resumes at matches the grid.
+    #[test]
+    fn a_burst_is_parsed_in_slices_and_ends_at_its_offset() {
+        let engine = Engine::start(crate::state::State::default(), vec![]).unwrap();
+        let io = SessionIo::new("s1", "s", 1, GridSize::new(80, 24), engine.clone(), None, false);
+        let mut sink = io.sink();
+        let mut burst = Vec::new();
+        while burst.len() < 64 * 1024 {
+            burst.extend_from_slice(b"0123456789 abcdefghijklmnopqrstuvwxyz 0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ\r\n");
+        }
+        burst.extend_from_slice(b"the last line");
+        let before = io.generation();
+        sink(&burst);
+        let slices = burst.len().div_ceil(ADVANCE_SLICE) as u64;
+        assert!(slices >= 4);
+        assert_eq!(io.generation() - before, slices, "one bump per slice: the pane sees the burst arrive");
+        assert_eq!(io.term_offset.load(Ordering::Acquire), burst.len() as u64);
+        assert!(crate::screen::screen(&mut io.lock_terminal()).contains("the last line"));
         engine.shutdown();
     }
 }
