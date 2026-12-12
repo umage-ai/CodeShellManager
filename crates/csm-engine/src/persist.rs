@@ -8,6 +8,7 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Sender};
 use std::thread;
 
@@ -210,9 +211,8 @@ pub fn seed_beta_in(roaming: &Path, local: Option<&Path>) -> Vec<String> {
         let mut problems = Vec::new();
         let copied = copy_tree(&from, &staging, &mut problems, true);
         report.extend(problems);
-        let done = copied
-            .and_then(|n| fs::write(staging.join(SEED_DONE_MARKER), b"").map(|()| n))
-            .and_then(|n| fs::rename(&staging, &to).map(|()| n));
+        let done =
+            copied.and_then(|n| fs::write(staging.join(SEED_DONE_MARKER), b"").map(|()| n)).and_then(|n| fs::rename(&staging, &to).map(|()| n));
         match done {
             Ok(n) => {
                 roaming_seeded |= is_roaming;
@@ -799,6 +799,16 @@ pub(crate) struct Saver {
     /// The thread answers whether what it was last given is on disk (`Err`: why not).
     thread: Option<thread::JoinHandle<Result<(), String>>>,
     health: SaveHealth,
+    /// Files written so far (a state identical to the one on disk is not written again).
+    writes: Arc<std::sync::atomic::AtomicU64>,
+}
+
+/// What identifies a saved text: its length and a hash of it.
+fn digest(text: &str) -> (usize, u64) {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    (text.len(), h.finish())
 }
 
 impl Saver {
@@ -821,7 +831,12 @@ impl Saver {
         let health = SaveHealth::default();
         let h = health.clone();
         let p = path;
+        let writes = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let counted = writes.clone();
         let spawned = thread::Builder::new().name(thread_name.into()).spawn(move || {
+            // The text this saver last wrote: the same text again (a debounced save after a
+            // change that changed nothing saved) is not written, snapshotted or rotated again.
+            let mut on_disk: Option<(usize, u64)> = None;
             let mut pending: Option<String> = None;
             let mut acks: Vec<Sender<Result<(), String>>> = Vec::new();
             let mut last: Result<(), String> = Ok(());
@@ -844,6 +859,14 @@ impl Saver {
                     take(newer, &mut pending, &mut acks);
                 }
                 let Some(text) = pending.take() else { continue };
+                let id = digest(&text);
+                if on_disk == Some(id) {
+                    last = Ok(());
+                    for a in acks.drain(..) {
+                        let _ = a.send(Ok(()));
+                    }
+                    continue;
+                }
                 // The Saver only exists when state is saved at all (never `--clean` or isolated).
                 if snapshots {
                     match snapshot_outgoing(&p, crate::session::now_ms()) {
@@ -852,8 +875,10 @@ impl Saver {
                         Err(e) => log::warn!("state: snapshot of {} failed: {e}", p.display()),
                     }
                 }
+                counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 last = match write_atomic_checked(&p, &text) {
                     Ok(()) => {
+                        on_disk = Some(id);
                         h.ok();
                         pause = retry_first;
                         Ok(())
@@ -873,12 +898,18 @@ impl Saver {
             last
         });
         match spawned {
-            Ok(t) => Some(Saver { tx, thread: Some(t), health }),
+            Ok(t) => Some(Saver { tx, thread: Some(t), health, writes }),
             Err(e) => {
                 log::error!("state: could not start the saver thread: {e}; state will not be saved");
                 None
             }
         }
+    }
+
+    /// How many times a file was written (tests).
+    #[allow(dead_code)]
+    pub(crate) fn writes(&self) -> u64 {
+        self.writes.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub(crate) fn save(&self, text: String) {
@@ -936,7 +967,6 @@ mod tests {
         // A second run has nothing to do.
         assert!(migrate_legacy_in(&[a.path().to_path_buf(), b.path().to_path_buf()]).is_empty());
     }
-
 
     /// A stable app's data: roaming state with a sub-folder, a local index, and a temp file.
     fn stable_data(roaming: &Path, local: &Path) {
@@ -1323,6 +1353,29 @@ mod tests {
         fs::create_dir(temp_path(&path)).unwrap();
         let e = write_atomic_checked(&path, "{}").unwrap_err();
         assert_eq!(e.file, temp_path(&path), "{e}");
+    }
+
+    #[test]
+    fn the_same_state_again_is_not_written_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let saver = Saver::start_with(path.clone(), true, "test-saver", std::time::Duration::from_millis(20)).unwrap();
+        let wait = |text: String| saver.save_confirmed(text).recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        assert_eq!(wait(state_text(&["a"])), Ok(()));
+        assert_eq!(wait(state_text(&["a", "b"])), Ok(()));
+        let modified = fs::metadata(&path).unwrap().modified().unwrap();
+        for _ in 0..20 {
+            assert_eq!(wait(state_text(&["a", "b"])), Ok(()), "answered as saved");
+        }
+        eprintln!("22 saves, 2 distinct states: {} writes", saver.writes());
+        assert_eq!(saver.writes(), 2);
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified, "the file was not touched");
+        assert_eq!(load(&backup_path(&path)).state.sessions.len(), 1, "the .bak is still the save before");
+        // A change is written, and the last save on the way out too when it differs.
+        assert_eq!(wait(state_text(&["c"])), Ok(()));
+        assert_eq!(saver.writes(), 3);
+        assert_eq!(saver.finish(Some(state_text(&["c"]))), Ok(()));
+        assert_eq!(load(&path).state.sessions[0].id, "c");
     }
 
     #[test]
