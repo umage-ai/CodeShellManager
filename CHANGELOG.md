@@ -87,8 +87,9 @@ replaces 0.x: winget and Chocolatey upgrade it like any other release.
   AppImageLauncher, Gear Lever).
 - **New install routes for final releases:** Homebrew (`brew install --cask
   umage-ai/tap/codeshellmanager`, with `csm` on PATH), the AUR (`codeshellmanager-bin`), npm
-  (`npm install -g codeshellmanager`: `csm` and the app on all three platforms) and a Scoop bucket.
-  Install guides: [Linux](docs/install-linux.md), [macOS](docs/install-macos.md).
+  (`npm install -g codeshellmanager`: `csm` and the app on all three platforms), a Scoop bucket,
+  and a signed **apt repository** for Debian and Ubuntu (amd64 and arm64), so `apt upgrade` keeps
+  the app current. Install guides: [Linux](docs/install-linux.md), [macOS](docs/install-macos.md).
 - **Linux packages integrate with the desktop:** icons at every size (16 to 512 px, and SVG),
   AppStream metadata for software centres, and the `.deb` now names a maintainer address.
 - **The macOS app ships the `theme-fun` fonts** with its sample add-ons, as Windows and Linux

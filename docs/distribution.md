@@ -129,7 +129,8 @@ Windows. Check these on the first real run:
 | AUR `codeshellmanager-bin` | Linux | `publish-packages.yml` | final | needs an AUR account, the package created once, and `AUR_SSH_PRIVATE_KEY` |
 | npm `codeshellmanager` (+ 4 platform packages) | all three | `publish-packages.yml` | final | needs the npm org `umage-ai` and `NPM_TOKEN` |
 | Scoop `umage-ai/codeshellmanager` | Windows | the bucket's own Excavator workflow | final | needs the repository `umage-ai/scoop-bucket`; set up after 2.0.0 (packaging/scoop/README.md) |
-| apt / dnf repository | Linux | not yet | | later: needs a GPG key and hosting (section 4) |
+| apt repository `umage-ai.github.io/CodeShellManager/apt` | Linux | `apt-repo.yml` (called by `release-v2-unix.yml`) | final | needs GitHub Pages (source: GitHub Actions) and `LINUX_REPO_GPG_KEY` |
+| dnf repository | Linux | not yet | | later: the same key and hosting (section 4) |
 | homebrew/cask (official) | macOS | not yet | | once the project meets Homebrew's notability bar |
 | Nix | Linux | not yet | | a flake is cheap; nixpkgs can wait for a community packager |
 | Flathub, Snap, Mac App Store | | no | | their sandboxes break the app's core job (sections 3 and 4) |
@@ -137,7 +138,8 @@ Windows. Check these on the first real run:
 Order of work (decided 2026-12-09): Releases for all three platforms from the next tag; Apple
 signing secrets before 2.0.0 final; then the tap, the AUR and npm at 2.0.0 (they publish final
 releases only); the Scoop bucket right after 2.0.0 (its `checkver` follows "latest", which is the
-0.x WPF app until then); apt/dnf repositories when Linux users ask for automatic updates.
+0.x WPF app until then). The apt repository at 2.0.0 as well (decided 2026-12-12, on this
+repository's GitHub Pages); a dnf repository when Fedora users ask for automatic updates.
 
 **Pre-releases** go to GitHub Releases only. The package managers carry final releases.
 
@@ -285,7 +287,7 @@ Nothing here is done by a workflow or an agent. Do it on a Mac signed in as the 
 | GitHub Releases: tar.gz, AppImage, .deb, .rpm | done | everyone who finds the repo | manual; the AppImage self-updates on final releases (below) | the base for everything else |
 | AUR `codeshellmanager-bin` | done (`packaging/aur/`, pushed by `publish-packages.yml`) | Arch, Manjaro, EndeavourOS: many developers | `yay`/`paru` | needs an AUR account and an SSH key |
 | npm `codeshellmanager` | done (`packaging/npm/`) | Claude Code users | `npm update -g` | no menu entry; best for `csm` |
-| apt repository | medium | Debian, Ubuntu, Mint, Pop!_OS | `apt upgrade` | needs a GPG signing key and hosting: GitHub Pages with `reprepro`/`aptly`, or Cloudsmith (free OSS tier). Users add a source and a key once |
+| apt repository | done (`apt-repo.yml`) | Debian, Ubuntu, Mint, Pop!_OS | `apt upgrade` | on this repository's GitHub Pages; needs the GPG key and Pages switched on. Users add a source and a key once (install-linux.md) |
 | dnf repository | medium (the .rpm exists) | Fedora, RHEL, openSUSE | `dnf upgrade` | same signing and hosting story; Fedora COPR is an alternative |
 | Nix | low (flake in repo) / medium (nixpkgs) | NixOS users | `nix flake update` | nixpkgs needs a maintainer and builds from source (fetches git dependencies, wgpu) |
 | Flathub | high, plus an ongoing sandbox fight | the widest desktop reach, software-centre visible | automatic | see below: the sandbox conflicts with the app's purpose |
@@ -367,7 +369,7 @@ Once GitHub environments are set up (docs/release.md, "Manual hardening"), the s
 | `HOMEBREW_TAP_TOKEN` | `publish-packages.yml` (homebrew) | fine-grained PAT; resource owner `umage-ai`; repository access: only `umage-ai/homebrew-tap`; permission Contents: read and write |
 | `AUR_SSH_PRIVATE_KEY` | `publish-packages.yml` (aur) | the private half of an ed25519 key without passphrase (`ssh-keygen -t ed25519 -N "" -C "codeshellmanager-bin CI" -f aur_ci`), whose public half is on the AUR account |
 | `NPM_TOKEN` | `publish-packages.yml` (npm) | npm granular access token: read and write, packages `codeshellmanager` and scope `@umage-ai`, an expiry you will remember to renew |
-| `LINUX_REPO_GPG_KEY`, `LINUX_REPO_GPG_PASSPHRASE` | not used yet | for a signed apt/dnf repository later |
+| `LINUX_REPO_GPG_KEY`, `LINUX_REPO_GPG_PASSPHRASE` | `apt-repo.yml` | the ASCII-armoured private key that signs the apt repository, and its passphrase (empty if none); see step 9 |
 | `AZURE_*`, `WINGET_TOKEN`, `CHOCO_API_KEY` | Windows workflows | already set (docs/release.md) |
 
 What Allan creates, in this order:
@@ -386,8 +388,23 @@ What Allan creates, in this order:
    `codeshellmanager-bin` on the AUR.
 8. **After 2.0.0 is released: the repository `umage-ai/scoop-bucket`** from the Scoop bucket
    template, with `packaging/scoop/codeshellmanager.json` in `bucket/` (packaging/scoop/README.md).
-9. **Later:** a GPG key and hosting for apt/dnf repositories; optionally the Snap name and a
-   Flathub domain verification for `umage.ai`.
+9. **The apt repository's signing key**, made once on a trusted machine (the key never needs to
+   leave GitHub's secrets after this; keep the revocation certificate gpg writes, and a backup of
+   the key, offline):
+   ```sh
+   gpg --quick-gen-key "CodeShellManager packages <hello@umage.ai>" rsa4096 sign never
+   gpg --armor --export-secret-keys "CodeShellManager packages"   # -> LINUX_REPO_GPG_KEY
+   ```
+   Save the output as `LINUX_REPO_GPG_KEY` and the passphrase you chose as
+   `LINUX_REPO_GPG_PASSPHRASE` (in `package-publish`, or on the repository until that exists).
+   The workflow publishes the public key itself. The key does not expire on purpose: users fetch
+   the public key once, and an expired key would break their `apt update` without a word from
+   us. If the private key ever leaks, revoke it, make a new one, and tell users to fetch the key
+   again.
+10. **GitHub Pages**: Settings > Pages > Build and deployment > Source: **GitHub Actions**. Until
+    then the repository is built and signed but not deployed (a notice says so).
+11. **Later:** a dnf repository with the same key; optionally the Snap name and a Flathub domain
+    verification for `umage.ai`.
 
 ## 7. Runtime gaps on Linux and macOS
 

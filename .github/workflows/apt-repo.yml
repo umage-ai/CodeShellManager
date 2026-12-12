@@ -1,0 +1,317 @@
+name: APT repository
+
+# Publishes the signed apt repository for Debian, Ubuntu and their derivatives on this
+# repository's GitHub Pages:
+#
+#   https://umage-ai.github.io/CodeShellManager/apt   suite `stable`, component `main`,
+#                                                     architectures amd64 and arm64
+#
+# It builds nothing. It downloads the .deb files of the newest three FINAL releases (MAJOR >= 2)
+# from their GitHub releases, checks them against each release's SHA256SUMS, writes the apt
+# metadata with apt-ftparchive, and signs it with the repository's GPG key. The whole site is
+# rebuilt every time from the releases, so there is no state to lose: a re-run publishes the
+# same thing, and only three versions are kept (a GitHub Pages site may hold 1 GB).
+#
+# Before publishing, every run installs the package from the new repository in a clean
+# debian:stable container, with apt checking the signature: a repository apt would refuse is
+# never deployed.
+#
+# Two jobs, so that the signing key and the Pages deployment never share a runner:
+#   build    in the `package-publish` environment: reads LINUX_REPO_GPG_KEY (an ASCII-armoured
+#            private key) and LINUX_REPO_GPG_PASSPHRASE (empty if the key has none), signs, tests
+#            and uploads the site as a Pages artifact. Skipped with a notice without the key.
+#   deploy   in the `github-pages` environment: deploys the artifact. Skipped with a notice while
+#            GitHub Pages is not switched on (Settings > Pages > Source: GitHub Actions).
+#
+# Triggers:
+#   - release-v2-unix.yml calls it on a final tag, after the release has its Linux files.
+#   - workflow_dispatch: with `test_tag` empty, publish again by hand:
+#     `gh workflow run apt-repo.yml`. With `test_tag` set (any v2 release, pre-releases too), a
+#     dry run: that release alone, signed with a throwaway key, tested, and uploaded as a
+#     workflow artifact; nothing is deployed.
+#   - a push to an `apt-dry-run/<name>` branch: the same dry run for the newest v2 release,
+#     pre-releases included (works before this file is on the default branch). Delete the
+#     branch after its run.
+
+on:
+  workflow_call:
+    inputs:
+      # Declared so `inputs.test_tag` is an empty string, not null, when called (always publishes).
+      test_tag:
+        required: false
+        default: ''
+        type: string
+    secrets:
+      LINUX_REPO_GPG_KEY:
+        required: false
+      LINUX_REPO_GPG_PASSPHRASE:
+        required: false
+  workflow_dispatch:
+    inputs:
+      test_tag:
+        description: 'Dry run with this release (e.g. v2.0.0-rc.1); empty publishes the newest finals'
+        required: false
+        default: ''
+        type: string
+  push:
+    branches: ['apt-dry-run/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apt-repository
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # The dry run holds no secret, so it needs no environment (and no approval). A called workflow
+    # sees the caller's event (a tag push), so the dry-run branch is told by its ref, not the event.
+    environment: ${{ (startsWith(github.ref, 'refs/heads/apt-dry-run/') || inputs.test_tag != '') && '' || 'package-publish' }}
+    permissions:
+      contents: read
+    outputs:
+      built: ${{ steps.done.outputs.built }}
+      publish: ${{ steps.mode.outputs.publish }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      HAS_KEY: ${{ secrets.LINUX_REPO_GPG_KEY != '' }}
+      # How many final versions the repository keeps.
+      KEEP: 3
+      SITE_URL: https://umage-ai.github.io/CodeShellManager
+    steps:
+      # Which releases go in, and whether this run publishes. The tag input is validated before
+      # any other use.
+      - name: Choose the releases
+        id: mode
+        shell: bash
+        env:
+          DRY_BRANCH: ${{ startsWith(github.ref, 'refs/heads/apt-dry-run/') }}
+          TEST_TAG: ${{ inputs.test_tag }}
+        run: |
+          set -euo pipefail
+          v2='^v([2-9]|[1-9][0-9]{1,2})\.[0-9]{1,3}\.[0-9]{1,5}'
+          all="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+                   --jq '.[] | select(.draft | not) | "\(.tag_name) \(.prerelease)"')"
+          if [ "$DRY_BRANCH" = "true" ] || [ -n "$TEST_TAG" ]; then
+            if [ -n "$TEST_TAG" ]; then
+              if ! [[ "$TEST_TAG" =~ ${v2}(-(beta|rc)\.[0-9]{1,3})?$ ]]; then
+                echo "::error::'$TEST_TAG' is not a v2 release tag"; exit 1
+              fi
+              awk '{print $1}' <<< "$all" | grep -qx -- "$TEST_TAG" || { echo "::error::no release $TEST_TAG"; exit 1; }
+              tags="$TEST_TAG"
+            else
+              tags="$(awk '{print $1}' <<< "$all" | grep -E "${v2}(-(beta|rc)\.[0-9]{1,3})?$" | sed 's/^v//' \
+                        | sed -E 's/-/~/' | sort -V | sed -E 's/~/-/' | tail -n 1 | sed 's/^/v/')"
+            fi
+            publish=false
+          else
+            tags="$(awk '$2 == "false" {print $1}' <<< "$all" | grep -E "${v2}$" | sed 's/^v//' | sort -V \
+                      | tail -n "$KEEP" | sed 's/^/v/')"
+            publish=true
+          fi
+          tags="$(tr '\n' ' ' <<< "$tags" | sed 's/ *$//')"
+          echo "Releases: ${tags:-none}; publish: $publish"
+          { echo "tags=$tags"; echo "publish=$publish"; } >> "$GITHUB_OUTPUT"
+
+      - name: Skip
+        if: steps.mode.outputs.tags == '' || (steps.mode.outputs.publish == 'true' && env.HAS_KEY != 'true')
+        run: |
+          if [ -z "${{ steps.mode.outputs.tags }}" ]; then
+            echo "::notice::There is no final v2 release yet; the apt repository was not built."
+          else
+            echo "::notice::LINUX_REPO_GPG_KEY is not set; the apt repository was not updated."
+          fi
+
+      - name: Download and check the packages
+        id: go
+        if: steps.mode.outputs.tags != '' && (steps.mode.outputs.publish != 'true' || env.HAS_KEY == 'true')
+        shell: bash
+        env:
+          TAGS: ${{ steps.mode.outputs.tags }}
+        run: |
+          set -euo pipefail
+          pool=site/apt/pool/main/c/codeshellmanager
+          mkdir -p "$pool" dl
+          for tag in $TAGS; do
+            v="${tag#v}"
+            rm -f dl/*
+            gh release download "$tag" -R "$GITHUB_REPOSITORY" -D dl \
+              -p "codeshellmanager_${v}_amd64.deb" -p "codeshellmanager_${v}_arm64.deb" \
+              -p SHA256SUMS-linux-x86_64.txt -p SHA256SUMS-linux-aarch64.txt
+            ( cd dl
+              grep " codeshellmanager_${v}_amd64.deb\$" SHA256SUMS-linux-x86_64.txt | sha256sum -c -
+              grep " codeshellmanager_${v}_arm64.deb\$" SHA256SUMS-linux-aarch64.txt | sha256sum -c - )
+            mv dl/*.deb "$pool/"
+          done
+          ls -l "$pool"
+          echo "ok=true" >> "$GITHUB_OUTPUT"
+
+      # The real key from the environment, or a throwaway one for a dry run. GNUPGHOME is a
+      # private folder of this job and is removed at the end.
+      - name: Load the signing key
+        if: steps.go.outputs.ok == 'true'
+        shell: bash
+        env:
+          PUBLISH: ${{ steps.mode.outputs.publish }}
+          GPG_KEY: ${{ secrets.LINUX_REPO_GPG_KEY }}
+        run: |
+          set -euo pipefail
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -p "$GNUPGHOME"
+          chmod 0700 "$GNUPGHOME"
+          echo "GNUPGHOME=$GNUPGHOME" >> "$GITHUB_ENV"
+          if [ "$PUBLISH" = "true" ]; then
+            printf '%s\n' "$GPG_KEY" | gpg --batch --import
+          else
+            gpg --batch --passphrase '' --quick-gen-key "CodeShellManager dry run (throwaway) <dry-run@invalid>" ed25519 sign 1d
+          fi
+          fpr="$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1 == "fpr" {print $10; exit}')"
+          [ -n "$fpr" ] || { echo "::error::no secret key was loaded"; exit 1; }
+          echo "KEY_FPR=$fpr" >> "$GITHUB_ENV"
+          echo "Signing key: $fpr"
+
+      # apt-ftparchive is in apt-utils, which the runner image does not have.
+      - name: Install apt-utils
+        if: steps.go.outputs.ok == 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends apt-utils
+          command -v apt-ftparchive
+
+      - name: Write and sign the metadata
+        if: steps.go.outputs.ok == 'true'
+        shell: bash
+        env:
+          PUBLISH: ${{ steps.mode.outputs.publish }}
+          GPG_PASSPHRASE: ${{ secrets.LINUX_REPO_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          cd site/apt
+          for arch in amd64 arm64; do
+            d="dists/stable/main/binary-$arch"
+            mkdir -p "$d"
+            apt-ftparchive --arch "$arch" packages pool > "$d/Packages"
+            gzip -9nk "$d/Packages"
+            grep -q '^Package: codeshellmanager$' "$d/Packages" || { echo "::error::no package for $arch"; exit 1; }
+          done
+          apt-ftparchive \
+            -o APT::FTPArchive::Release::Origin="umage.ai" \
+            -o APT::FTPArchive::Release::Label="CodeShellManager" \
+            -o APT::FTPArchive::Release::Suite="stable" \
+            -o APT::FTPArchive::Release::Codename="stable" \
+            -o APT::FTPArchive::Release::Architectures="amd64 arm64" \
+            -o APT::FTPArchive::Release::Components="main" \
+            -o APT::FTPArchive::Release::Description="CodeShellManager for Debian, Ubuntu and derivatives" \
+            release dists/stable > "$RUNNER_TEMP/Release"
+          mv "$RUNNER_TEMP/Release" dists/stable/Release
+          sign() {
+            if [ "$PUBLISH" = "true" ] && [ -n "$GPG_PASSPHRASE" ]; then
+              printf '%s' "$GPG_PASSPHRASE" | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 --local-user "$KEY_FPR" "$@"
+            else
+              gpg --batch --yes --pinentry-mode loopback --passphrase '' --local-user "$KEY_FPR" "$@"
+            fi
+          }
+          sign --digest-algo SHA512 --clearsign -o dists/stable/InRelease dists/stable/Release
+          sign --digest-algo SHA512 --armor --detach-sign -o dists/stable/Release.gpg dists/stable/Release
+          gpg --batch --export "$KEY_FPR" > codeshellmanager.gpg
+          gpg --batch --armor --export "$KEY_FPR" > codeshellmanager.asc
+          gpgv --keyring ./codeshellmanager.gpg dists/stable/InRelease
+          cat dists/stable/Release
+
+      - name: Write the instructions page
+        if: steps.go.outputs.ok == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          fpr_spaced="$(sed -E 's/(.{4})/\1 /g; s/ $//' <<< "$KEY_FPR")"
+          cat > site/index.html <<EOF
+          <!DOCTYPE html>
+          <html lang="en"><head><meta charset="utf-8"><title>CodeShellManager packages</title>
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <style>body{font:16px/1.5 system-ui,sans-serif;max-width:46rem;margin:2rem auto;padding:0 1rem}pre{background:#f4f4f4;padding:.75rem;overflow-x:auto}</style>
+          </head><body>
+          <h1>CodeShellManager packages</h1>
+          <p>The apt repository for <a href="https://github.com/umage-ai/CodeShellManager">CodeShellManager</a>
+          on Debian, Ubuntu and their derivatives (amd64 and arm64). Add it once, then <code>apt upgrade</code>
+          keeps the app up to date.</p>
+          <pre>curl -fsSL ${SITE_URL}/apt/codeshellmanager.gpg | sudo tee /usr/share/keyrings/codeshellmanager.gpg &gt; /dev/null
+          echo "deb [signed-by=/usr/share/keyrings/codeshellmanager.gpg] ${SITE_URL}/apt stable main" | sudo tee /etc/apt/sources.list.d/codeshellmanager.list
+          sudo apt update
+          sudo apt install codeshellmanager</pre>
+          <p>Signing key fingerprint: <code>${fpr_spaced}</code></p>
+          <p>Other platforms and packages: <a href="https://github.com/umage-ai/CodeShellManager#installation">installation</a>.</p>
+          </body></html>
+          EOF
+          touch site/.nojekyll
+
+      # A clean Debian installs the package from the new repository, with apt checking the
+      # signature against the published key: what users will run.
+      - name: Install from the repository in a clean Debian
+        if: steps.go.outputs.ok == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD/site/apt:/repo:ro" debian:stable-slim bash -euo pipefail -c '
+            cp /repo/codeshellmanager.gpg /usr/share/keyrings/codeshellmanager.gpg
+            echo "deb [signed-by=/usr/share/keyrings/codeshellmanager.gpg] file:/repo stable main" > /etc/apt/sources.list.d/codeshellmanager.list
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends codeshellmanager
+            dpkg -s codeshellmanager | grep -E "^(Package|Version|Status):"
+            test -x /usr/bin/csm && test -x /usr/bin/codeshell
+            for b in /usr/lib/codeshellmanager/codeshell /usr/lib/codeshellmanager/csm; do if ldd "$b" | grep "not found"; then echo "missing libraries for $b"; exit 1; fi; done'
+
+      - name: Remove the signing key from the runner
+        if: always()
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/gnupg"
+
+      - name: Upload the site (Pages)
+        if: steps.go.outputs.ok == 'true' && steps.mode.outputs.publish == 'true'
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site
+
+      - name: Upload the site (dry run)
+        if: steps.go.outputs.ok == 'true' && steps.mode.outputs.publish != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: apt-repository-dry-run
+          path: site
+          retention-days: 3
+          include-hidden-files: true
+
+      - name: Done
+        id: done
+        if: steps.go.outputs.ok == 'true'
+        run: echo "built=true" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    needs: build
+    if: needs.build.outputs.built == 'true' && needs.build.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    permissions:
+      pages: write      # deploy to GitHub Pages
+      id-token: write   # the Pages deployment's OIDC token
+    steps:
+      - name: Check that GitHub Pages is on
+        id: pages
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if build_type="$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type 2>/dev/null)" && [ "$build_type" = "workflow" ]; then
+            echo "on=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::GitHub Pages is not set to deploy from GitHub Actions (Settings > Pages > Source); the apt repository was built and signed but not published."
+          fi
+
+      - name: Deploy
+        id: deploy
+        if: steps.pages.outputs.on == 'true'
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
