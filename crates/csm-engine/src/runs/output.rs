@@ -10,17 +10,33 @@ use std::sync::{Arc, Mutex, PoisonError};
 /// The output kept per run (`RunInstance.MaxBufferChars` in the WPF app: about 1 MB).
 pub const MAX_OUTPUT_BYTES: usize = 1_000_000;
 
+/// How far the kept text may start into the buffer before the dropped head is removed: the
+/// buffer grows to about 1.5 MB and is then cut back, rather than every chunk past 1 MB moving
+/// the whole megabyte.
+const COMPACT_AT: usize = MAX_OUTPUT_BYTES / 2;
+
 /// The longest incomplete escape sequence carried over to the next chunk; anything longer is
 /// not a sequence that will complete, and is flushed as text.
 const MAX_CARRY: usize = 256;
 
 #[derive(Default)]
 struct Buf {
+    /// The kept text is `text[start..]` (at most [`MAX_OUTPUT_BYTES`]); what is before `start`
+    /// was dropped and is removed once it passes [`COMPACT_AT`].
     text: String,
+    start: usize,
     /// Bytes of an incomplete UTF-8 character at the end of the last chunk.
     utf8: Vec<u8>,
     /// An escape sequence the last chunk ended inside.
     esc: String,
+    /// Times the dropped head was removed (tests).
+    compactions: u64,
+}
+
+impl Buf {
+    fn kept(&self) -> &str {
+        self.text.get(self.start..).unwrap_or("")
+    }
 }
 
 /// The shared buffer. Cheap to clone through an `Arc`.
@@ -42,23 +58,30 @@ impl RunOutput {
     /// Raw PTY bytes.
     pub fn append_bytes(&self, bytes: &[u8]) {
         let mut b = self.lock();
-        let mut raw = std::mem::take(&mut b.utf8);
-        raw.extend_from_slice(bytes);
-        let (text, rest) = split_utf8(&raw);
+        // A character cut by the last chunk is completed by this one.
+        let joined;
+        let raw: &[u8] = if b.utf8.is_empty() {
+            bytes
+        } else {
+            let mut v = std::mem::take(&mut b.utf8);
+            v.extend_from_slice(bytes);
+            joined = v;
+            &joined
+        };
+        let (text, rest) = split_utf8(raw);
         b.utf8 = rest.to_vec();
         let mut s = std::mem::take(&mut b.esc);
         s.push_str(&text);
         // Hold back an escape sequence the chunk ended inside.
         if let Some(i) = s.rfind('\u{1b}') {
             let tail = s.get(i..).unwrap_or("");
-            let complete = csm_core::alert_detector::strip_ansi(tail) != tail || tail.contains('\u{7}');
-            if !complete && tail.len() <= MAX_CARRY {
+            if tail.len() <= MAX_CARRY && !(csm_core::alert_detector::strip_ansi(tail) != tail || tail.contains('\u{7}')) {
                 b.esc = tail.to_owned();
                 s.truncate(i);
             }
         }
-        let clean = normalise(&csm_core::alert_detector::strip_ansi(&s));
-        push_capped(&mut b.text, &clean);
+        let clean = csm_core::alert_detector::strip_ansi(&s);
+        push_normalised(&mut b, &clean);
         drop(b);
         self.generation.fetch_add(1, Ordering::AcqRel);
     }
@@ -66,23 +89,25 @@ impl RunOutput {
     /// App-authored text ("Cannot start: …").
     pub fn append_text(&self, text: &str) {
         let mut b = self.lock();
-        push_capped(&mut b.text, text);
+        b.text.push_str(text);
+        cap(&mut b);
         drop(b);
         self.generation.fetch_add(1, Ordering::AcqRel);
     }
 
     pub fn text(&self) -> String {
-        self.lock().text.clone()
+        self.lock().kept().to_owned()
     }
 
     /// The last `max_bytes` of the text (cut at a line start when one is near).
     pub fn tail(&self, max_bytes: usize) -> String {
         let b = self.lock();
-        tail_of(&b.text, max_bytes).to_owned()
+        tail_of(b.kept(), max_bytes).to_owned()
     }
 
     pub fn len(&self) -> usize {
-        self.lock().text.len()
+        let b = self.lock();
+        b.text.len() - b.start
     }
 
     pub fn is_empty(&self) -> bool {
@@ -118,20 +143,28 @@ fn split_utf8(raw: &[u8]) -> (String, &[u8]) {
     (String::from_utf8_lossy(head).into_owned(), rest)
 }
 
-/// `\r\n` → `\n`; a lone `\r` (a progress line redrawing itself) is dropped; other C0 controls
-/// except tab and newline are removed.
-fn normalise(s: &str) -> String {
-    s.replace("\r\n", "\n").chars().filter(|c| *c == '\n' || *c == '\t' || !c.is_control()).collect()
+/// Appends `s` normalised: `\r\n` → `\n`; a lone `\r` (a progress line redrawing itself) is
+/// dropped; other C0 controls except tab and newline are removed. (`\r` is a control, so all
+/// three are one filter.) Then caps the kept text.
+fn push_normalised(b: &mut Buf, s: &str) {
+    b.text.extend(s.chars().filter(|c| *c == '\n' || *c == '\t' || !c.is_control()));
+    cap(b);
 }
 
-fn push_capped(text: &mut String, add: &str) {
-    text.push_str(add);
-    if text.len() > MAX_OUTPUT_BYTES {
-        let mut cut = text.len() - MAX_OUTPUT_BYTES;
-        while !text.is_char_boundary(cut) {
+/// Keeps the last [`MAX_OUTPUT_BYTES`] (from a character boundary); removes the dropped head only
+/// once it passes [`COMPACT_AT`].
+fn cap(b: &mut Buf) {
+    if b.text.len() - b.start > MAX_OUTPUT_BYTES {
+        let mut cut = b.text.len() - MAX_OUTPUT_BYTES;
+        while !b.text.is_char_boundary(cut) {
             cut += 1;
         }
-        text.drain(..cut);
+        b.start = cut;
+    }
+    if b.start > COMPACT_AT {
+        b.text.drain(..b.start);
+        b.start = 0;
+        b.compactions += 1;
     }
 }
 
@@ -220,6 +253,108 @@ mod tests {
         assert!(t.ends_with("END"));
         assert_eq!(o.tail(10), "END");
         assert!(o.tail(1004).starts_with('x'));
+    }
+
+    /// The buffer as it was: cut to 1 MB on every append past it.
+    #[derive(Default)]
+    struct Before {
+        text: String,
+        utf8: Vec<u8>,
+        esc: String,
+        drains: u64,
+    }
+
+    impl Before {
+        fn push_capped(&mut self, add: &str) {
+            self.text.push_str(add);
+            if self.text.len() > MAX_OUTPUT_BYTES {
+                let mut cut = self.text.len() - MAX_OUTPUT_BYTES;
+                while !self.text.is_char_boundary(cut) {
+                    cut += 1;
+                }
+                self.text.drain(..cut);
+                self.drains += 1;
+            }
+        }
+
+        fn append_bytes(&mut self, bytes: &[u8]) {
+            let mut raw = std::mem::take(&mut self.utf8);
+            raw.extend_from_slice(bytes);
+            let (text, rest) = split_utf8(&raw);
+            self.utf8 = rest.to_vec();
+            let mut s = std::mem::take(&mut self.esc);
+            s.push_str(&text);
+            if let Some(i) = s.rfind('\u{1b}') {
+                let tail = s.get(i..).unwrap_or("");
+                let complete = csm_core::alert_detector::strip_ansi(tail) != tail || tail.contains('\u{7}');
+                if !complete && tail.len() <= MAX_CARRY {
+                    self.esc = tail.to_owned();
+                    s.truncate(i);
+                }
+            }
+            let clean: String = csm_core::alert_detector::strip_ansi(&s)
+                .replace("\r\n", "\n")
+                .chars()
+                .filter(|c| *c == '\n' || *c == '\t' || !c.is_control())
+                .collect();
+            self.push_capped(&clean);
+        }
+    }
+
+    /// Past the cap, the kept text is what it was, chunk for chunk, and the head is removed a
+    /// few times instead of on every chunk.
+    #[test]
+    fn the_cap_keeps_the_same_text_and_moves_it_rarely() {
+        let o = RunOutput::new();
+        let mut before = Before::default();
+        let long = b"a longer line of output \x1b[32mgreen\x1b[0m and some more text after it\r\n".repeat(8);
+        let pieces: [&[u8]; 9] =
+            [&long, b"caf\xC3", b"\xA9 ", b"\x1b[", b"1m bold", b"\rprogress 50%", "\u{1F600}".as_bytes(), b"\t\x07\n", b"\x1b]0;t\x07x"];
+        let mut seed: u64 = 7;
+        for i in 0..60_000 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let p = pieces[((seed >> 33) % pieces.len() as u64) as usize];
+            o.append_bytes(p);
+            before.append_bytes(p);
+            if i % 5000 == 0 {
+                o.append_text("[app]");
+                before.push_capped("[app]");
+            }
+            if i % 997 == 0 {
+                assert_eq!(o.text(), before.text, "after chunk {i}");
+            }
+        }
+        assert_eq!(o.text(), before.text);
+        assert_eq!(o.len(), before.text.len());
+        assert_eq!(o.tail(500), tail_of(&before.text, 500));
+        let compactions = o.lock().compactions;
+        eprintln!("60000 chunks: the old buffer moved its head {} times, the new one {compactions}", before.drains);
+        assert!(before.drains > 1000 && compactions < before.drains / 100, "{} vs {compactions}", before.drains);
+    }
+
+    /// `cargo test -p csm-engine --release --lib run_output_bench -- --ignored --nocapture`
+    #[test]
+    #[ignore = "timing, release mode"]
+    fn run_output_bench() {
+        // Small chunks into a full buffer: what a chatty build prints.
+        let fill = b"x".repeat(MAX_OUTPUT_BYTES);
+        let chunk = b"\x1b[32mcompiling\x1b[0m crate number 12345\r\n";
+        let n = 20_000;
+        let mut before = Before::default();
+        before.append_bytes(&fill);
+        let t = std::time::Instant::now();
+        for _ in 0..n {
+            before.append_bytes(chunk);
+        }
+        let old = t.elapsed();
+        let o = RunOutput::new();
+        o.append_bytes(&fill);
+        let t = std::time::Instant::now();
+        for _ in 0..n {
+            o.append_bytes(chunk);
+        }
+        let new = t.elapsed();
+        eprintln!("{n} chunks of {} bytes: before {old:?}, now {new:?}", chunk.len());
     }
 
     #[test]
