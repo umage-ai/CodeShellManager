@@ -217,13 +217,30 @@ impl Link {
         self.send_frame(&Frame::Control(msg))
     }
 
-    /// A goodbye, if the writer is free (a writer stuck on a dead peer is cut by `close`).
+    /// A goodbye, if the writer is free within a few milliseconds (a writer busy with one frame, a
+    /// snapshot delta that went out at the same moment, finishes by then; one stuck on a dead peer
+    /// is cut by `close`). Without the goodbye a revoked device only sees a silent close, and
+    /// retries until a streak of them counts as a refusal.
     pub(crate) fn try_bye(&self, reason: ByeReason) {
         if self.is_closed() {
             return;
         }
         let Ok(plains) = Frame::Control(Msg::Bye { reason }).encode() else { return };
-        if let Ok(mut w) = self.writer.try_lock() {
+        let mut writer = None;
+        for _ in 0..25 {
+            match self.writer.try_lock() {
+                Ok(w) => {
+                    writer = Some(w);
+                    break;
+                }
+                Err(std::sync::TryLockError::Poisoned(p)) => {
+                    writer = Some(p.into_inner());
+                    break;
+                }
+                Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_millis(2)),
+            }
+        }
+        if let Some(mut w) = writer {
             for p in &plains {
                 if self.write_one(&mut w, p, false).is_err() {
                     break;
