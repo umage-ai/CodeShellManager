@@ -18,24 +18,25 @@
     <projectSourceUrl>https://github.com/umage-ai/CodeShellManager</projectSourceUrl>
     <docsUrl>https://github.com/umage-ai/CodeShellManager#readme</docsUrl>
     <bugTrackerUrl>https://github.com/umage-ai/CodeShellManager/issues</bugTrackerUrl>
-    <tags>codeshellmanager terminal claude claude-code wpf conpty xterm ai coding-agent admin</tags>
+    <tags>codeshellmanager terminal claude claude-code conpty mcp ai coding-agent admin</tags>
     <summary>Multi-terminal host for Claude Code and other CLI coding agents on Windows.</summary>
     <description><![CDATA[
-**CodeShellManager** is a Windows desktop app for running multiple AI coding agents side-by-side — Claude Code, Codex, GitHub Copilot, or any CLI tool — in a tabbed and grid-layout terminal host. Built with WPF, xterm.js, and Windows ConPTY for full pseudo-terminal fidelity.
+**CodeShellManager** is a desktop app for running many AI coding agents side by side: Claude Code, Codex, GitHub Copilot, or any CLI tool, in one window of terminal panes over Windows ConPTY.
+
+Version 2 is a rewrite in Rust. It upgrades an installed CodeShellManager 0.x in place and, on first start, brings over its sessions (asleep), groups and project notes; the old data folder is left untouched.
 
 ## Features
 
-* Multi-terminal grid — up to 18 sessions simultaneously in configurable layouts
-* Sleep & wake — park sessions without losing them
-* Full-text search across every session, ever (SQLite FTS5)
-* Per-project notepad, alert detection, git status, session rename, auto-resume
-* SSH remote sessions, session history, configurable launch commands
-* Tray icon with balloon notifications
+* Many terminal sessions in tiled, side-by-side and floating layouts, grouped by project
+* Sleep and wake: park sessions without losing them; sessions are restored on start
+* Full-text search across session output, per-project notes, git status and worktrees
+* Alerts when a session needs you, as Windows notifications and in the tray
+* The `csm` command-line tool and an MCP server (`csm mcp`) that let agents drive the app
+* WSL and SSH sessions, configurable launch commands, Open with
 
 ## Requirements
 
-* Windows 10 (1903+) or Windows 11
-* [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) (pre-installed on Windows 11)
+* Windows 10 or Windows 11, x64
 
 ## License
 

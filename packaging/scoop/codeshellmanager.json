@@ -1,0 +1,36 @@
+{
+    "version": "2.0.0",
+    "description": "Terminal session manager for Claude Code and other coding CLIs, with the csm CLI and MCP server",
+    "homepage": "https://github.com/umage-ai/CodeShellManager",
+    "license": "MIT",
+    "notes": [
+        "Start CodeShellManager from the Start menu (Scoop Apps) or with `codeshell`.",
+        "Settings and sessions live in %APPDATA%\\CodeShellManager2, not in the Scoop folder."
+    ],
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/umage-ai/CodeShellManager/releases/download/v2.0.0/CodeShellManager-2.0.0-win-x64.zip",
+            "hash": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+    },
+    "bin": [
+        "csm.exe",
+        "codeshell.exe"
+    ],
+    "shortcuts": [
+        [
+            "codeshell.exe",
+            "CodeShellManager"
+        ]
+    ],
+    "checkver": {
+        "github": "https://github.com/umage-ai/CodeShellManager"
+    },
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/umage-ai/CodeShellManager/releases/download/v$version/CodeShellManager-$version-win-x64.zip"
+            }
+        }
+    }
+}

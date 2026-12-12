@@ -1,76 +1,174 @@
-name: Release (v2 beta)
+name: Release (Windows)
 
-# CodeShellManager 2: build, sign and package the Rust app.
+# CodeShellManager (version 2, the Rust app): build, sign and package the Windows release.
+# Linux and macOS packages are built by their own workflow file; this one is Windows only.
+# docs/release.md is the checklist and explains every identity the installer carries.
 #
-#   - A `v2.*` tag (e.g. v2.0.0-beta.1) on the v2 branch: signed exes, a signed MSI and a
-#     portable zip, published as a GitHub PRE-release. Tags are created by hand, and only when
-#     Allan says so (see CLAUDE.md, "Releases").
-#   - workflow_dispatch: a dry run. Same build and packaging, unsigned, uploaded as a workflow
-#     artifact; no release is created. Use it to check the packaging before tagging.
+# Two install channels (installer/CodeShellManager2.wxs):
 #
-# The WPF app's CI / Release (build.yml on main) also matches `v*.*.*` tags, but a tag runs the
-# workflow files of the commit it points at, and the v2 branch has no build.yml.
+#   - stable: THE CodeShellManager. The MSI carries the WPF app's UpgradeCode, name and folder,
+#     so it major-upgrades an installed WPF CodeShellManager (0.x) in place, and removes a
+#     CodeShellManager Beta install. Release candidates and final releases use it.
+#   - beta:   "CodeShellManager Beta", installed BESIDE the WPF app (its own UpgradeCode,
+#     folder and app id). `-beta.N` tags use it.
 #
-# Betas go to GitHub only: nothing here submits to winget or Chocolatey.
+# Triggers:
+#   - A tag `vMAJOR.MINOR.PATCH[-beta.N|-rc.N]` with MAJOR >= 2 (v2.0.0-beta.4, v2.0.0-rc.1,
+#     v2.0.0): signed exes, a signed MSI and a portable zip, published as a GitHub release: a
+#     PRE-release for -beta/-rc, otherwise a normal release, marked "latest" only when it is the
+#     highest final version released (what the WPF app's update check reads, and what winget.yml /
+#     chocolatey.yml publish). Tags are created by hand, and only when Allan says so (see
+#     CLAUDE.md, "Releases").
+#   - workflow_dispatch: a dry run. Same build and packaging for the chosen channel, SIGNED when
+#     the signing secrets below are readable without an environment (unsigned otherwise),
+#     uploaded as a workflow artifact; no release is created.
 #
-# A copy of this file sits on main (the WPF line) only because GitHub dispatches a workflow
-# only if it exists on the default branch. Run it with `--ref v2`; the job refuses any other ref.
+# A tag runs the workflow files of the commit it points at, so a v2 tag on a v2 commit never
+# runs the WPF app's build.yml (which main keeps until v2 is merged into it).
 #
-# Signing uses the repo's Azure Trusted Signing secrets (same as the WPF release):
+# Until v2 is merged, a copy of this file sits on main (the WPF line) only because GitHub
+# dispatches a workflow only if it exists on the default branch. Run it with `--ref v2`.
+#
+# Three jobs, so that no signing secret is ever on a runner that compiled anything (SEC-91):
+#   build    checks out, compiles (cargo, cargo-about, build scripts of every crate), stages the
+#            files and uploads them UNSIGNED as an artifact. It holds no secret.
+#   sign     a fresh runner in the `release-signing` environment (tags only). It never runs
+#            cargo or anything from the build: it downloads the staged files, signs our exes,
+#            zips them, builds the MSI with WiX (a sparse checkout of installer/ and the icon:
+#            WiX compiles the .wxs, it runs no crate or repository code), signs and verifies it.
+#   release  creates the GitHub release from the signed files (contents: write, no other secret).
+#
+# Signing uses the Azure Trusted Signing secrets (same names as the WPF release):
 #   AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET,
 #   AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT, AZURE_SIGNING_PROFILE
+# kept in the `release-signing` environment (docs/release.md, "Manual hardening"; until that
+# environment holds them, the repository secrets are used). ANY tag build (beta, rc or final)
+# refuses to publish unsigned: it fails when one of the six is missing. Every third-party action
+# is pinned to a full commit SHA (tag in the trailing comment; Dependabot keeps them current). No
+# job restores a build cache: the build's output is what gets signed, so nothing but the
+# checked-out source and the pinned downloads may reach it.
 
 on:
   push:
-    tags: ['v2.*']
+    # MAJOR >= 2 only, the same rule as release-v2-unix.yml (the Versions step checks it again).
+    tags: ['v[2-9].*.*', 'v[1-9][0-9]+.*.*']
   workflow_dispatch:
+    inputs:
+      channel:
+        description: 'Install channel of the dry-run MSI (stable upgrades an installed WPF CodeShellManager)'
+        required: true
+        default: beta
+        type: choice
+        options: [beta, stable]
 
 permissions:
-  contents: write   # create the GitHub Release
+  contents: read   # the release job alone gets contents: write
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  release:
-    # Only the v2 branch or a v2.* tag holds the Rust app (main is the WPF app).
-    if: github.ref == 'refs/heads/v2' || startsWith(github.ref, 'refs/tags/v2.')
+  # ── Build: compile and stage, unsigned, no secrets ──────────────────────────────────────
+  build:
+    # A tag (the Versions step refuses anything below 2.0.0), or a dry run from v2 or main.
+    if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/v2' || github.ref == 'refs/heads/main'
     runs-on: windows-latest
     env:
-      HAS_SIGNING: ${{ secrets.AZURE_TENANT_ID != '' }}
-      IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v2.') }}
+      IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    outputs:
+      semver: ${{ steps.ver.outputs.semver }}
+      msi: ${{ steps.ver.outputs.msi }}
+      order: ${{ steps.ver.outputs.order }}
+      channel: ${{ steps.ver.outputs.channel }}
+      aumid: ${{ steps.ver.outputs.aumid }}
+      prerelease: ${{ steps.ver.outputs.prerelease }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@stable
+      # The gate's toolchain (see ci.yml). Pinned to a commit of the action's master branch (it
+      # has no release tags to pin by); the toolchain is the input.
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: "1.97"
 
-      - uses: Swatinem/rust-cache@v2
+      # No Swatinem/rust-cache here: this job's output is what the sign job signs, and a restored
+      # cache is attacker-reachable input to those exes.
 
-      # ── Versions ────────────────────────────────────────────────────────────
-      # semver (Cargo, file names): 2.0.0-beta.3
-      # MSI ProductVersion must be numeric: 2.0.0.3 (beta.N -> N, rc.N -> 100+N, final -> 1000).
-      # MSI compares only the first three fields, so MajorUpgrade allows same-version upgrades.
+      # ── Versions and channel ────────────────────────────────────────────────
+      # semver (Cargo, file names, winget, Chocolatey): 2.0.0-beta.3, 2.0.0-rc.1, 2.0.0
+      # MSI ProductVersion must be numeric. Pre-releases: 2.0.0.N (beta.N -> N, rc.N -> 100+N,
+      # dev -> 0). A final release is exactly MAJOR.MINOR.PATCH, as the WPF app's MSIs were, so
+      # Add/Remove Programs shows the version winget and Chocolatey publish. MSI compares only
+      # the first three fields, so MajorUpgrade allows same-version upgrades.
+      # Build order (SEC-48): because of that, the MSI also carries an integer BUILD ORDER that the
+      # installer records and checks, so an older build cannot silently replace a newer one:
+      #   order = major*10^7 + minor*10^5 + patch*10^3 + stage*100 + N
+      #   stage: beta 1, rc 2, final 3 (N = 0 for a final), N 1..99, major/minor/patch 0..99.
+      #   Always below 10^9, well under 2^31-1 (MSI conditions compare 32-bit signed integers).
+      #   2.0.0-beta.5 -> 20000105, 2.0.0-rc.1 -> 20000201, 2.0.0 -> 20000300,
+      #   2.0.1-beta.1 -> 20001101. A dev build gets 0: it neither checks nor records.
+      # Channel: -beta.N -> beta; -rc.N and final -> stable; a dry run -> the chosen input.
+      # The tag name is untrusted input: it reaches the script only through the environment and is
+      # validated with a strict ASCII regex before any other use (never a workflow expression inside a script).
       - name: Versions
         id: ver
         shell: pwsh
+        env:
+          DISPATCH_CHANNEL: ${{ inputs.channel }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
         run: |
-          if ($env:IS_TAG -eq 'true') { $semver = '${{ github.ref_name }}'.TrimStart('v') }
-          else { $semver = "2.0.0-dev.${{ github.run_number }}" }
-          if ($semver -notmatch '^(\d+)\.(\d+)\.(\d+)(?:-(beta|rc|dev)\.(\d+))?$') {
-            throw "Tag version '$semver' is not MAJOR.MINOR.PATCH[-beta.N|-rc.N]"
+          if ($env:IS_TAG -eq 'true') {
+            if ($env:REF_NAME -notmatch '^v([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,5}(?:-(?:beta|rc)\.[0-9]{1,5})?)\z') {
+              throw 'The tag is not vMAJOR.MINOR.PATCH[-beta.N|-rc.N] (plain ASCII digits)'
+            }
+            $semver = $Matches[1]
+          } else {
+            if ($env:RUN_NUMBER -notmatch '^[0-9]{1,5}\z') { throw 'run number out of range' }
+            $semver = "2.0.0-dev.$($env:RUN_NUMBER)"
           }
-          $base = "$($Matches[1]).$($Matches[2]).$($Matches[3])"
-          $n = switch ($Matches[4]) { 'beta' { [int]$Matches[5] } 'rc' { 100 + [int]$Matches[5] } 'dev' { 0 } default { 1000 } }
-          "semver=$semver"      | Out-File $env:GITHUB_OUTPUT -Append
-          "msi=$base.$n"        | Out-File $env:GITHUB_OUTPUT -Append
-          Write-Host "semver $semver, MSI $base.$n"
+          if ($semver -notmatch '^([0-9]+)\.([0-9]+)\.([0-9]+)(?:-(beta|rc|dev)\.([0-9]+))?\z') { throw 'version did not parse' }
+          $major = [int]$Matches[1]; $minor = [int]$Matches[2]; $patch = [int]$Matches[3]
+          $kind = $Matches[4]
+          if ($major -lt 2) { throw "Tag version '$semver' is below 2.0.0: the WPF app's tags are not built here" }
+          if ($major -gt 255 -or $minor -gt 255 -or $patch -gt 65535) { throw 'version field out of MSI range' }
+          if ($kind -ne 'dev' -and ($major -gt 99 -or $minor -gt 99 -or $patch -gt 99)) { throw 'version field above 99: the build-order encoding (docs/release.md) has two digits each' }
+          $base = "$major.$minor.$patch"
+          if ($kind) {
+            $n = [int]$Matches[5]
+            if ($n -lt 1 -or $n -gt 65535) { throw "pre-release number $n out of range 1..65535" }
+            # The pre-release number stays in the 4th field (2.0.0.N), as before. MSI ignores that
+            # field; the build order below is what stops an older pre-release replacing a newer one.
+            $msi = switch ($kind) { 'beta' { "$base.$n" } 'rc' { "$base.$(100 + $n)" } default { "$base.0" } }
+          } else { $msi = $base }
+          # Build order (see the comment above). Dev builds: 0 = no check, no record.
+          $stage = switch ($kind) { 'beta' { 1 } 'rc' { 2 } 'dev' { 0 } default { 3 } }
+          if (($kind -eq 'beta' -or $kind -eq 'rc') -and ($n -lt 1 -or $n -gt 99)) { throw "pre-release number $n out of range 1..99 (build-order encoding)" }
+          $nn = if ($kind -eq 'beta' -or $kind -eq 'rc') { $n } else { 0 }
+          $order = if ($kind -eq 'dev') { 0 } else { $major * 10000000 + $minor * 100000 + $patch * 1000 + $stage * 100 + $nn }
+          if ($order -lt 0 -or $order -ge 1000000000) { throw 'build order out of range' }
+          $channel = switch ($kind) { 'beta' { 'beta' } 'dev' { $env:DISPATCH_CHANNEL } default { 'stable' } }
+          if ($channel -notin 'beta', 'stable') { throw 'unknown channel' }
+          $aumid = if ($channel -eq 'stable') { 'UmageAI.CodeShellManager' } else { 'UmageAI.CodeShellManager.Beta' }
+          $prerelease = if ($kind) { 'true' } else { 'false' }
+          "semver=$semver"         | Out-File $env:GITHUB_OUTPUT -Append
+          "msi=$msi"               | Out-File $env:GITHUB_OUTPUT -Append
+          "order=$order"           | Out-File $env:GITHUB_OUTPUT -Append
+          "channel=$channel"       | Out-File $env:GITHUB_OUTPUT -Append
+          "aumid=$aumid"           | Out-File $env:GITHUB_OUTPUT -Append
+          "prerelease=$prerelease" | Out-File $env:GITHUB_OUTPUT -Append
+          Write-Host "semver $semver, MSI $msi, build order $order, channel $channel, pre-release $prerelease"
 
       # The exe reports the release's version (About, `csm app-info`).
       - name: Stamp the workspace version
         shell: pwsh
+        env:
+          SEMVER: ${{ steps.ver.outputs.semver }}
         run: |
           $toml = Get-Content Cargo.toml -Raw
-          $new = [regex]::Replace($toml, '(?m)^version = "[^"]*"', 'version = "${{ steps.ver.outputs.semver }}"', 1)
+          $new = [regex]::Replace($toml, '(?m)^version = "[^"]*"', "version = ""$env:SEMVER""", 1)
           if ($new -eq $toml) { throw 'workspace version line not found in Cargo.toml' }
           Set-Content Cargo.toml $new -NoNewline
 
@@ -78,19 +176,60 @@ jobs:
         shell: pwsh
         run: ./scripts/get-conpty.ps1
 
+      # The channel is compiled in (csm_core::channel): a beta has its own data folders
+      # (CodeShellManager2-Beta) and IPC app id (codeshell-beta). Unset means stable.
+      # The C runtime is linked statically by .cargo/config.toml: never set RUSTFLAGS here, it
+      # would replace that setting (the Stage step checks the exes).
       - name: Build
-        run: cargo build --release -p codeshell -p csm-cli
+        env:
+          CSM_CHANNEL: ${{ steps.ver.outputs.channel }}
+        run: cargo build --release -p codeshell -p csm-cli -p csm-session-summary -p csm-review
+
+      # The third-party licence bundle (about.toml / about.hbs), shipped beside the exes in the
+      # MSI and the zip. It fails on a licence about.toml does not accept.
+      # Pinned to an exact version and built from source with its lockfile (not a prebuilt binary
+      # fetched by a third-party action).
+      - name: Install cargo-about
+        run: cargo install cargo-about --locked --version 0.9.3 --features cli
+
+      - name: Third-party licences
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force publish | Out-Null
+          # The command about.toml documents (the whole workspace: a superset of what ships).
+          cargo about generate about.hbs -o publish/THIRD-PARTY-LICENSES.html
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       # ── Stage the files the MSI and the zip ship ─────────────────────────────
       - name: Stage
+        id: stage
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force publish, dist | Out-Null
-          foreach ($f in 'codeshell.exe', 'csm.exe', 'conpty.dll', 'OpenConsole.exe') {
+          # Our own exes: these are signed and verified.
+          $ours = @('codeshell.exe', 'csm.exe', 'csm-session-summary.exe', 'csm-review.exe')
+          foreach ($f in $ours + @('conpty.dll', 'OpenConsole.exe')) {
             $p = "target/release/$f"
             if (-not (Test-Path $p)) { throw "missing from the build: $f" }
             Copy-Item $p publish/
           }
+          # The MSI's CloseRunningApp helper (installer/CodeShellManager2.wxs): carried in the MSI's
+          # Binary table only, never installed and not in the zip, so it is staged apart from
+          # publish/. Signed and verified like our other exes.
+          New-Item -ItemType Directory -Force msi-helper | Out-Null
+          $helper = 'csm-installer-close.exe'
+          if (-not (Test-Path "target/release/$helper")) { throw "missing from the build: $helper" }
+          Copy-Item "target/release/$helper" msi-helper/
+          # Sample add-ons (disabled until the person installs and enables them). They sit under
+          # samples/addons beside the exes: the app copies them on "Install samples".
+          $samples = @('codex-cli', 'copilot-cli', 'gemini-cli', 'opencode', 'review', 'session-summary', 'themes', 'theme-fun')
+          foreach ($s in $samples) {
+            New-Item -ItemType Directory -Force "publish/samples/addons/$s" | Out-Null
+            Copy-Item "samples/addons/$s/addon.toml" "publish/samples/addons/$s/"
+          }
+          # A sample's font files (a theme add-on's fonts/ folder) ride along with their licences.
+          New-Item -ItemType Directory -Force "publish/samples/addons/theme-fun/fonts" | Out-Null
+          Copy-Item "samples/addons/theme-fun/fonts/*" "publish/samples/addons/theme-fun/fonts/"
           # The bundled ConPTY must be Microsoft's, unmodified (it is never re-signed by us).
           foreach ($f in 'conpty.dll', 'OpenConsole.exe') {
             $sig = Get-AuthenticodeSignature "publish/$f"
@@ -98,16 +237,126 @@ jobs:
               throw "Bundled ConPTY file $f is not validly Microsoft-signed ($($sig.Status))."
             }
           }
+          # The app must be a GUI program (no console window opens with it) and the CLI a console
+          # program (its output must reach the terminal). The sample plugin is a console program too
+          # (it talks over stdin/stdout pipes); the plugin host starts it with CREATE_NO_WINDOW, so
+          # no window flashes. The MSI's close helper is a GUI program: a console one flashes a
+          # console window while the installer runs it.
+          # PE optional header field Subsystem: 2 = Windows GUI, 3 = console.
+          $subsystems = @(@('publish/codeshell.exe', 2), @('publish/csm.exe', 3), @('publish/csm-session-summary.exe', 3), @('publish/csm-review.exe', 3), @("msi-helper/$helper", 2))
+          foreach ($pair in $subsystems) {
+            $b = [System.IO.File]::ReadAllBytes($pair[0])
+            $pe = [BitConverter]::ToInt32($b, 0x3C)
+            $subsystem = [BitConverter]::ToUInt16($b, $pe + 24 + 68)
+            if ($subsystem -ne $pair[1]) { throw "$($pair[0]) has PE subsystem $subsystem, expected $($pair[1])" }
+          }
+          # Our exes link the C runtime statically (.cargo/config.toml, `crt-static`): a Windows
+          # without the Visual C++ Redistributable must start them, and the MSI's installer-close
+          # custom action runs csm-installer-close.exe before anything is installed. A RUSTFLAGS
+          # variable would silently replace that setting, so the name of a runtime DLL anywhere in
+          # an exe (its import table holds them as plain ASCII) fails the build.
+          $signed = @($ours | ForEach-Object { "publish\$_" }) + @("msi-helper\$helper")
+          foreach ($f in $signed) {
+            $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($f))
+            if ($text -match '(?i)vcruntime1[0-9]{2}|msvcp1[0-9]{2}|api-ms-win-crt-') {
+              throw "$f needs the Visual C++ runtime ($($Matches[0])): it must link it statically (.cargo/config.toml)"
+            }
+          }
           # Every staged file must be in the installer (a file left out ships only in the zip).
           $wxs = Get-Content installer/CodeShellManager2.wxs -Raw
-          foreach ($f in 'codeshell.exe', 'csm.exe', 'conpty.dll', 'OpenConsole.exe', 'codeshell.aumid') {
+          $staged = $ours + @('conpty.dll', 'OpenConsole.exe', 'codeshell.aumid', 'THIRD-PARTY-LICENSES.html')
+          foreach ($s in $samples) { $staged += "samples\addons\$s\addon.toml" }
+          foreach ($f in 'W95FA.otf', 'OFL-W95FA.txt', 'VarelaRound-Regular.ttf', 'OFL-VarelaRound.txt') { $staged += "samples\addons\theme-fun\fonts\$f" }
+          foreach ($f in $staged) {
             if ($wxs -notmatch [regex]::Escape("`$(var.PublishDir)\$f")) { throw "installer/CodeShellManager2.wxs does not install $f" }
           }
+          # And nothing under publish/samples may be missing from the list above.
+          $onDisk = Get-ChildItem publish/samples -Recurse -File | ForEach-Object { $_.FullName.Substring((Resolve-Path publish).Path.Length + 1) }
+          foreach ($f in $onDisk) { if ($staged -notcontains $f) { throw "staged $f is not in the installer coverage list" } }
+          # The close helper must be what the MSI's Binary table carries (and only there).
+          if ($wxs -notmatch [regex]::Escape("<Binary Id=`"CsmCloseHelper`" SourceFile=`"`$(var.HelperDir)\$helper`"")) { throw "installer/CodeShellManager2.wxs does not carry $helper in its Binary table" }
+          if (@(Get-ChildItem msi-helper -File).Count -ne 1) { throw 'msi-helper/ must hold the close helper only' }
 
-      # OUR exes only, by name: publish/ also holds Microsoft's OpenConsole.exe and conpty.dll.
+      # Unsigned, as built. The sign job takes these and nothing else from this runner.
+      - name: Upload the unsigned files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-unsigned-${{ steps.ver.outputs.semver }}
+          path: |
+            publish/
+            msi-helper/
+          if-no-files-found: error
+          retention-days: 3
+
+  # ── Sign: a fresh runner, no build; the only job that sees the signing secrets ───────────
+  sign:
+    needs: build
+    runs-on: windows-latest
+    # Tag builds take their secrets from the protected environment (required reviewer, `v*` tags
+    # only). A dry run uses no environment: it signs only while the repository secrets still exist,
+    # and stays unsigned once they live in the environment alone (docs/release.md).
+    environment: ${{ startsWith(github.ref, 'refs/tags/v') && 'release-signing' || '' }}
+    env:
+      HAS_SIGNING: ${{ secrets.AZURE_TENANT_ID != '' && secrets.AZURE_CLIENT_ID != '' && secrets.AZURE_CLIENT_SECRET != '' && secrets.AZURE_SIGNING_ENDPOINT != '' && secrets.AZURE_SIGNING_ACCOUNT != '' && secrets.AZURE_SIGNING_PROFILE != '' }}
+      IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
+      # The subject every signature must carry (umage.ai's Azure Trusted Signing identity). Its
+      # certificates rotate every few days, so the subject is pinned, not a thumbprint.
+      EXPECTED_SIGNER_SUBJECT: 'CN=umage.ai ApS, O=umage.ai ApS, L=2830, S=Capital Region, C=DK'
+      SEMVER: ${{ needs.build.outputs.semver }}
+    steps:
+      # A tag build goes to users (beta and rc testers; winget and Chocolatey for a final) and
+      # replaces the signed WPF app on people's machines: never unsigned, on any channel. A
+      # dispatch dry run signs when the secrets exist and stays unsigned when they do not.
+      - name: Refuse an unsigned tag release
+        if: env.IS_TAG == 'true' && env.HAS_SIGNING != 'true'
+        shell: pwsh
+        run: throw 'A tag build needs all six Azure Trusted Signing secrets (AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET, AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT, AZURE_SIGNING_PROFILE) in the release-signing environment (or the repository); at least one is missing.'
+
+      # What WiX compiles: the .wxs, its bitmaps and licence, and the app icon. Nothing else of the
+      # repository is fetched, and nothing from it is run.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            installer
+            apps/codeshell/assets
+
+      - name: Download the unsigned files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-unsigned-${{ needs.build.outputs.semver }}
+          path: .
+
+      # WiX is installed before any secret is used: a .NET tool package runs no install script,
+      # and `wix build` only compiles the .wxs (no crate or build-script code runs in this job).
+      - name: Install WiX toolset v4 (last open-source release)
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version "4.0.5"
+          wix extension add --global WixToolset.UI.wixext/4.0.5
+
+      # The files to sign: our exes only (full paths); publish/ also holds Microsoft's
+      # OpenConsole.exe and conpty.dll, which must stay Microsoft's.
+      - name: Check the staged files
+        id: files
+        shell: pwsh
+        run: |
+          $ours = @('publish\codeshell.exe', 'publish\csm.exe', 'publish\csm-session-summary.exe', 'publish\csm-review.exe', 'msi-helper\csm-installer-close.exe')
+          foreach ($f in $ours + @('publish\conpty.dll', 'publish\OpenConsole.exe', 'publish\THIRD-PARTY-LICENSES.html')) {
+            if (-not (Test-Path $f)) { throw "missing from the build artifact: $f" }
+          }
+          foreach ($f in 'conpty.dll', 'OpenConsole.exe') {
+            $sig = Get-AuthenticodeSignature "publish/$f"
+            if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notlike '*O=Microsoft Corporation*') {
+              throw "Bundled ConPTY file $f is not validly Microsoft-signed ($($sig.Status))."
+            }
+          }
+          if (@(Get-ChildItem msi-helper -File).Count -ne 1) { throw 'msi-helper/ must hold the close helper only' }
+          "sign_files=$(($ours | ForEach-Object { Join-Path $env:GITHUB_WORKSPACE $_ }) -join ',')" | Out-File $env:GITHUB_OUTPUT -Append
+
       - name: Sign executables (Azure Trusted Signing)
-        if: env.IS_TAG == 'true' && env.HAS_SIGNING == 'true'
-        uses: azure/trusted-signing-action@v2.0.0
+        if: env.HAS_SIGNING == 'true'
+        uses: azure/trusted-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
         with:
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
@@ -115,40 +364,53 @@ jobs:
           endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
           trusted-signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
           certificate-profile-name: ${{ secrets.AZURE_SIGNING_PROFILE }}
-          files: ${{ github.workspace }}\publish\codeshell.exe,${{ github.workspace }}\publish\csm.exe
+          files: ${{ steps.files.outputs.sign_files }}
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
+          # The action's default caches its signing module and client under fixed keys, restored
+          # into a step that holds the secrets (SEC-92): always download them fresh.
+          cache-dependencies: false
 
       # ── Portable zip (no codeshell.aumid: a portable copy has no Start-menu shortcut) ──
       - name: Portable zip
         shell: pwsh
         run: |
-          Compress-Archive -Path publish\* -DestinationPath "dist/CodeShellManager-${{ steps.ver.outputs.semver }}-win-x64.zip"
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path publish\* -DestinationPath "dist/CodeShellManager-$env:SEMVER-win-x64.zip"
 
       # ── MSI ─────────────────────────────────────────────────────────────────
-      - name: Install WiX toolset v4 (last open-source release)
-        shell: pwsh
-        run: |
-          dotnet tool install --global wix --version "4.0.5"
-          wix extension add --global WixToolset.UI.wixext/4.0.5
-
       - name: Build MSI
         shell: pwsh
+        env:
+          MSI_VERSION: ${{ needs.build.outputs.msi }}
+          BUILD_ORDER: ${{ needs.build.outputs.order }}
+          AUMID: ${{ needs.build.outputs.aumid }}
+          CHANNEL: ${{ needs.build.outputs.channel }}
         run: |
           # Must match AppUserModelId in the .wxs.
-          Set-Content publish/codeshell.aumid 'UmageAI.CodeShellManager.Beta' -NoNewline
+          Set-Content publish/codeshell.aumid $env:AUMID -NoNewline
+          # A component GUID that is unique per build order (installer/CodeShellManager2.wxs
+          # explains why): an MD5 over channel, order and semver, in GUID form (dev builds differ
+          # by run number, so no two builds ever share one).
+          $md5 = [System.Security.Cryptography.MD5]::Create()
+          $hash = $md5.ComputeHash([Text.Encoding]::ASCII.GetBytes("csm-build-order|$env:CHANNEL|$env:BUILD_ORDER|$env:SEMVER"))
+          $guid = ([guid]::new($hash)).ToString().ToUpperInvariant()
           wix build installer/CodeShellManager2.wxs `
-            -d Version=${{ steps.ver.outputs.msi }} `
+            -d Version=$env:MSI_VERSION `
+            -d BuildOrder=$env:BUILD_ORDER `
+            -d BuildOrderGuid=$guid `
             -d PublishDir=publish `
+            -d HelperDir=msi-helper `
+            -d Channel=$env:CHANNEL `
             -ext WixToolset.UI.wixext `
             -arch x64 `
-            -o "dist/CodeShellManager-${{ steps.ver.outputs.semver }}-Setup.msi"
+            -o "dist/CodeShellManager-$env:SEMVER-Setup.msi"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Sign MSI (Azure Trusted Signing)
-        if: env.IS_TAG == 'true' && env.HAS_SIGNING == 'true'
-        uses: azure/trusted-signing-action@v2.0.0
+        if: env.HAS_SIGNING == 'true'
+        uses: azure/trusted-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
         with:
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
@@ -161,22 +423,112 @@ jobs:
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
+          cache-dependencies: false
 
-      # ── Publish ─────────────────────────────────────────────────────────────
-      - name: Upload packages (dry run)
-        if: env.IS_TAG != 'true'
-        uses: actions/upload-artifact@v4
+      # Our exes and the MSI must carry a valid signature before anything is published.
+      - name: Verify signatures
+        if: env.HAS_SIGNING == 'true'
+        shell: pwsh
+        env:
+          SIGN_FILES: ${{ steps.files.outputs.sign_files }}
+        run: |
+          $files = @($env:SIGN_FILES -split ',')
+          $files += @(Get-ChildItem dist/*.msi | ForEach-Object FullName)
+          foreach ($f in $files) {
+            $sig = Get-AuthenticodeSignature $f
+            if ($sig.Status -ne 'Valid') { throw "$f is not validly signed ($($sig.Status))" }
+            if ($sig.SignerCertificate.Subject -ne $env:EXPECTED_SIGNER_SUBJECT) { throw "$f is signed by an unexpected subject: $($sig.SignerCertificate.Subject)" }
+            Write-Host "$f signed by $($sig.SignerCertificate.Subject)"
+          }
+
+      # The packages: the dry run's result, and what the release job publishes on a tag.
+      - name: Upload packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: codeshellmanager-${{ steps.ver.outputs.semver }}
+          name: codeshellmanager-${{ needs.build.outputs.semver }}
           path: dist/*
+          if-no-files-found: error
 
-      - name: Create GitHub pre-release
-        if: env.IS_TAG == 'true'
-        uses: softprops/action-gh-release@v2
+  # ── Release: publish the signed files (tags only) ─────────────────────────────────────────
+  release:
+    needs: [build, sign]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # create the GitHub release (this job only)
+    env:
+      GH_TOKEN: ${{ github.token }}
+      # Validated by the build job's Versions step (strict regex) before this job can run.
+      TAG: ${{ github.ref_name }}
+      PRERELEASE: ${{ needs.build.outputs.prerelease }}
+    steps:
+      # No checkout: this job runs nothing from the repository.
+      - name: Download the signed packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          prerelease: true
-          name: CodeShellManager ${{ steps.ver.outputs.semver }}
+          name: codeshellmanager-${{ needs.build.outputs.semver }}
+          path: dist
+
+      # SEC-93: publish only what was built from the commit the tag names NOW (a tag moved or
+      # re-created since the push is refused), and mark the release "latest" only when it is the
+      # highest final version: a hotfix on an older line (2.0.1 after 2.1.0) must not move
+      # "latest" backwards (the WPF app's update check, winget and the AppImage updater follow it).
+      # release-v2-unix.yml computes the same.
+      - name: Check the tag and choose "latest"
+        id: check
+        shell: bash
+        run: |
+          set -euo pipefail
+          read -r type obj < <(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '"\(.object.type) \(.object.sha)"')
+          # An annotated tag points at a tag object: follow it (bounded) to the commit.
+          for _ in 1 2 3 4 5; do
+            [ "$type" = "tag" ] || break
+            read -r type obj < <(gh api "repos/$GITHUB_REPOSITORY/git/tags/$obj" --jq '"\(.object.type) \(.object.sha)"')
+          done
+          if [ "$type" != "commit" ] || [ "$obj" != "$GITHUB_SHA" ]; then
+            echo "::error::$TAG now resolves to $type $obj, not $GITHUB_SHA, the commit this run built. Nothing is published."
+            exit 1
+          fi
+          latest=false
+          if [ "$PRERELEASE" != "true" ]; then
+            highest="$( { gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft | not) | select(.prerelease | not) | .tag_name'; echo "$TAG"; } \
+                        | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' | sort -V | tail -n 1)"
+            if [ "v$highest" = "$TAG" ]; then latest=true; fi
+            echo "Highest final release: v$highest"
+          fi
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          echo "$TAG is $GITHUB_SHA; make_latest=$latest"
+
+      # The text above the generated notes (release-v2-unix.yml leaves the notes as this job writes
+      # them, it only adds its files). The 0.x app's update check
+      # links to the release page, which lists every platform's files; this line tells its users
+      # which one to take. A beta (its own channel) never replaces 0.x, so it gets no such line.
+      - name: Write the release notes header
+        shell: bash
+        run: |
+          set -euo pipefail
+          : > release-notes-header.md
+          case "$TAG" in *-beta.*) exit 0 ;; esac
+          msi="CodeShellManager-${TAG#v}-Setup.msi"
+          if [ "$PRERELEASE" = "true" ]; then
+            via="This is a release candidate: winget and Chocolatey get the final release."
+          else
+            via="winget and Chocolatey users get it through their usual upgrade."
+          fi
+          {
+            echo "**Upgrading from CodeShellManager 0.x on Windows?** Download **$msi** below and run it. It replaces the 0.x app. On its first start, version 2 imports your sessions, groups, settings and project notes; the 0.x data is left untouched. $via"
+            echo
+          } > release-notes-header.md
+
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          prerelease: ${{ needs.build.outputs.prerelease == 'true' }}
+          make_latest: ${{ steps.check.outputs.latest }}
+          name: CodeShellManager ${{ needs.build.outputs.semver }}
+          body_path: release-notes-header.md
           generate_release_notes: true
+          fail_on_unmatched_files: true
           files: |
             dist/*.msi
             dist/*.zip

@@ -1,47 +1,48 @@
-# CodeShellManager Shell Integration
+# Shell integration (OSC 9001 and OSC 7501)
 
-Programs running inside a CodeShellManager terminal can push session state up to the host UI by emitting a custom OSC (Operating System Command) escape sequence. This is the recommended way for tools like SSH overlays, REPLs, and TUI apps to keep CSM's accent color, git status, and tab title in sync with whatever the program actually represents — even when CSM cannot inspect that state locally.
+Programs running inside a CodeShellManager session can push state up to the app with escape
+sequences. Use this to keep a session's accent colour, branch and title in step with what the
+program actually represents, for example an SSH overlay or a REPL, where CodeShellManager cannot
+look at the state itself.
 
 > **Reporting working / waiting / done?** Use the standard **OSC 7501 Program Status Protocol**
 > ([spec](https://www.superlogical.com/rex/docs/build/program-status)) rather than OSC 9001. CSM
-> maps reports onto the session: `working` (+`progress`) → a `⟳ working · 40%` indicator in the
-> sidebar and toolbar; `blocked` + `kind=permission` → orange approval dot; other `blocked` →
-> green input dot; a record entering `done` / `error` / `blocked` → "needs attention" badge and a
-> rate-limited tray notification; `idle` / `clear` → indicators cleared. While a session holds any
-> 7501 record, CSM's own screen-scraping prompt detection stands down for it ("Clear status" in
-> the session's right-click menu hands it back). Status is runtime-only — never saved.
+> maps reports onto the session's status: `working` (with `progress`) shows as *Working · 40%*;
+> `blocked` with `kind=permission` as *Needs you* (approval); any other `blocked` as *Needs you*
+> (question); a record entering `done` or `error` as *Done* or *Error* until you look, with a
+> notification; `idle` / `clear` clear it. While a session holds any 7501 record, CSM's own screen
+> detection stands down for it (*Clear status* in the session's menu hands it back). Status is
+> runtime-only and never saved. Claude Code reports through OSC 7501 out of the box.
 >
-> **Feature query.** CSM answers `OSC 7501 ; ? ST` with `OSC 7501 ; ? ST` (default lists) on its
-> bundled ConPTY, which is the default — Claude Code's status reporting works there. If a user has
-> switched back to the Windows inbox ConPTY (`UseBundledConPty: false`), the query is not
-> answered: the inbox conhost answers the `CSI c` query programs send right after it itself, so a
-> reply could only arrive late, as unsolicited input. Either way the spec makes detection
-> optional — a program that reports without querying first works everywhere.
+> **Feature query.** CSM answers `OSC 7501 ; ? ST` on its bundled ConPTY (the default on Windows)
+> and on macOS and Linux PTYs. On the Windows inbox ConPTY it does not, because conhost answers the
+> query that programs send right after it first. The spec makes detection optional: a program
+> that reports without asking first works everywhere.
 
-## Wire format
+## OSC 9001 wire format
 
 ```
 ESC ] 9001 ; key=value ; key=value … ST
 ```
 
-- `ESC` is `\x1b` (`0o33`, `27`).
+- `ESC` is `\x1b` (27).
 - `9001` is the CSM-namespaced OSC identifier.
-- `ST` ("string terminator") is either `BEL` (`\x07`) or `ESC \` (`\x1b\x5c`). Both are accepted.
-- Keys and values are separated by `=`. Multiple fields are separated by `;`.
-- Whitespace around keys/values is trimmed.
-- Unknown keys are silently ignored — safe to emit forward-compatibly.
-- The whole sequence is consumed by xterm and never rendered.
+- `ST` (string terminator) is either `BEL` (`\x07`) or `ESC \` (`\x1b\x5c`). Both are accepted.
+- Keys and values are separated by `=`; fields by `;`. Whitespace around keys and values is
+  trimmed.
+- Unknown keys are ignored, so it is safe to send keys a later version may understand.
+- The sequence is consumed by the terminal and never drawn.
 
 ## Recognised keys
 
-| Key          | Value format            | Effect |
-|--------------|-------------------------|--------|
-| `color`      | `#rgb`, `#rrggbb`, `#rrggbbaa` | Override the session accent. Repaints the sidebar stripe and the active-pane ring immediately. 8-digit values use **alpha-last** (`#rrggbbaa`) — CSM converts them internally to WPF's `#aarrggbb` format. |
-| `git-branch` | string                  | Set the branch label shown in the sidebar. Bypasses CSM's local `git` polling — useful for SSH/remote sessions. |
-| `git-dirty`  | `0`/`1` (or `false`/`true`) | Toggle the dirty marker (`*`) shown next to the branch. |
-| `title`      | string                  | Rename the session (same as double-clicking the sidebar entry). Persisted to `state.json`. |
+| Key | Value | Effect |
+|---|---|---|
+| `color` | `#rgb`, `#rrggbb`, `#rrggbbaa` (alpha last) | The session's accent colour: the sidebar stripe and the pane's accent. Saved with the session. |
+| `git-branch` | string | The branch shown on the session. Takes over from CSM's own git polling, which is useful for SSH and other remote sessions. |
+| `git-dirty` | `1` / `true`, anything else is clean | The "uncommitted changes" marker next to the branch. |
+| `title` | string | Renames the session (as F2 does). Saved with the session. |
 
-Multiple keys can be sent in a single sequence; CSM applies them atomically and saves state once.
+Several keys can be sent in one sequence; the session is saved once.
 
 ## Examples
 
@@ -151,21 +152,34 @@ func csmUpdate(fields map[string]string) {
 
 ## Patterns
 
-**Update on every prompt.** Cheap, predictable, and handles `cd` / branch switches automatically. Use the shell snippets above.
+**Update on every prompt.** Cheap, predictable, and follows `cd` and branch switches by itself.
+Use the shell snippets above.
 
-**Update on relevant events only.** If a prompt-hook is too coarse — e.g. inside a long-running TUI like `nexus` — call your update function whenever your internal state changes (new repo selected, dirty state changes, branch checked out, etc.).
+**Update on relevant events only.** If a prompt hook is too coarse, for example inside a
+long-running TUI, send the update whenever your own state changes (another repository, dirty
+state changed, branch checked out).
 
-**Color is sticky.** An emitted `color=` is stored on the session and persists across sleep/wake and app restarts. There is no wire-level "reset" — an empty or invalid value is ignored, not applied. If a different program later runs in the same session it inherits your color until it sets its own. The user can hand the color back to the default folder hash at any time with **Reset accent color** in the session's right-click menu.
+**Colour is sticky.** A `color=` is stored on the session and survives sleep, wake and restarts.
+There is no reset on the wire: an empty or invalid value is ignored. A program that runs later in
+the same session keeps that colour until it sets its own. *Reset accent colour* in the session's
+menu (or the `session_accent_reset` tool) hands it back to the default.
 
 ## Limitations
 
-- The protocol is one-way: CSM does not respond to OSC 9001 sequences with any data.
-- There's no acknowledgement that a sequence was parsed. Validate your output with the inspector if you want to be sure (DevTools is enabled in WebView2; press `F12` inside a terminal pane).
-- Color values must be valid CSS hex (`#rgb` / `#rrggbb` / `#rrggbbaa`). Named colors and `rgb()` syntax are rejected.
-- **Values cannot contain `;`** — it is the field separator and there is no escaping. A `title=a;b` is read as `title=a` plus an unknown key `b`. `=` inside a value is fine (only the first `=` splits key from value).
-- **Titles are capped at 80 characters.** Control characters are stripped, whitespace is trimmed, and a title that is empty after that is ignored (the existing name is kept). The same stripping applies to `git-branch`.
-- The terminating byte should be `BEL` or `ESC \`. xterm.js will eventually time out an unterminated OSC, but until then your text appears swallowed.
+- One way only: CSM never answers an OSC 9001 sequence.
+- No acknowledgement that a sequence was parsed.
+- Colours must be hex (`#rgb`, `#rrggbb`, `#rrggbbaa`). Named colours and `rgb()` are rejected.
+- **Values cannot contain `;`**: it separates fields and there is no escaping. `title=a;b` is read
+  as `title=a` plus an unknown key `b`. `=` inside a value is fine (only the first `=` splits).
+- **Titles are capped at 80 characters** and branches at 200. Control characters are stripped and
+  whitespace trimmed; a title that is empty after that is ignored and the existing name kept.
+- Every value is treated as untrusted: anything printing to the terminal (a remote host, `cat` of
+  a file) can send these sequences, so CSM validates and caps them and never acts on them beyond
+  the table above.
 
-## Pipeline (for CSM contributors)
+## For contributors
 
-`terminal-init.js` registers the OSC handler via `term.parser.registerOscHandler(9001, …)`. The handler parses the payload, posts `{type: "shellIntegration", fields: {…}}` over the WebView2 message channel, and returns `true` so xterm consumes the sequence. `TerminalBridge.OnWebMessageReceived` raises `ShellIntegrationReceived`. `MainWindow.LaunchSessionAsync` subscribes and dispatches to `SessionViewModel.ApplyShellIntegration(fields)`, then calls `MainViewModel.SaveStateDebounced` (one write per 500ms of quiet, so a chatty prompt hook can't hammer `state.json`). Validation and normalisation of the untrusted values — hex check, `#rrggbbaa` → `#aarrggbb`, title cap, control-character stripping — live in the WPF-free `Services/ShellIntegrationPayload`, which is what the unit tests target. Color/title changes propagate through `INotifyPropertyChanged` to repaint the sidebar stripe and active ring; git fields update `GitBranch` / `GitIsDirty`.
+The sequence is read by the OSC tap in `crates/csm-term` (a `vte` parser in front of the
+emulator), validated in `crates/csm-core/src/shell_integration.rs`, and applied to the session by
+the engine (`crates/csm-engine/src/lifecycle.rs`). OSC 7501 parsing and the probe reply are in
+`crates/csm-term`.
