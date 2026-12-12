@@ -723,6 +723,50 @@ impl Worker {
         None
     }
 
+    /// The cells of every mirror emulator this link holds but `stream`'s (which an attach is about
+    /// to replace): live and parked, each emulator once.
+    fn mirror_cells(&self, stream: u32) -> u64 {
+        let replaced = self.streams.get(&stream).map(|s| Arc::as_ptr(&s.term));
+        let mut seen: Vec<*const Mutex<Terminal>> = Vec::new();
+        let mut cells = 0u64;
+        let terms = self.streams.iter().filter(|(k, _)| **k != stream).map(|(_, s)| &s.term).chain(self.parked.iter().map(|(_, p)| &p.term));
+        for t in terms {
+            let p = Arc::as_ptr(t);
+            if Some(p) == replaced || seen.contains(&p) {
+                continue;
+            }
+            seen.push(p);
+            let z = lock(t).size();
+            cells += u64::from(z.cols) * u64::from(z.rows);
+        }
+        cells
+    }
+
+    /// Whether `stream` may attach at `cols` x `rows` within [`MAX_MIRROR_CELLS`]. Parked emulators
+    /// count (a resumed stream takes no attach, so they are counted while parked); past the cap the
+    /// oldest parked ones go first, and only a live screen too large for what is left is refused.
+    fn admit_attach(&mut self, stream: u32, cols: u16, rows: u16) -> bool {
+        let want = u64::from(cols) * u64::from(rows);
+        while self.mirror_cells(stream) + want > MAX_MIRROR_CELLS {
+            if !self.evict_parked() {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Drops the oldest parked stream and frees its emulator now: the window's copy of that
+    /// terminal is marked ended, so the pane takes a whole attach when it is shown again.
+    fn evict_parked(&mut self) -> bool {
+        let Some((_, p)) = self.parked.pop_front() else { return false };
+        let live = self.streams.values().any(|s| Arc::ptr_eq(&s.term, &p.term));
+        if !live {
+            *lock(&p.term) = new_terminal(1, 1);
+            p.state.store(ENDED, Ordering::Release);
+        }
+        true
+    }
+
     /// A terminal frame: the follower checks the order, the emulator takes the bytes.
     fn term_frame(&mut self, conn: &Connection, frame: &Frame) {
         let stream = match frame {
@@ -730,24 +774,15 @@ impl Worker {
             Frame::Control(Msg::TermResized { stream, .. } | Msg::TermClosed { stream, .. }) => *stream,
             _ => return,
         };
-        if let Frame::TermAttach { cols, rows, .. } = frame {
-            let others: u64 = self
-                .streams
-                .iter()
-                .filter(|(k, _)| **k != stream)
-                .map(|(_, o)| {
-                    let z = lock(&o.term).size();
-                    u64::from(z.cols) * u64::from(z.rows)
-                })
-                .sum();
-            if others + u64::from(*cols) * u64::from(*rows) > MAX_MIRROR_CELLS {
-                log::warn!("remote terminal {stream}: {cols}x{rows} would exceed the mirror size limit; stream ended");
-                if let Some(s) = self.streams.get(&stream) {
-                    s.state.store(REFUSED, Ordering::Release);
-                    self.wake.note();
-                }
-                return;
+        if let Frame::TermAttach { cols, rows, .. } = frame
+            && !self.admit_attach(stream, *cols, *rows)
+        {
+            log::warn!("remote terminal {stream}: {cols}x{rows} would exceed the mirror size limit; stream ended");
+            if let Some(s) = self.streams.get(&stream) {
+                s.state.store(REFUSED, Ordering::Release);
+                self.wake.note();
             }
+            return;
         }
         let Some(s) = self.streams.get_mut(&stream) else { return };
         // The pane may show something new (bytes, a size, an end): the window owes a repaint.
@@ -1039,5 +1074,43 @@ mod tests {
         let Outcome::Err { kind, message } = lost_outcome() else { panic!("an error") };
         assert_eq!(kind, ErrorKind::Failed);
         assert!(message.contains("may have run"));
+    }
+
+    fn mirror_stream(session: &str, cols: u16, rows: u16) -> Stream {
+        Stream {
+            session: session.to_owned(),
+            follower: TermFollower::new(1),
+            term: Arc::new(Mutex::new(new_terminal(cols, rows))),
+            mode: Arc::new(AtomicU32::new(0)),
+            state: Arc::new(AtomicU8::new(RUNNING)),
+        }
+    }
+
+    /// Parked emulators count toward the cap (a resumed stream takes no attach to be checked at):
+    /// an attach past it frees the oldest parked ones first, and is refused only when the live
+    /// screens alone leave no room.
+    #[test]
+    fn parked_mirrors_count_and_the_oldest_go_first() {
+        let (up, _rx) = mpsc::sync_channel(UP_QUEUE);
+        let mut w = Worker::new(up, Arc::new(Latest::default()), Arc::new(Wake::default()));
+        // Two hidden panes of 2000x1000 each: the whole cap.
+        w.parked.push_back((1, mirror_stream("a", 2000, 1000)));
+        w.parked.push_back((2, mirror_stream("b", 2000, 1000)));
+        let (oldest_term, oldest_state) = (w.parked[0].1.term.clone(), w.parked[0].1.state.clone());
+        w.streams.insert(3, mirror_stream("c", 80, 24));
+        assert!(w.admit_attach(3, 2000, 1000), "room is made");
+        assert_eq!(w.parked.len(), 1, "by dropping the oldest parked mirror");
+        assert_eq!(w.parked[0].0, 2);
+        let z = lock(&oldest_term).size();
+        assert!(u32::from(z.cols) * u32::from(z.rows) <= 4, "its emulator is freed now: {}x{}", z.cols, z.rows);
+        assert_eq!(oldest_state.load(Ordering::Acquire), ENDED, "and its pane attaches anew when shown");
+        // The live one now holds 2000x1000: another of that size fits only without any parked.
+        *lock(&w.streams[&3].term) = new_terminal(2000, 1000);
+        w.streams.insert(4, mirror_stream("d", 80, 24));
+        assert!(w.admit_attach(4, 2000, 1000));
+        assert!(w.parked.is_empty());
+        *lock(&w.streams[&4].term) = new_terminal(2000, 1000);
+        w.streams.insert(5, mirror_stream("e", 80, 24));
+        assert!(!w.admit_attach(5, 10, 10), "live screens are never dropped for a new one");
     }
 }
