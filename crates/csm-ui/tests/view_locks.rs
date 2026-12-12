@@ -62,7 +62,11 @@ struct State {
 }
 
 fn harness(interactive: bool) -> Harness<'static, State> {
-    let mut t = Terminal::new(GridSize::new(40, 6), TermConfig::default(), Arc::new(Discard));
+    harness_of(interactive, GridSize::new(40, 6))
+}
+
+fn harness_of(interactive: bool, grid: GridSize) -> Harness<'static, State> {
+    let mut t = Terminal::new(grid, TermConfig::default(), Arc::new(Discard));
     t.advance(b"hello\r\n");
     let mode = t.shared_mode();
     let source = Arc::new(Counted { term: Arc::new(Mutex::new(t)), mode, generation: AtomicU64::new(1) });
@@ -230,4 +234,34 @@ fn a_restarted_terminal_at_the_old_address_is_drawn_anew() {
         assert!(h.state().renderer.frame.locks > locks, "the new terminal is read (interactive: {interactive})");
         assert!(h.state().renderer.frame.rebuilds > rebuilds, "and drawn (interactive: {interactive})");
     }
+}
+
+#[test]
+fn a_preview_waiting_for_its_turn_does_not_reach_for_the_lock() {
+    // Larger than the pane: the preview is zoomed out and shows the bottom, both from its size.
+    let mut h = harness_of(false, GridSize::new(120, 40));
+    for _ in 0..15 {
+        h.step();
+    }
+    // Output: drawn at once (its turn had come).
+    h.state().source.feed(b"first\r\n");
+    h.step();
+    let (misses, rebuilds) = (h.state().renderer.frame.lock_misses, h.state().renderer.frame.rebuilds);
+    // More output within the 200 ms that follow, while the reader holds the lock: the preview
+    // waits for its turn with the old mesh, and does not try the lock (not even for its size).
+    h.state().source.feed(b"second\r\n");
+    let term = h.state().source.term.clone();
+    let held = term.lock().unwrap();
+    for _ in 0..4 {
+        h.step();
+    }
+    let (misses_now, rebuilds_now) = (h.state().renderer.frame.lock_misses, h.state().renderer.frame.rebuilds);
+    drop(held);
+    assert_eq!(misses_now, misses, "a waiting preview leaves the lock alone");
+    assert_eq!(rebuilds_now, rebuilds);
+    // Its turn comes: the new output is drawn.
+    for _ in 0..15 {
+        h.step();
+    }
+    assert!(h.state().renderer.frame.rebuilds > rebuilds, "drawn once its turn came");
 }

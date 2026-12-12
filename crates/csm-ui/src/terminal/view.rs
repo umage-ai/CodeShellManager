@@ -524,8 +524,14 @@ impl TerminalView {
             }
             (Some(grid), 1.0)
         } else {
-            let size =
-                if still && self.term_size.is_some() { self.term_size } else { term.as_ref().and_then(|t| t.try_lock().ok().map(|t| t.size())) };
+            // A preview built less than its rebuild limit ago waits for its turn (`wait` below),
+            // the old mesh standing: meanwhile its size is the one it was built at, no lock taken.
+            let in_turn = self.ops.is_empty() && self.cache.as_ref().is_some_and(|c| ctx.input(|i| i.time) - c.built_at < PREVIEW_REBUILD);
+            let size = if (still || in_turn) && self.term_size.is_some() {
+                self.term_size
+            } else {
+                term.as_ref().and_then(|t| t.try_lock().ok().map(|t| t.size()))
+            };
             let m = renderer.fonts.metrics(ppp * scale);
             // Previews are small but readable (the mock's 8.5 px), showing the bottom of the
             // screen where the prompt is; what does not fit is clipped at the top.
