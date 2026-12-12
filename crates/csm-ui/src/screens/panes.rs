@@ -371,9 +371,10 @@ pub fn workspace(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     if layout.mode == LayoutMode::Board {
         let backend = &app.backend;
         let read = std::cell::RefCell::new(Vec::new());
+        let ctx = ui.ctx().clone();
         let last = |id: &str| {
             read.borrow_mut().push(id.to_string());
-            backend.terminal(id).and_then(|src| super::board::screen_line(src.as_ref()))
+            backend.terminal(id).and_then(|src| super::board::screen_line(&ctx, id, src.as_ref()))
         };
         super::board::show(ui, inner, &model, &scope, &last, actions);
         // The cards' "doing now" lines follow these screens' output.
@@ -1935,7 +1936,8 @@ fn group_window(
     let inner = area.shrink(space::PANE_GAP);
     // A group whose layout is the Board takes its Board along.
     if model.layout(&scope).mode == LayoutMode::Board {
-        let last = |id: &str| sources.get(id).and_then(|src| super::board::screen_line(src.as_ref()));
+        let ctx = ui.ctx().clone();
+        let last = |id: &str| sources.get(id).and_then(|src| super::board::screen_line(&ctx, id, src.as_ref()));
         super::board::show(ui, inner, model, &scope, &last, out);
         return;
     }

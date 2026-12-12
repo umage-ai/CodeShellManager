@@ -16,6 +16,8 @@
 //! Every action is a tool call (`task_*`, `session_focus`, `layout_set`); the drag is egui's own
 //! drag-and-drop payload, so it also works in a torn-off group's window.
 
+use std::sync::{Arc, Mutex};
+
 use egui::{Align2, CornerRadius, CursorIcon, Id, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType, pos2, vec2};
 use serde_json::json;
 
@@ -217,13 +219,45 @@ pub fn age(now_ms: u64, since_ms: Option<u64>) -> String {
     }
 }
 
-/// The screen's last line of text, for the "doing now" line. Never waits: `None` while the
-/// terminal is busy (its reader holds it) or has no such line.
-pub fn screen_line(src: &dyn crate::terminal::TerminalSource) -> Option<String> {
+/// The "doing now" lines read so far, per session: what they were read at (the emulator and its
+/// generation) and the line. Shared by every window's Board (egui's temp data).
+#[derive(Default)]
+pub struct ScreenLines(std::collections::HashMap<String, ((usize, u64), Option<String>)>);
+
+/// The screen's last line of text, for the "doing now" line. Never waits, and reads the grid only
+/// when the screen changed since the last read; while the terminal is busy (its reader holds it)
+/// the last line read stays. `None`: no such line (or never read yet).
+pub fn screen_line(ctx: &egui::Context, id: &str, src: &dyn crate::terminal::TerminalSource) -> Option<String> {
     let term = src.terminal()?;
-    let t = term.try_lock().ok()?;
-    t.last_text_line(LINE_MAX)
+    let cache =
+        ctx.data_mut(|d| d.get_temp_mut_or_insert_with(Id::new("board-screen-lines"), || Arc::new(Mutex::new(ScreenLines::default()))).clone());
+    let mut cache = crate::terminal::lock(&cache);
+    let at = Arc::as_ptr(&term) as usize;
+    let known = cache.0.get(id).filter(|((p, _), _)| *p == at);
+    // The source's lock-free count: unchanged means the same screen, no lock at all.
+    if let (Some(g), Some(((_, cg), line))) = (src.generation(), known)
+        && g == *cg
+    {
+        return line.clone();
+    }
+    let Ok(t) = term.try_lock() else { return known.and_then(|(_, line)| line.clone()) };
+    let g = src.generation().unwrap_or_else(|| t.generation());
+    if let Some(((_, cg), line)) = known
+        && *cg == g
+    {
+        return line.clone();
+    }
+    let line = t.last_text_line(LINE_MAX);
+    drop(t);
+    if cache.0.len() > SCREEN_LINES_MAX {
+        cache.0.clear();
+    }
+    cache.0.insert(id.to_string(), ((at, g), line.clone()));
+    line
 }
+
+/// More sessions than this in the cache: it starts over (closed sessions are not tracked).
+const SCREEN_LINES_MAX: usize = 512;
 
 fn named(resp: &egui::Response, ty: WidgetType, label: impl Into<String>) {
     let l = label.into();
@@ -581,6 +615,22 @@ fn asleep_row(ui: &mut Ui, w: f32, asleep: &[&SessionView], scope: &Scope, actio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn the_doing_now_line_is_read_once_per_change_and_kept_while_the_terminal_is_busy() {
+        use crate::terminal::{StaticTerminal, TerminalSource};
+        let ctx = egui::Context::default();
+        let src = StaticTerminal::new(csm_term::GridSize::new(40, 4), b"Compiling csm-ui\r\n");
+        assert_eq!(screen_line(&ctx, "a", &src).as_deref(), Some("Compiling csm-ui"));
+        let term = src.terminal().unwrap();
+        // The reader holds the lock: the line read last stays (it used to blank).
+        let held = term.lock().unwrap();
+        assert_eq!(screen_line(&ctx, "a", &src).as_deref(), Some("Compiling csm-ui"));
+        drop(held);
+        term.lock().unwrap().advance(b"Running tests\r\n");
+        assert_eq!(screen_line(&ctx, "a", &src).as_deref(), Some("Running tests"), "a changed screen is read again");
+    }
 
     fn session(id: &str, group: &str, status: Status, project: &str) -> SessionView {
         SessionView { id: id.into(), name: id.into(), group: Some(group.into()), status, project: project.into(), ..SessionView::default() }
