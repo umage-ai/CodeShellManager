@@ -224,22 +224,48 @@ impl Db {
     /// [`insert_output`](Self::insert_output) for many sessions in one transaction (one flush of the
     /// index thread). Each session is its own savepoint: one that fails is rolled back alone, as
     /// before, and its error is returned with the others in the order given.
+    ///
+    /// When the shared transaction itself fails (a savepoint or the commit does, or an error such
+    /// as a full disk made SQLite roll it all back), it is dropped and every session is written in
+    /// a transaction of its own instead, so one session's trouble never costs the others' output.
     pub fn insert_outputs(&mut self, batches: &[(&str, i64, &[String])], max_bytes: u64) -> Result<Vec<(String, IndexError)>, IndexError> {
+        if let Some(failed) = self.insert_outputs_shared(batches, max_bytes) {
+            return Ok(failed);
+        }
         let mut failed = Vec::new();
-        let mut tx = self.conn.transaction()?;
+        for (session_id, ts, lines) in batches {
+            if let Err(e) = self.insert_output(session_id, *ts, lines, max_bytes) {
+                failed.push(((*session_id).to_owned(), e));
+            }
+        }
+        Ok(failed)
+    }
+
+    /// The one-transaction flush; `None` when the transaction was lost (nothing of it is kept).
+    fn insert_outputs_shared(&mut self, batches: &[(&str, i64, &[String])], max_bytes: u64) -> Option<Vec<(String, IndexError)>> {
+        let mut failed = Vec::new();
+        let mut tx = self.conn.transaction().ok()?;
         for (session_id, ts, lines) in batches {
             if lines.is_empty() {
                 continue;
             }
-            let sp = tx.savepoint()?;
+            let sp = tx.savepoint().ok()?;
             match insert_output_in(&sp, session_id, *ts, lines, max_bytes) {
-                Ok(()) => sp.commit()?,
+                Ok(()) => sp.commit().ok()?,
                 // Dropped: rolled back.
-                Err(e) => failed.push(((*session_id).to_owned(), e)),
+                Err(e) => {
+                    drop(sp);
+                    // SQLite rolled the whole transaction back (SQLITE_FULL, IOERR, ...): the
+                    // sessions before this one went with it.
+                    if tx.is_autocommit() {
+                        return None;
+                    }
+                    failed.push(((*session_id).to_owned(), e));
+                }
             }
         }
-        tx.commit()?;
-        Ok(failed)
+        tx.commit().ok()?;
+        Some(failed)
     }
 }
 
@@ -919,6 +945,26 @@ mod tests {
         assert_eq!(output_bytes(&db, "b"), (1, 9, 9));
         let none: i64 = db.conn.query_row("SELECT COUNT(*) FROM sessions WHERE session_id = 'c'", [], |r| r.get(0)).unwrap();
         assert_eq!(none, 0, "a session with no lines is not touched");
+    }
+
+    /// A session whose write fails is rolled back alone, also when the failure takes the whole
+    /// transaction with it (as a full disk does): the other sessions' output is kept.
+    #[test]
+    fn one_session_failing_never_costs_the_others_their_output() {
+        for raise in ["ABORT", "ROLLBACK"] {
+            let mut db = mem();
+            db.conn
+                .execute_batch(&format!(
+                    "CREATE TRIGGER no_bad BEFORE INSERT ON output WHEN NEW.session_id = 'bad' BEGIN SELECT RAISE({raise}, 'refused'); END;"
+                ))
+                .unwrap();
+            let (a, bad, c) = (vec!["one".to_owned()], vec!["lost".to_owned()], vec!["three".to_owned()]);
+            let failed = db.insert_outputs(&[("a", 1, a.as_slice()), ("bad", 2, bad.as_slice()), ("c", 3, c.as_slice())], 1000).unwrap();
+            assert_eq!(failed.iter().map(|(s, _)| s.as_str()).collect::<Vec<_>>(), ["bad"], "{raise}");
+            assert_eq!(output_bytes(&db, "a"), (1, 3, 3), "{raise}: the session before it is kept");
+            assert_eq!(output_bytes(&db, "c"), (1, 5, 5), "{raise}: the session after it is kept");
+            assert!(db.conn.is_autocommit(), "{raise}: no transaction is left open");
+        }
     }
 
     /// 40 sessions with a few lines each, as one index-thread flush, on a file: a transaction per
