@@ -678,6 +678,10 @@ pub struct UiState {
     pub pane_tree: Option<crate::model::SplitNode>,
     /// The sessions whose panes this frame draws (`Backend::show_panes` gets them at the frame's end).
     pub shown_panes: Vec<SessionId>,
+    /// Other sessions whose screens this frame read (the Board's cards, torn-off groups), and the
+    /// run outputs the Runs tab showed: with `shown_panes`, `Backend::watch_output` at the frame's end.
+    pub watched_screens: Vec<SessionId>,
+    pub shown_runs: Vec<(SessionId, String)>,
     /// The last active session seen, to move keyboard focus when it changes.
     pub last_active: Option<SessionId>,
     pub settings: SettingsState,
@@ -3028,6 +3032,13 @@ impl CsmApp {
         let shown = std::mem::take(&mut self.ui.shown_panes);
         let active = self.model.active.clone();
         self.backend.show_panes(&shown, active.as_deref());
+        // …and every screen this frame read, so output elsewhere does not repaint the window.
+        let mut watched = shown;
+        watched.append(&mut self.ui.watched_screens);
+        watched.sort_unstable();
+        watched.dedup();
+        let runs = std::mem::take(&mut self.ui.shown_runs);
+        self.backend.watch_output(&watched, &runs);
 
         // The keyboard focus ring, round the region that has it (none for a mouse user).
         if let Some(r) = self.ui.region

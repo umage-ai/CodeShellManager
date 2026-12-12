@@ -163,6 +163,12 @@ pub trait Backend {
     /// Called once a frame, after the panes are drawn. A remote window subscribes the terminals
     /// shown here and drops the others; the engine has nothing to do.
     fn show_panes(&mut self, _visible: &[String], _driver: Option<&str>) {}
+    /// What the window drew that follows live output: the sessions whose screens were read
+    /// (panes, previews, torn-off windows, the Board's "doing now" lines) and the run outputs the
+    /// Runs tab showed. Called once a frame after drawing, and with nothing while the window is
+    /// hidden. A backend that wakes the UI on output (the engine's waker) wakes it only for these;
+    /// status changes still wake it through the snapshot.
+    fn watch_output(&mut self, _terminals: &[String], _runs: &[(String, String)]) {}
     /// Starts uploading local files into the folder of `session` on the host. Only a remote window
     /// has a host; the rest refuse. Returns the drop's id at once: the work (reading the files,
     /// sending them) runs on the link's thread, and its progress comes back through

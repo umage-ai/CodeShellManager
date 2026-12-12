@@ -283,6 +283,7 @@ fn run_row(ui: &mut Ui, t: &Tokens, s: &SessionView, r: &RunView, on: bool, acti
 /// The selected run's output (tail) and its actions.
 fn output(ui: &mut Ui, app: &mut CsmApp, t: &Tokens, s: &SessionView, r: &RunView, actions: &mut Vec<Action>) {
     // Read the live output only when it changed (one short lock), else reuse the cached tail.
+    app.ui.shown_runs.push((s.id.clone(), r.id.clone()));
     let text: String = match app.backend.run_output(&s.id, &r.id) {
         Some(h) => {
             let key = Id::new(("runs-output", s.id.clone(), r.id.clone()));
