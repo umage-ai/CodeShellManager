@@ -72,7 +72,9 @@ pub enum Cmd {
     /// A tool call; its outcome comes back as [`Up::Reply`] under `key`.
     Call { key: u64, tool: String, params: Value },
     /// Show a session's terminal on `stream`. The worker feeds `term`, and sets `mode` and `state`.
-    Subscribe { stream: u32, session: String, term: Arc<Mutex<Terminal>>, mode: Arc<AtomicU32>, state: Arc<AtomicU8> },
+    /// `resume_from`: the stream this same emulator showed before it was hidden; the worker resumes
+    /// from where that one stopped when it still remembers it (else a whole attach).
+    Subscribe { stream: u32, session: String, term: Arc<Mutex<Terminal>>, mode: Arc<AtomicU32>, state: Arc<AtomicU8>, resume_from: Option<u32> },
     Unsubscribe { stream: u32 },
     /// The pane's size. `driver` says this client is the one typing.
     Resize { stream: u32, cols: u16, rows: u16, driver: bool },
@@ -293,6 +295,9 @@ fn feed(t: &mut Terminal, bytes: &[u8]) {
 }
 
 /// One terminal stream: the session, its follower and the emulator the pane draws.
+/// Hidden panes' streams the worker remembers, to resume them when they are shown again.
+pub(crate) const PARKED_STREAMS: usize = 16;
+
 struct Stream {
     session: String,
     follower: TermFollower,
@@ -321,6 +326,9 @@ struct Worker {
     /// An office event was dropped because the window is not taking them (logged once).
     told_full: std::cell::Cell<bool>,
     streams: HashMap<u32, Stream>,
+    /// Streams of hidden panes, oldest first (at most [`PARKED_STREAMS`]): what their emulator
+    /// holds, so a pane shown again resumes instead of taking a whole attach.
+    parked: std::collections::VecDeque<(u32, Stream)>,
     pending: HashMap<u64, mpsc::Receiver<Outcome>>,
     uploads: Uploads,
 }
@@ -350,6 +358,7 @@ impl Worker {
             consents: Consents::new(Instant::now()),
             told_full: std::cell::Cell::new(false),
             streams: HashMap::new(),
+            parked: std::collections::VecDeque::new(),
             pending: HashMap::new(),
             uploads: Uploads::new(),
         }
@@ -489,17 +498,43 @@ impl Worker {
         }
     }
 
+    /// A hidden pane's stream: kept (the newest [`PARKED_STREAMS`]) so the pane can resume.
+    fn park(&mut self, stream: u32) {
+        if let Some(s) = self.streams.remove(&stream) {
+            self.parked.push_back((stream, s));
+            while self.parked.len() > PARKED_STREAMS {
+                self.parked.pop_front();
+            }
+        }
+    }
+
+    /// The follower for a new `stream`: one that continues the parked `resume_from` when that showed
+    /// this same session in this same emulator and knows where it stopped (true), else a fresh one
+    /// that takes a whole attach.
+    fn unpark(&mut self, stream: u32, resume_from: Option<u32>, session: &str, term: &Arc<Mutex<Terminal>>) -> (TermFollower, bool) {
+        let same = |(s, p): &(u32, Stream)| Some(*s) == resume_from && p.session == session && Arc::ptr_eq(&p.term, term);
+        let found = self.parked.iter().position(same);
+        let point = found.and_then(|i| self.parked.remove(i)).and_then(|(_, p)| p.follower.resume_point());
+        match point {
+            Some((instance, offset)) => (TermFollower::resuming(stream, instance, offset), true),
+            None => (TermFollower::new(stream), false),
+        }
+    }
+
     /// A command while there is no link: calls are refused now (never queued, so nothing runs
     /// twice later), and terminals are only recorded (they are subscribed again on connect).
     fn offline(&mut self, cmd: Cmd) -> bool {
         match cmd {
             Cmd::Call { key, .. } => self.send(Up::Reply { key, outcome: Outcome::Err { kind: ErrorKind::Failed, message: "not connected to the office right now".into() } }),
-            Cmd::Subscribe { stream, session, term, mode, state } => {
-                self.streams.insert(stream, Stream { session, follower: TermFollower::new(stream), term, mode, state });
+            Cmd::Subscribe { stream, session, term, mode, state, resume_from } => {
+                let (follower, resumed) = self.unpark(stream, resume_from, &session, &term);
+                if resumed {
+                    // The last screen this laptop had, veiled until the link is back.
+                    let _ = state.compare_exchange(RUNNING, STALE, Ordering::AcqRel, Ordering::Acquire);
+                }
+                self.streams.insert(stream, Stream { session, follower, term, mode, state });
             }
-            Cmd::Unsubscribe { stream } => {
-                self.streams.remove(&stream);
-            }
+            Cmd::Unsubscribe { stream } => self.park(stream),
             Cmd::Resize { .. } | Cmd::Input { .. } => {}
             Cmd::Upload(req) => {
                 let drop = req.drop;
@@ -591,14 +626,15 @@ impl Worker {
                 }
                 Err(_) => self.send(Up::Reply { key, outcome: lost_outcome() }),
             },
-            Cmd::Subscribe { stream, session, term, mode, state } => {
-                if conn.subscribe(stream, &session, None).is_err() {
+            Cmd::Subscribe { stream, session, term, mode, state, resume_from } => {
+                let (follower, _) = self.unpark(stream, resume_from, &session, &term);
+                if conn.subscribe(stream, &session, follower.resume_point()).is_err() {
                     return Some(End::Lost { bye: None, why: "the connection closed".into() });
                 }
-                self.streams.insert(stream, Stream { session, follower: TermFollower::new(stream), term, mode, state });
+                self.streams.insert(stream, Stream { session, follower, term, mode, state });
             }
             Cmd::Unsubscribe { stream } => {
-                self.streams.remove(&stream);
+                self.park(stream);
                 let _ = conn.unsubscribe(stream);
             }
             Cmd::Resize { stream, cols, rows, driver } => {

@@ -226,6 +226,15 @@ pub fn stream_threads_started() -> usize {
     STREAM_THREADS.load(Ordering::Relaxed)
 }
 
+/// Whole attaches (screen and history) sent in this process (diagnostics and tests).
+static ATTACHES_SENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How many whole terminal attaches this process has sent.
+#[doc(hidden)]
+pub fn attaches_sent() -> usize {
+    ATTACHES_SENT.load(Ordering::Relaxed)
+}
+
 type Job = Box<dyn FnOnce() + Send>;
 /// How many typed-input writes may wait for the writer thread before more are dropped.
 const INPUT_QUEUE: usize = 512;
@@ -937,6 +946,7 @@ impl Run {
         // replaced meanwhile finishes nothing half-way, and its successor's attach follows whole.
         let sent = self.on_lane(|| {
             let a: AttachSnapshot = self.handle.attach_snapshot(self.knobs.history);
+            ATTACHES_SENT.fetch_add(1, Ordering::Relaxed);
             let sub = self.handle.subscribe_output(Some(a.offset));
             for f in Frame::attach(self.stream, a.instance, a.cols, a.rows, a.offset, &a.vt) {
                 if self.link.send_frame(&f).is_err() {
