@@ -596,8 +596,10 @@ impl Inner {
         if let Some(p) = pending {
             let _ = p.answer.send(Answer::Deny);
         }
+        // One wait for every goodbye (this runs on the engine thread when a tool turns it off).
+        let deadline = Instant::now() + crate::link::BYE_WAIT;
         for (_, c) in conns {
-            c.link.try_bye(reason);
+            c.link.try_bye_by(reason, deadline);
             c.link.close();
         }
     }
@@ -1540,8 +1542,10 @@ impl PeerHost for PeerServer {
             }
             (n, closing)
         };
+        // One wait for every goodbye: a revoke runs on the engine thread.
+        let deadline = Instant::now() + crate::link::BYE_WAIT;
         for c in closing {
-            c.link.try_bye(ByeReason::Revoked);
+            c.link.try_bye_by(ByeReason::Revoked, deadline);
             c.link.close();
         }
         let what = match &target {

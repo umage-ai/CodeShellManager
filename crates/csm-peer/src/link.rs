@@ -90,6 +90,8 @@ fn io_err(e: &std::io::Error) -> LinkError {
 
 /// How long a write may block before the connection is given up.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a goodbye waits for a busy writer (see [`Link::try_bye`]).
+pub(crate) const BYE_WAIT: Duration = Duration::from_millis(50);
 
 /// Frame reading and writing on a socket, before and while it is being secured.
 pub(crate) struct Io {
@@ -222,24 +224,27 @@ impl Link {
     /// is cut by `close`). Without the goodbye a revoked device only sees a silent close, and
     /// retries until a streak of them counts as a refusal.
     pub(crate) fn try_bye(&self, reason: ByeReason) {
+        self.try_bye_by(reason, std::time::Instant::now() + BYE_WAIT);
+    }
+
+    /// [`Link::try_bye`], waiting for the writer until `deadline` at most. Several links closed
+    /// together (a revoke, the server turned off: both on the engine thread) share one deadline,
+    /// so the wait is [`BYE_WAIT`] in all, not per link.
+    pub(crate) fn try_bye_by(&self, reason: ByeReason, deadline: std::time::Instant) {
         if self.is_closed() {
             return;
         }
         let Ok(plains) = Frame::Control(Msg::Bye { reason }).encode() else { return };
-        let mut writer = None;
-        for _ in 0..25 {
+        let writer = loop {
             match self.writer.try_lock() {
-                Ok(w) => {
-                    writer = Some(w);
-                    break;
+                Ok(w) => break Some(w),
+                Err(std::sync::TryLockError::Poisoned(p)) => break Some(p.into_inner()),
+                Err(std::sync::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
                 }
-                Err(std::sync::TryLockError::Poisoned(p)) => {
-                    writer = Some(p.into_inner());
-                    break;
-                }
-                Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_millis(2)),
+                Err(std::sync::TryLockError::WouldBlock) => break None,
             }
-        }
+        };
         if let Some(mut w) = writer {
             for p in &plains {
                 if self.write_one(&mut w, p, false).is_err() {
