@@ -276,9 +276,14 @@ fn insert_output_in(tx: &rusqlite::Connection, session_id: &str, ts: i64, lines:
     let bytes: i64 = tx.query_row("SELECT bytes FROM sessions WHERE session_id = ?1", [session_id], |r| r.get(0))?;
     let cap = i64::try_from(max_bytes).unwrap_or(i64::MAX);
     if bytes > cap {
+        // The counter only decides when to look: the trim goes by the bytes really stored, and the
+        // counter is set from them. A database an older build trimmed has it too high (characters
+        // were taken off a byte count), and trusting it would delete all of the session's rows.
+        let real: i64 =
+            tx.query_row("SELECT COALESCE(SUM(length(CAST(text AS BLOB))), 0) FROM output WHERE session_id = ?1", [session_id], |r| r.get(0))?;
         let keep = cap / 100 * TRIM_TO_PERCENT;
-        let freed = trim(tx, session_id, bytes - keep)?;
-        tx.execute("UPDATE sessions SET bytes = MAX(0, bytes - ?2) WHERE session_id = ?1", params![session_id, freed])?;
+        let freed = if real > cap { trim(tx, session_id, real - keep)? } else { 0 };
+        tx.execute("UPDATE sessions SET bytes = MAX(0, ?2) WHERE session_id = ?1", params![session_id, real - freed])?;
     }
     Ok(())
 }
@@ -880,6 +885,27 @@ mod tests {
         assert!(real <= 900 && rows == 9, "trimmed to 90% of the cap: {rows} rows, {real} bytes");
         db.insert_output("s", 11, std::slice::from_ref(&line), 1000).unwrap();
         assert_eq!(output_bytes(&db, "s"), (10, 1000, 1000), "the next write fits: no trim");
+    }
+
+    /// An older build's trim took characters off the byte counter, so an existing database can
+    /// count far more than it holds. The trim goes by what is stored and corrects the counter.
+    #[test]
+    fn a_drifted_byte_counter_does_not_delete_the_whole_session() {
+        let mut db = mem();
+        let line = "x".repeat(100);
+        for i in 0..5 {
+            db.insert_output("s", i, std::slice::from_ref(&line), 1000).unwrap();
+        }
+        db.conn.execute("UPDATE sessions SET bytes = 5000 WHERE session_id = 's'", []).unwrap();
+        db.insert_output("s", 5, std::slice::from_ref(&line), 1000).unwrap();
+        assert_eq!(output_bytes(&db, "s"), (6, 600, 600), "nothing trimmed under the cap; the counter is set from the rows");
+        // Over the cap for real, with the counter drifted again: trimmed to 90%, not to nothing.
+        for i in 6..10 {
+            db.insert_output("s", i, std::slice::from_ref(&line), 1000).unwrap();
+        }
+        db.conn.execute("UPDATE sessions SET bytes = 1900 WHERE session_id = 's'", []).unwrap();
+        db.insert_output("s", 10, std::slice::from_ref(&line), 1000).unwrap();
+        assert_eq!(output_bytes(&db, "s"), (9, 900, 900));
     }
 
     /// One flush writes every session in one transaction; each session is its own savepoint.
