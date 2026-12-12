@@ -27,6 +27,8 @@ pub struct FrameCounters {
     pub views: u32,
     pub rebuilds: u32,
     pub lock_misses: u32,
+    /// Views that took their terminal's lock (the others reused their mesh without it).
+    pub locks: u32,
     /// Time spent building meshes (ms).
     pub build_ms: f32,
 }
@@ -114,6 +116,10 @@ pub fn modal_id() -> Id {
 }
 
 const PREVIEW_MIN_ZOOM: f32 = 0.66;
+/// How soon a view whose terminal was locked by its reader tries again: a frame and a half, so a
+/// miss does not by itself hold the window at the display rate (egui counts a delay shorter than a
+/// frame as "now"). Output that keeps coming repaints through the waker anyway.
+const LOCK_RETRY: std::time::Duration = std::time::Duration::from_millis(25);
 
 /// UI → terminal changes, applied when the view next gets the emulator's lock.
 #[derive(Debug, Clone)]
@@ -292,6 +298,13 @@ pub struct TerminalView {
     paste_req: Option<PasteRequest>,
     /// Ctrl+Shift+C asked for Claude's last reply this frame.
     copy_reply: bool,
+    /// The source's lock-free generation ([`TerminalSource::generation`]) when the view last held
+    /// the lock: while it stands still the mesh is reused without locking.
+    src_gen: Option<(u64, usize)>,
+    /// The terminal's size then.
+    term_size: Option<GridSize>,
+    /// A synchronized update was open then: it must be flushed by its deadline, under the lock.
+    sync_open: bool,
 }
 
 fn mods(m: egui::Modifiers) -> Mods {
@@ -427,6 +440,9 @@ impl TerminalView {
             image_paste: false,
             paste_req: None,
             copy_reply: false,
+            src_gen: None,
+            term_size: None,
+            sync_open: false,
         }
     }
 
@@ -468,6 +484,11 @@ impl TerminalView {
         let clicked = resp.is_pointer_button_down_on() || resp.clicked();
 
         let term = source.terminal();
+        // The source's lock-free generation: when it has not moved since the view last held the
+        // lock (and no synchronized update waits for its deadline), what was read then still holds.
+        // Keyed by the emulator too: a restarted session is a new terminal whose count starts over.
+        let src_gen = source.generation().zip(term.as_ref().map(|t| Arc::as_ptr(t) as usize));
+        let still = src_gen.is_some() && src_gen == self.src_gen && !self.sync_open;
         // Interactive: the grid follows the rect. Preview: the grid stays; the font shrinks.
         let (grid, zoom) = if opts.interactive {
             let m = renderer.fonts.metrics(ppp * scale);
@@ -480,7 +501,8 @@ impl TerminalView {
             }
             (Some(grid), 1.0)
         } else {
-            let size = term.as_ref().and_then(|t| t.try_lock().ok().map(|t| t.size()));
+            let size =
+                if still && self.term_size.is_some() { self.term_size } else { term.as_ref().and_then(|t| t.try_lock().ok().map(|t| t.size())) };
             let m = renderer.fonts.metrics(ppp * scale);
             // Previews are small but readable (the mock's 8.5 px), showing the bottom of the
             // screen where the prompt is; what does not fit is clipped at the top.
@@ -543,7 +565,24 @@ impl TerminalView {
 
         // Build or reuse the mesh.
         let now = Instant::now();
-        if let Some(term) = term {
+        // Nothing moved since the view last held the lock (no output, resize, scroll, selection,
+        // pointer cell or style change): the mesh stands, and the reader thread is not contended.
+        let reuse = still
+            && self.ops.is_empty()
+            && self.cache.as_ref().is_some_and(|c| {
+                let hover_ok = pointer_cell.is_none_or(|(col, row, _)| self.hover.as_ref().is_some_and(|h| h.key == (c.key.generation, col, row)));
+                let now_key = CacheKey {
+                    origin,
+                    ppp,
+                    focused,
+                    epoch: renderer.atlas.as_ref().map_or(u64::MAX, |a| a.epoch),
+                    px: m.px,
+                    style: style_key(&opts.style),
+                    ..c.key
+                };
+                hover_ok && now_key == c.key
+            });
+        if let Some(term) = term.filter(|_| !reuse) {
             let guard = match term.try_lock() {
                 Ok(g) => Some(g),
                 Err(std::sync::TryLockError::Poisoned(p)) => Some(p.into_inner()),
@@ -551,6 +590,7 @@ impl TerminalView {
             };
             match guard {
                 Some(mut t) => {
+                    renderer.frame.locks += 1;
                     self.apply_ops(&mut t, &ctx);
                     t.flush_sync_if_due(now);
                     // One logical line, and only when the cell or the screen changed.
@@ -564,6 +604,9 @@ impl TerminalView {
                         ctx.request_repaint_after(deadline.saturating_duration_since(now));
                     }
                     let size = t.size();
+                    self.src_gen = src_gen;
+                    self.term_size = Some(size);
+                    self.sync_open = t.sync_deadline().is_some();
                     let atlas = renderer.atlas.get_or_insert_with(|| GlyphAtlas::new(&ctx));
                     let key = CacheKey {
                         generation: t.generation(),
@@ -601,7 +644,9 @@ impl TerminalView {
                 }
                 None => {
                     renderer.frame.lock_misses += 1;
-                    ctx.request_repaint();
+                    // The reader holds it (output streaming in): try again shortly, not at once (an
+                    // immediate repaint spins the frame loop for as long as the output lasts).
+                    ctx.request_repaint_after(LOCK_RETRY);
                 }
             }
         }

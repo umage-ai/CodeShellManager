@@ -861,6 +861,10 @@ impl TerminalSource for EngineTerminal {
         self.handle.mode()
     }
 
+    fn generation(&self) -> Option<u64> {
+        Some(self.handle.generation())
+    }
+
     fn set_grid(&self, grid: GridSize) {
         let mut last = lock(&self.grid);
         if *last == Some(grid) {
