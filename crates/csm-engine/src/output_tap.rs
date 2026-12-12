@@ -30,6 +30,9 @@ pub const RATE_WINDOW_SECS: u64 = 60;
 /// One session's output tap. Cheap to share: subscriptions hold an `Arc` to it.
 pub struct OutputTap {
     inner: Mutex<Inner>,
+    /// One wake slot per live subscription, under a lock of its own: a nudge never waits for a
+    /// subscriber copying out of the ring. A dropped subscription is removed on the next nudge.
+    wakers: Mutex<Vec<SyncSender<()>>>,
     origin: Instant,
     /// Every byte fed so far. Only the feeder advances it, so its value is the absolute offset
     /// of the next feed, and it is read without the lock.
@@ -42,9 +45,6 @@ pub struct OutputTap {
 
 struct Inner {
     ring: Ring,
-    /// One wake slot per live subscription; a subscription that is dropped is removed on the
-    /// next feed that gets in.
-    subscribers: Vec<SyncSender<()>>,
     rate: RateMeter,
     evicted_bytes: u64,
     resyncs: u64,
@@ -105,11 +105,11 @@ impl OutputTap {
         Self {
             inner: Mutex::new(Inner {
                 ring: Ring { bytes: VecDeque::new(), capacity: capacity.max(1), oldest: 0 },
-                subscribers: Vec::new(),
                 rate: RateMeter::new(),
                 evicted_bytes: 0,
                 resyncs: 0,
             }),
+            wakers: Mutex::new(Vec::new()),
             origin: Instant::now(),
             fed: AtomicU64::new(0),
             dropped_bytes: AtomicU64::new(0),
@@ -134,7 +134,21 @@ impl OutputTap {
     /// Appends PTY output. Never waits: if the tap is busy the bytes are dropped and counted.
     /// Returns the absolute offset just past these bytes (dropped ones take an offset too).
     pub fn feed(&self, data: &[u8]) -> u64 {
+        let end = self.feed_quiet(data);
+        self.nudge();
+        end
+    }
+
+    /// [`feed`](Self::feed) without waking the subscribers: the caller [`nudge`](Self::nudge)s them
+    /// once what they wait for is ready (the session's emulator has consumed the bytes).
+    pub fn feed_quiet(&self, data: &[u8]) -> u64 {
         self.feed_at(data, Instant::now())
+    }
+
+    /// Wakes every subscriber waiting in [`Subscription::wait`], and forgets dropped ones.
+    pub fn nudge(&self) {
+        let mut w = self.wakers.lock().unwrap_or_else(PoisonError::into_inner);
+        w.retain(|tx| !matches!(tx.try_send(()), Err(TrySendError::Disconnected(()))));
     }
 
     /// The absolute offset just past every byte fed so far (dropped ones included). Lock-free.
@@ -169,7 +183,6 @@ impl OutputTap {
             }
         }
         g.rate.record(n.saturating_add(folded), now.saturating_duration_since(self.origin));
-        g.subscribers.retain(|tx| !matches!(tx.try_send(()), Err(TrySendError::Disconnected(()))));
         end
     }
 
@@ -177,10 +190,8 @@ impl OutputTap {
     /// ring no longer holds gives [`Read::Resync`] on the first read.
     pub fn subscribe(self: &Arc<Self>, from: Option<u64>) -> Subscription {
         let (tx, rx) = mpsc::sync_channel(1);
-        let mut g = self.lock();
-        let next = from.unwrap_or_else(|| g.ring.end());
-        g.subscribers.push(tx);
-        drop(g);
+        let next = from.unwrap_or_else(|| self.lock().ring.end());
+        self.wakers.lock().unwrap_or_else(PoisonError::into_inner).push(tx);
         Subscription { tap: Arc::clone(self), next, wake: rx }
     }
 
@@ -296,7 +307,17 @@ impl Ring {
             return None;
         }
         let rel = usize::try_from(from.checked_sub(self.oldest)?).ok()?;
-        Some(self.bytes.iter().skip(rel).take(max).copied().collect())
+        // Two slice copies (the deque's halves), not one byte at a time: the lock is held briefly.
+        let (a, b) = self.bytes.as_slices();
+        let n = max.min(self.bytes.len().saturating_sub(rel));
+        let mut out = Vec::with_capacity(n);
+        let head = a.get(rel..).unwrap_or_default();
+        let take = head.len().min(n);
+        out.extend_from_slice(head.get(..take).unwrap_or_default());
+        let skip_b = rel.saturating_sub(a.len());
+        let tail = b.get(skip_b..).unwrap_or_default();
+        out.extend_from_slice(tail.get(..(n - take).min(tail.len())).unwrap_or_default());
+        Some(out)
     }
 }
 
@@ -548,13 +569,13 @@ mod tests {
         let t = tap(64);
         let kept = t.subscribe(None);
         let dropped = t.subscribe(None);
-        assert_eq!(t.lock().subscribers.len(), 2);
+        assert_eq!(t.wakers.lock().unwrap().len(), 2);
         drop(dropped);
         t.feed(b"a");
-        assert_eq!(t.lock().subscribers.len(), 1, "the feed prunes the dropped one");
+        assert_eq!(t.wakers.lock().unwrap().len(), 1, "the feed's nudge prunes the dropped one");
         drop(kept);
         t.feed(b"b");
-        assert_eq!(t.lock().subscribers.len(), 0);
+        assert_eq!(t.wakers.lock().unwrap().len(), 0);
     }
 
     #[test]
@@ -602,5 +623,61 @@ mod tests {
         let t = tap(8);
         t.feed(b"");
         assert_eq!(t.stats(), OutputStats { ring_bytes: 8, ..OutputStats::default() });
+    }
+
+    /// A read is the bytes at those offsets wherever the deque's halves split, at every start
+    /// and length.
+    #[test]
+    fn reads_across_the_deques_wrap_are_exact() {
+        let mut ring = Ring { bytes: VecDeque::with_capacity(16), capacity: 16, oldest: 0 };
+        let mut all = Vec::new();
+        for i in 0..40u8 {
+            let chunk: Vec<u8> = (0..(i % 7 + 1)).map(|k| i.wrapping_mul(31).wrapping_add(k)).collect();
+            assert!(ring.push(u64::try_from(all.len()).unwrap(), &chunk).is_ok());
+            all.extend_from_slice(&chunk);
+            for from in ring.oldest..=ring.end() {
+                for max in [0, 1, 3, 16, 100] {
+                    let start = usize::try_from(from).unwrap();
+                    let want: Vec<u8> = all[start..].iter().take(max).copied().collect();
+                    assert_eq!(ring.read(from, max), Some(want), "from {from} max {max}");
+                }
+            }
+            assert_eq!(ring.read(ring.end() + 1, 4), None);
+            if ring.oldest > 0 {
+                assert_eq!(ring.read(ring.oldest - 1, 4), None);
+            }
+        }
+    }
+
+    /// A quiet feed wakes nobody; the nudge after it does.
+    #[test]
+    fn a_quiet_feed_wakes_subscribers_only_when_nudged() {
+        let t = tap(64);
+        let sub = t.subscribe(None);
+        t.feed_quiet(b"abc");
+        assert!(!sub.wait(Duration::from_millis(20)), "not yet");
+        t.nudge();
+        assert!(sub.wait(Duration::from_millis(20)));
+        t.feed(b"d");
+        assert!(sub.wait(Duration::from_millis(20)), "a plain feed still wakes");
+    }
+
+    /// One subscriber read of a full chunk: the time the tap's lock is held.
+    #[test]
+    #[ignore = "timing, release mode"]
+    fn ring_read_bench() {
+        let t = tap(RING_BYTES);
+        let block = vec![b'x'; 4096];
+        for _ in 0..(RING_BYTES / block.len()) + 3 {
+            t.feed(&block);
+        }
+        let mut sub = t.subscribe(Some(t.stats().oldest_offset + 1));
+        let n = 200u32;
+        let start = Instant::now();
+        for _ in 0..n {
+            sub = t.subscribe(Some(t.stats().oldest_offset + 1));
+            std::hint::black_box(sub.read(READ_CHUNK_BYTES));
+        }
+        eprintln!("{} KiB read: {:?} each", READ_CHUNK_BYTES / 1024, start.elapsed() / n);
     }
 }

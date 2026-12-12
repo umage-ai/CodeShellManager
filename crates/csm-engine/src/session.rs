@@ -330,7 +330,9 @@ impl SessionIo {
                 ix.feed(&io.id, bytes);
             }
             // Non-blocking too: the ring drops its oldest bytes, and no subscriber is waited for.
-            let end = io.output.feed(bytes);
+            // Subscribers (remote streams) send only what the emulator has consumed: they are
+            // nudged after each slice's offset below, not now, so they never wake to wait.
+            let end = io.output.feed_quiet(bytes);
             // Parsed in slices, the lock released between them, so a pane's try_lock gets a turn
             // while a burst streams in. Each slice moves the offset to where the grid has got.
             let mut events = Vec::new();
@@ -342,6 +344,7 @@ impl SessionIo {
                 io.term_offset.store(end.saturating_sub(left as u64), Ordering::Release);
                 events.extend(t.take_events());
                 drop(t);
+                io.output.nudge();
                 io.bump();
             }
             if io.detector_active.load(Ordering::Acquire) {

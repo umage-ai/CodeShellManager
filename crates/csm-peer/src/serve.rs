@@ -902,12 +902,9 @@ impl Run {
             }
             let max = usize::try_from(limit).unwrap_or(usize::MAX);
             if max == 0 {
-                if sub.behind() > 0 {
-                    // Fed but not yet consumed by the emulator: a moment.
-                    std::thread::sleep(Duration::from_millis(1));
-                } else {
-                    sub.wait(IDLE_WAIT);
-                }
+                // Nothing consumed by the emulator yet: the session nudges the subscription each
+                // time the emulator's offset moves, so wait for that rather than spin.
+                sub.wait(IDLE_WAIT);
                 continue;
             }
             match sub.read(max) {
