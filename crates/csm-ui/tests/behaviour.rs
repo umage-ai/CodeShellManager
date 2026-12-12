@@ -1017,11 +1017,13 @@ fn notification_toggles_decide_what_reaches_the_os() {
     assert_eq!(sent[0].session_id, quiet[1]);
     assert!(!sent[0].sound, "no sound unless asked for");
     assert!(sent[0].title.starts_with("CodeShellManager — "));
-    // Staying there is not news.
+    // Staying there is not news, and an unchanged model is not looked at again.
+    let passes = h.state().notifier_passes();
     for _ in 0..5 {
         h.step();
     }
     assert!(h.state_mut().take_notifications().is_empty());
+    assert_eq!(h.state().notifier_passes(), passes, "idle frames skip the notifier");
 
     // The sound follows its own toggle.
     click_far(&mut h, "Play a sound with notifications");

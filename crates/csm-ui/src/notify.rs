@@ -16,7 +16,15 @@ const OUTBOX_MAX: usize = 32;
 pub struct NotifyState {
     notifier: Notifier,
     outbox: Vec<Notification>,
+    /// What the notifier last saw: the model and the context (but the clock). The notifier acts on
+    /// changes only, so the same again is skipped without building its observations.
+    seen: Option<Seen>,
+    /// How many times the notifier observed (tests and diagnostics).
+    observed: u64,
 }
+
+/// The inputs of one [`Notifier::observe`], the clock aside.
+type Seen = (std::sync::Weak<crate::model::UiModel>, bool, bool, bool, Option<String>);
 
 /// What a session's status means to the notifier.
 pub fn attention(s: Status) -> Attention {
@@ -59,22 +67,37 @@ impl CsmApp {
     /// egui's stands still: see [`crate::background`]).
     pub(crate) fn watch_attention(&mut self, ctx: &egui::Context, time: f64) {
         let model = self.model.clone();
+        // Hidden to the tray: nobody is looking at any session.
+        let front = if self.background.hidden { None } else { ctx.input(|i| window_in_front(&i.raw.viewports)) };
+        // Quitting: sessions being stopped are not news.
+        let enabled = self.prefs.notifications && model.shutdown.is_none();
+        let sound = self.prefs.notification_sound;
+        let focused_session = looking_at(front, &model.sessions, model.active.as_deref());
+        // The notifier reacts to changes only: the same model and context as last time (most
+        // frames) decide nothing, so they are not observed again.
+        let same = self.ui.notify.seen.as_ref().is_some_and(|(m, e, s, f, at)| {
+            std::sync::Weak::ptr_eq(m, &std::sync::Arc::downgrade(&model))
+                && (*e, *s, *f) == (enabled, sound, front.is_some())
+                && at.as_deref() == focused_session
+        });
+        if same {
+            return;
+        }
+        self.ui.notify.seen = Some((std::sync::Arc::downgrade(&model), enabled, sound, front.is_some(), focused_session.map(str::to_owned)));
         let obs: Vec<Observation<'_>> = model
             .sessions
             .iter()
             .map(|s| Observation { session_id: &s.id, name: &s.name, attention: attention(s.status), detail: &s.detail })
             .collect();
-        // Hidden to the tray: nobody is looking at any session.
-        let front = if self.background.hidden { None } else { ctx.input(|i| window_in_front(&i.raw.viewports)) };
         let cx = NotifyContext {
-            // Quitting: sessions being stopped are not news.
-            enabled: self.prefs.notifications && model.shutdown.is_none(),
-            sound: self.prefs.notification_sound,
+            enabled,
+            sound,
             window_focused: front.is_some(),
-            focused_session: looking_at(front, &model.sessions, model.active.as_deref()),
+            focused_session,
             // egui's clock: seconds since the app started, monotonic enough for a 5 s limit.
             now_ms: (time * 1000.0) as i64,
         };
+        self.ui.notify.observed += 1;
         let out = self.ui.notify.notifier.observe(&obs, &cx);
         self.queue(out);
     }
@@ -110,6 +133,12 @@ impl CsmApp {
     /// test).
     pub fn take_notifications(&mut self) -> Vec<Notification> {
         std::mem::take(&mut self.ui.notify.outbox)
+    }
+
+    /// How many times the notifier has looked at the sessions: only when the model or what the
+    /// person is looking at changed (tests and diagnostics).
+    pub fn notifier_passes(&self) -> u64 {
+        self.ui.notify.observed
     }
 
     /// Sessions waiting on an approval or a question (the tray's tooltip).
