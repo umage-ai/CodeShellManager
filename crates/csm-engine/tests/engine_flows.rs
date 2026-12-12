@@ -1634,3 +1634,48 @@ fn a_restored_session_waiting_its_turn_jumps_the_queue_when_focused_or_shown() {
         h.wait_status(&format!("r{i}"), Status::Idle);
     }
 }
+
+/// Claude launches the spawn gate held back past their slots keep a stagger between them; the one
+/// that waits that extra stagger says when it now starts, never a time that has already passed.
+#[test]
+fn a_claude_launch_waiting_an_extra_stagger_says_when_it_now_starts() {
+    use std::sync::{Arc, Condvar, Mutex};
+    let started: Arc<Mutex<Vec<String>>> = Arc::default();
+    let release: Arc<(Mutex<bool>, Condvar)> = Arc::default();
+    let (log, hold) = (started.clone(), release.clone());
+    let mut app = test_app();
+    app.settings.claude_launch_stagger_ms = 600;
+    for i in 0..6 {
+        app.sessions.push(ShellSession { id: format!("c{i}"), command: "claude".into(), working_folder: ".".into(), ..Default::default() });
+    }
+    let h = H::start(app, move |o| {
+        let inner = o.pty.clone();
+        o.first_size_timeout = Duration::from_millis(50);
+        o.pty = Arc::new(move |opts| {
+            let id = opts.env.iter().find(|(k, _)| k == "CSM_SESSION_ID").and_then(|(_, v)| v.clone()).unwrap_or_default();
+            log.lock().unwrap().push(id.to_string_lossy().into_owned());
+            let (lock, cv) = &*hold;
+            let mut go = lock.lock().unwrap();
+            while !*go {
+                go = cv.wait(go).unwrap();
+            }
+            drop(go);
+            inner(opts)
+        });
+    });
+    // Four launches fill the gate and hold it; the last two pass their slots waiting in it.
+    h.wait_until("four launches hold the gate", |_| started.lock().unwrap().len() >= 4);
+    std::thread::sleep(Duration::from_millis(1500));
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let released = now();
+    {
+        let (lock, cv) = &*release;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    // Both go through the gate together: one starts, the other waits a stagger and says so.
+    h.wait_until("the second of them says when it now starts", |v| v.sessions.iter().any(|s| s.starts_at_ms.is_some_and(|at| at > released)));
+    for i in 0..6 {
+        h.wait_status(&format!("c{i}"), Status::Idle);
+    }
+}

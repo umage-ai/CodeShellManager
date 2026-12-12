@@ -833,6 +833,22 @@ struct SeedJob {
 }
 
 impl SpawnJob {
+    /// A Claude launch waits `wait` for the stagger: the pane and the sidebar row say "Starting in
+    /// N s" meanwhile.
+    fn announce_start(&self, wait: Duration) {
+        let at = now_ms().saturating_add(i64::try_from(wait.as_millis()).unwrap_or(i64::MAX));
+        let (id, instance) = (self.io.id.clone(), self.io.instance);
+        self.engine.post(Box::new(move |ctx: &mut Ctx<'_>| {
+            if let Some(rt) = ctx.state.rt.sessions.get_mut(&id)
+                && rt.io.instance == instance
+                && rt.phase == Phase::Starting
+            {
+                rt.starts_at_ms = Some(at);
+                ctx.state.touch();
+            }
+        }));
+    }
+
     /// On a worker: resolve argv, wait for the Claude slot, spawn, wire the reader and exit.
     fn run(mut self) -> Result<Spawned, String> {
         // Seed first, so the argv below has `--remote-control` when it was on. Bounded
@@ -857,18 +873,7 @@ impl SpawnJob {
             let slot = reserve_claude_slot(&self.gate, self.stagger);
             let wait = slot.saturating_duration_since(Instant::now());
             if !wait.is_zero() {
-                // The pane and the sidebar row say "Starting in N s" meanwhile.
-                let at = now_ms().saturating_add(i64::try_from(wait.as_millis()).unwrap_or(i64::MAX));
-                let (id, instance) = (self.io.id.clone(), self.io.instance);
-                self.engine.post(Box::new(move |ctx: &mut Ctx<'_>| {
-                    if let Some(rt) = ctx.state.rt.sessions.get_mut(&id)
-                        && rt.io.instance == instance
-                        && rt.phase == Phase::Starting
-                    {
-                        rt.starts_at_ms = Some(at);
-                        ctx.state.touch();
-                    }
-                }));
+                self.announce_start(wait);
                 thread::sleep(wait);
             }
         }
@@ -882,6 +887,8 @@ impl SpawnJob {
             }
             let Some(wait) = claude_launch_clear(&self.gate, self.stagger, Instant::now()) else { break permit };
             drop(permit);
+            // Its slot has passed: the pane says when it now starts, not a time gone by.
+            self.announce_start(wait);
             thread::sleep(wait);
             if self.io.closed.load(Ordering::Acquire) {
                 return Err("the session was closed before it started".into());
