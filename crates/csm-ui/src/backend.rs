@@ -20,8 +20,9 @@
 //! `inbox_panel_set`).
 
 use std::cell::RefCell;
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use csm_engine::{Caller, Effects, Engine, Event, Registry, Reply, ToolSpec, Toolset};
 use serde_json::Value;
@@ -72,6 +73,11 @@ pub trait ToolPort {
     fn poll(&mut self) -> (Vec<(Call, Reply)>, Vec<Event>);
     /// Whether replies are still outstanding (the frame loop keeps polling while they are).
     fn busy(&self) -> bool;
+    /// Wakes `ctx` when a reply arrives, so the frame loop need not repaint at the display rate
+    /// while calls are out. Called once a frame; `false`: this port cannot, keep polling while busy.
+    fn wake_on_reply(&mut self, _ctx: &egui::Context) -> bool {
+        false
+    }
     /// Calls submitted so far (most recent last), for tests and diagnostics.
     fn submitted(&self) -> &[Call];
     /// Every tool the port offers now, in registration order (built-in tools first). Shared, so
@@ -209,11 +215,90 @@ pub enum UploadEvent {
 pub struct EnginePort {
     engine: Engine,
     events: Receiver<Event>,
-    pending: Vec<(Call, Receiver<Reply>)>,
+    /// The calls out, shared with the thread that wakes the UI when a reply comes.
+    calls: Arc<Calls>,
+    /// Submission order, so replies are handed out in the order the calls were made.
+    seq: u64,
     log: Vec<Call>,
     /// The last tool list and the registry it was built from. Rebuilt only when the engine swaps
     /// its registry (add-on tools came or went). Only the UI thread reads it.
     tools: RefCell<ToolCache>,
+}
+
+/// The calls waiting for a reply and the replies not yet polled. The UI thread submits and polls;
+/// the reply watcher (started by [`ToolPort::wake_on_reply`]) moves finished calls to `done` and
+/// requests a repaint, so the frame loop does not spin at the display's rate while calls are out.
+#[derive(Default)]
+struct Calls {
+    state: Mutex<CallState>,
+    /// Signalled when a call is submitted or the port is dropped.
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct CallState {
+    pending: Vec<(u64, Call, Receiver<Reply>)>,
+    done: Vec<(u64, Call, Reply)>,
+    /// The watcher could not be started (no retry, no log line every frame).
+    failed: bool,
+    /// The context to wake; the watcher runs once this is set.
+    ctx: Option<egui::Context>,
+    stop: bool,
+}
+
+/// How often the reply watcher looks while calls are out (never while none are).
+const REPLY_CHECK: Duration = Duration::from_millis(4);
+
+impl Calls {
+    fn lock(&self) -> std::sync::MutexGuard<'_, CallState> {
+        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Moves every finished call to `done`; whether any did.
+    fn collect(st: &mut CallState) -> bool {
+        let before = st.done.len();
+        let mut i = 0;
+        while i < st.pending.len() {
+            let reply = match st.pending.get(i).map(|(_, _, rx)| rx.try_recv()) {
+                Some(Ok(reply)) => reply,
+                Some(Err(TryRecvError::Disconnected)) => Err(csm_engine::ToolError::Failed("the engine stopped".into())),
+                Some(Err(TryRecvError::Empty)) | None => {
+                    i += 1;
+                    continue;
+                }
+            };
+            let (seq, call, _) = st.pending.remove(i);
+            st.done.push((seq, call, reply));
+        }
+        st.done.len() > before
+    }
+
+    /// The watcher: parked while no call is out, else checks every [`REPLY_CHECK`] and wakes the
+    /// UI when a reply came.
+    fn watch(self: Arc<Self>) {
+        loop {
+            let mut st = self.lock();
+            while !st.stop && st.pending.is_empty() {
+                st = self.changed.wait(st).unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            if st.stop {
+                return;
+            }
+            let wake = if Self::collect(&mut st) { st.ctx.clone() } else { None };
+            drop(st);
+            if let Some(ctx) = wake {
+                ctx.request_repaint();
+            }
+            std::thread::sleep(REPLY_CHECK);
+        }
+    }
+}
+
+impl Drop for EnginePort {
+    fn drop(&mut self) {
+        self.calls.lock().stop = true;
+        self.calls.changed.notify_all();
+    }
 }
 
 /// The registry a tool list was built from, and the list.
@@ -225,7 +310,7 @@ const LOG_MAX: usize = 256;
 impl EnginePort {
     pub fn new(engine: Engine) -> Self {
         let events = engine.subscribe();
-        Self { engine, events, pending: Vec::new(), log: Vec::new(), tools: RefCell::new(None) }
+        Self { engine, events, calls: Arc::default(), seq: 0, log: Vec::new(), tools: RefCell::new(None) }
     }
 }
 
@@ -292,22 +377,19 @@ impl ToolPort for EnginePort {
             self.log.remove(0);
         }
         self.log.push(call.clone());
-        self.pending.push((call, rx));
+        self.seq += 1;
+        self.calls.lock().pending.push((self.seq, call, rx));
+        self.calls.changed.notify_all();
     }
 
     fn poll(&mut self) -> (Vec<(Call, Reply)>, Vec<Event>) {
-        let mut done = Vec::new();
-        let mut keep = Vec::new();
-        for (call, rx) in self.pending.drain(..) {
-            match rx.try_recv() {
-                Ok(reply) => done.push((call, reply)),
-                Err(TryRecvError::Empty) => keep.push((call, rx)),
-                Err(TryRecvError::Disconnected) => {
-                    done.push((call, Err(csm_engine::ToolError::Failed("the engine stopped".into()))));
-                }
-            }
-        }
-        self.pending = keep;
+        let mut done = {
+            let mut st = self.calls.lock();
+            Calls::collect(&mut st);
+            std::mem::take(&mut st.done)
+        };
+        done.sort_by_key(|(seq, _, _)| *seq);
+        let done = done.into_iter().map(|(_, call, reply)| (call, reply)).collect();
         let mut events = Vec::new();
         while let Ok(e) = self.events.try_recv() {
             events.push(e);
@@ -316,7 +398,28 @@ impl ToolPort for EnginePort {
     }
 
     fn busy(&self) -> bool {
-        !self.pending.is_empty()
+        let st = self.calls.lock();
+        !st.pending.is_empty() || !st.done.is_empty()
+    }
+
+    /// Starts the reply watcher once (see [`Calls`]).
+    fn wake_on_reply(&mut self, ctx: &egui::Context) -> bool {
+        let mut st = self.calls.lock();
+        if st.ctx.is_some() || st.failed {
+            return !st.failed;
+        }
+        let calls = self.calls.clone();
+        match std::thread::Builder::new().name("csm-ui-replies".into()).spawn(move || calls.watch()) {
+            Ok(_) => {
+                st.ctx = Some(ctx.clone());
+                true
+            }
+            Err(e) => {
+                log::error!("ui: no reply watcher ({e}); the frame loop polls while calls are out");
+                st.failed = true;
+                false
+            }
+        }
     }
 
     fn submitted(&self) -> &[Call] {
@@ -386,5 +489,34 @@ mod tests {
         }
         assert_eq!(replies.len(), 1, "the engine answers the call");
         assert!(!port.busy());
+    }
+
+    #[test]
+    fn a_reply_wakes_the_window_without_a_poll_and_replies_keep_their_order() {
+        let engine = crate::demo_engine().expect("the demo engine starts");
+        let mut port = EnginePort::new(engine.clone());
+        let ctx = egui::Context::default();
+        let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = woken.clone();
+        ctx.set_request_repaint_callback(move |_| {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+        assert!(port.wake_on_reply(&ctx));
+        assert!(port.wake_on_reply(&ctx), "one watcher, started once");
+        port.submit("session_list", serde_json::json!({}));
+        port.submit("group_list", serde_json::json!({}));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while woken.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            assert!(std::time::Instant::now() < deadline, "the reply wakes the window by itself");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let mut ids = Vec::new();
+        while port.busy() {
+            assert!(std::time::Instant::now() < deadline);
+            ids.extend(port.poll().0.into_iter().map(|(c, _)| c.id));
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(ids, ["session_list", "group_list"], "in the order they were made");
+        engine.shutdown();
     }
 }

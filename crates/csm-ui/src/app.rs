@@ -682,6 +682,9 @@ pub struct UiState {
     /// run outputs the Runs tab showed: with `shown_panes`, `Backend::watch_output` at the frame's end.
     pub watched_screens: Vec<SessionId>,
     pub shown_runs: Vec<(SessionId, String)>,
+    /// The tool port wakes the window when a reply comes (`ToolPort::wake_on_reply`): no repaint
+    /// per frame while calls are out.
+    pub replies_wake: bool,
     /// The last active session seen, to move keyboard focus when it changes.
     pub last_active: Option<SessionId>,
     pub settings: SettingsState,
@@ -1497,7 +1500,8 @@ impl CsmApp {
         let n = self.backend.tick(ctx);
         self.notices(ctx, n);
         self.model = self.backend.model();
-        if self.dispatch.busy() {
+        self.ui.replies_wake = self.dispatch.wake_on_reply(ctx);
+        if self.dispatch.busy() && !self.ui.replies_wake {
             ctx.request_repaint();
         }
     }
@@ -3066,7 +3070,8 @@ impl CsmApp {
         for a in actions {
             self.run(&ctx, a);
         }
-        if self.dispatch.busy() {
+        // A port that wakes the window when a reply comes needs no frame per vsync while calls are out.
+        if self.dispatch.busy() && !self.ui.replies_wake {
             ctx.request_repaint();
         }
     }
