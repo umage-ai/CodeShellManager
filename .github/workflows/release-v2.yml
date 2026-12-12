@@ -499,12 +499,34 @@ jobs:
           echo "latest=$latest" >> "$GITHUB_OUTPUT"
           echo "$TAG is $GITHUB_SHA; make_latest=$latest"
 
+      # The text above the generated notes (release-v2-unix.yml leaves the notes as this job writes
+      # them, it only adds its files). The 0.x app's update check
+      # links to the release page, which lists every platform's files; this line tells its users
+      # which one to take. A beta (its own channel) never replaces 0.x, so it gets no such line.
+      - name: Write the release notes header
+        shell: bash
+        run: |
+          set -euo pipefail
+          : > release-notes-header.md
+          case "$TAG" in *-beta.*) exit 0 ;; esac
+          msi="CodeShellManager-${TAG#v}-Setup.msi"
+          if [ "$PRERELEASE" = "true" ]; then
+            via="This is a release candidate: winget and Chocolatey get the final release."
+          else
+            via="winget and Chocolatey users get it through their usual upgrade."
+          fi
+          {
+            echo "**Upgrading from CodeShellManager 0.x on Windows?** Download **$msi** below and run it. It replaces the 0.x app. On its first start, version 2 imports your sessions, groups, settings and project notes; the 0.x data is left untouched. $via"
+            echo
+          } > release-notes-header.md
+
       - name: Create GitHub release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           prerelease: ${{ needs.build.outputs.prerelease == 'true' }}
           make_latest: ${{ steps.check.outputs.latest }}
           name: CodeShellManager ${{ needs.build.outputs.semver }}
+          body_path: release-notes-header.md
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |

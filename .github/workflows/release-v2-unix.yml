@@ -770,8 +770,11 @@ jobs:
           echo "latest=$latest" >> "$GITHUB_OUTPUT"
           echo "$TAG is $GITHUB_SHA; make_latest=$latest"
 
-      # The same pinned action and the same flags as release-v2.yml, so the release keeps its
-      # title, pre-release flag and "latest" whichever workflow touches it last.
+      # The same pinned action and the same title, pre-release flag and "latest" as release-v2.yml,
+      # so the release keeps them whichever workflow touches it last. The notes are release-v2.yml's
+      # (the 0.x upgrade line and the generated notes) and are left as they are: this job only ever
+      # updates the release that workflow created, and with no body and generate_release_notes on,
+      # the action would append a second copy of the generated notes to the existing text.
       - name: Attach to the GitHub release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
@@ -779,7 +782,7 @@ jobs:
           prerelease: ${{ needs.version.outputs.prerelease == 'true' }}
           make_latest: ${{ steps.check.outputs.latest }}
           name: CodeShellManager ${{ needs.version.outputs.semver }}
-          generate_release_notes: true
+          generate_release_notes: false
           fail_on_unmatched_files: true
           files: upload/*
 
