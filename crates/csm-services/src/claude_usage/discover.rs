@@ -44,11 +44,8 @@ pub fn claude_roots() -> Vec<PathBuf> {
     if let Some(home) = home_dir() {
         push(home.join(".claude"));
         if let Ok(rd) = fs::read_dir(&home) {
-            let mut extra: Vec<PathBuf> = rd
-                .filter_map(Result::ok)
-                .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with(".claude-")))
-                .map(|e| e.path())
-                .collect();
+            let mut extra: Vec<PathBuf> =
+                rd.filter_map(Result::ok).filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with(".claude-"))).map(|e| e.path()).collect();
             extra.sort();
             for p in extra {
                 push(p);
@@ -129,24 +126,39 @@ pub fn all_transcripts(roots: &[PathBuf], limit: usize) -> Vec<(PathBuf, i64)> {
 
 /// The subagent transcripts of a main transcript: `(agent id, path)`, sorted by path.
 pub fn subagent_files(main: &Path) -> Vec<(String, PathBuf)> {
-    let Some(stem) = main.file_stem() else { return Vec::new() };
-    let Some(dir) = main.parent() else { return Vec::new() };
-    let mut out = Vec::new();
-    walk(&dir.join(stem).join("subagents"), 0, &mut out);
-    out.sort_by(|a, b| a.1.cmp(&b.1));
-    out
+    subagent_files_and_dirs(main).0
 }
 
-fn walk(dir: &Path, depth: usize, out: &mut Vec<(String, PathBuf)>) {
+/// [`subagent_files`], and every folder it listed with that folder's own modification time,
+/// taken just before the listing (`<id>/subagents` first, `None` when it is missing). A file added
+/// or removed changes its own folder's time, not its parents': a caller that keeps the list
+/// checks each folder.
+#[allow(clippy::type_complexity)]
+pub fn subagent_files_and_dirs(main: &Path) -> (Vec<(String, PathBuf)>, Vec<(PathBuf, Option<SystemTime>)>) {
+    let mut out = Vec::new();
+    let mut dirs = Vec::new();
+    let (Some(stem), Some(dir)) = (main.file_stem(), main.parent()) else { return (out, dirs) };
+    walk(&dir.join(stem).join("subagents"), 0, &mut out, &mut dirs);
+    out.sort_by(|a, b| a.1.cmp(&b.1));
+    (out, dirs)
+}
+
+/// A folder's modification time; `None` when it is missing or has none.
+pub fn dir_mtime(dir: &Path) -> Option<SystemTime> {
+    fs::metadata(dir).and_then(|m| m.modified()).ok()
+}
+
+fn walk(dir: &Path, depth: usize, out: &mut Vec<(String, PathBuf)>, dirs: &mut Vec<(PathBuf, Option<SystemTime>)>) {
     if depth > 4 {
         return;
     }
+    dirs.push((dir.to_path_buf(), dir_mtime(dir)));
     let Ok(rd) = fs::read_dir(dir) else { return };
     for e in rd.filter_map(Result::ok) {
         let p = e.path();
         let Ok(ft) = e.file_type() else { continue };
         if ft.is_dir() {
-            walk(&p, depth + 1, out);
+            walk(&p, depth + 1, out, dirs);
         } else if ft.is_file()
             && let Some(name) = p.file_name().and_then(|n| n.to_str())
             && let Some(agent) = name.strip_prefix("agent-").and_then(|n| n.strip_suffix(".jsonl"))
@@ -201,6 +213,16 @@ pub fn transcript_cwd(path: &Path) -> Option<String> {
 /// under `roots`: `(session id, path)`. The fallback for sessions started before CSM recorded
 /// the id; two conversations in one folder make it a guess.
 pub fn newest_transcript_for_folder(roots: &[PathBuf], folder: &str) -> Option<(String, PathBuf)> {
+    newest_transcript_for_folder_with(roots, folder, &mut |p| transcript_cwd(p))
+}
+
+/// [`newest_transcript_for_folder`] with the transcripts' `cwd` from `cwd_of` (a caller that
+/// asks often keeps them: a transcript's `cwd` does not change).
+pub fn newest_transcript_for_folder_with(
+    roots: &[PathBuf],
+    folder: &str,
+    cwd_of: &mut dyn FnMut(&Path) -> Option<String>,
+) -> Option<(String, PathBuf)> {
     let names = project_dir_names(folder);
     let mut best: Option<(SystemTime, String, PathBuf)> = None;
     for root in roots {
@@ -219,7 +241,7 @@ pub fn newest_transcript_for_folder(roots: &[PathBuf], folder: &str) -> Option<(
                 if best.as_ref().is_some_and(|(m, ..)| *m >= modified) {
                     continue;
                 }
-                if transcript_cwd(&p).is_some_and(|c| same_folder(&c, folder)) {
+                if cwd_of(&p).is_some_and(|c| same_folder(&c, folder)) {
                     best = Some((modified, stem, p));
                 }
             }

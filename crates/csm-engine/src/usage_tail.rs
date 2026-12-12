@@ -182,8 +182,10 @@ const NEWER_CHECK: Duration = Duration::from_secs(3);
 /// How soon a transcript that was not found is looked for again (in its own folder's).
 const MISSING_RETRY: Duration = Duration::from_secs(2);
 /// Every project folder is searched for a known conversation not in its own folder's at most
-/// once per this many polls (10 s in production).
+/// once per this many polls (10 s in production), and less often while it is not found there
+/// either: twice the wait after each miss, up to [`FULL_SCAN_MAX_DOUBLINGS`] doublings (80 s).
 const FULL_SCAN_POLLS: u32 = 5;
+const FULL_SCAN_MAX_DOUBLINGS: u32 = 3;
 /// Every transcript under the roots is listed again once per this many polls (60 s in
 /// production), to read the history and conversations CSM didn't start.
 const HISTORY_POLLS: u32 = 30;
@@ -193,6 +195,12 @@ const HISTORY_MAX_FILES: usize = 20_000;
 const HISTORY_READS_PER_PASS: usize = 8;
 /// History files merely checked (stat, unchanged) per pass.
 const HISTORY_CHECKS_PER_PASS: usize = 400;
+/// A history transcript whose listed time is the one already read is skipped (with its
+/// subagents) once it was last written this long ago: a subagent can still be writing while its
+/// main transcript waits, but not for this long.
+const HISTORY_QUIET: Duration = Duration::from_secs(60 * 60);
+/// The most transcripts whose `cwd` is remembered (the folder guess and the `/clear` check).
+const CWD_CACHE_MAX: usize = 4096;
 /// How often Claude's `sessions/` folders are read (at most; never faster than the poll).
 const SESSIONS_EVERY: Duration = Duration::from_secs(2);
 /// Directory entries looked at per sessions folder, and files read from it, per pass.
@@ -330,17 +338,49 @@ struct Tailer {
     /// Parsed subagent meta files and workflow journals.
     cache: sub::Cache,
     shared: Arc<Mutex<Shared>>,
-    /// The history still to look at in this round (newest first), and when it was listed.
-    history: std::collections::VecDeque<PathBuf>,
+    /// The history still to look at in this round (newest first, with the modification time the
+    /// listing saw, epoch ms), and when it was listed.
+    history: std::collections::VecDeque<(PathBuf, i64)>,
     history_at: Option<Instant>,
     history_every: Duration,
     history_files: usize,
+    /// See [`HISTORY_QUIET`] (tests set it to zero).
+    history_quiet: Duration,
+    /// Read positions were dropped from `files` since every stored one was loaded: a file not in
+    /// `files` may have one in the index.
+    pruned: bool,
     /// The newest sessions-file record of each conversation (by Claude id), and when the folders
     /// were last read ([`SESSIONS_EVERY`]).
     records: HashMap<String, csm_core::remote_control::SessionRecord>,
     records_at: Option<Instant>,
     /// The light tail's positions (the add-on off), by path.
     light: HashMap<String, LightFile>,
+    /// Claude's `sessions/*.json` files as last read: their size and time, and what they said.
+    session_files: HashMap<PathBuf, (SessionStamp, Option<csm_core::remote_control::SessionRecord>)>,
+    /// Transcripts' `cwd` (it never changes once written); `None` with the size it was looked
+    /// for at, so a transcript that grew is looked at again.
+    cwds: HashMap<PathBuf, Result<String, u64>>,
+    /// What the passes cost on disk (tests and diagnostics).
+    io: IoCounts,
+}
+
+type SessionStamp = (u64, Option<std::time::SystemTime>);
+
+/// Disk work done by the reader, counted (what its caches are there to keep low).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct IoCounts {
+    /// Transcript heads read (a file opened to compare its first bytes).
+    heads: u64,
+    /// Subagent folders listed (`<id>/subagents/**`).
+    walks: u64,
+    /// Claude `sessions/*.json` files read.
+    session_reads: u64,
+    /// Transcripts opened for their `cwd` (the folder guess and the `/clear` check).
+    cwd_reads: u64,
+    /// Every project folder searched for a transcript not in its own folder's.
+    full_scans: u64,
+    /// History transcripts looked at (metadata) by the history pass.
+    history_checks: u64,
 }
 
 /// The reader's two cells the engine reads: what the price table is, and the table itself.
@@ -359,10 +399,21 @@ struct MainLook {
     full_at: Option<Instant>,
     /// When the folder was last checked for a newer conversation (a `/clear`).
     newer_at: Option<Instant>,
+    /// Full searches in a row that did not find it ([`FULL_SCAN_MAX_DOUBLINGS`]).
+    full_misses: u32,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run(rx: Receiver<Msg>, index: Index, roots: ClaudeRoots, override_path: Option<PathBuf>, poll: Duration, cells: Cells, shared: Arc<Mutex<Shared>>, mode: Mode) {
+fn run(
+    rx: Receiver<Msg>,
+    index: Index,
+    roots: ClaudeRoots,
+    override_path: Option<PathBuf>,
+    poll: Duration,
+    cells: Cells,
+    shared: Arc<Mutex<Shared>>,
+    mode: Mode,
+) {
     let (table, source) = load_prices(override_path.as_deref());
     let _ = cells.source.set(source);
     let table = Arc::new(table);
@@ -386,24 +437,7 @@ fn run(rx: Receiver<Msg>, index: Index, roots: ClaudeRoots, override_path: Optio
             }
         },
     );
-    let full_every = poll.saturating_mul(FULL_SCAN_POLLS);
-    let mut t = Tailer {
-        index,
-        table,
-        roots: resolve_roots(&roots),
-        files: HashMap::new(),
-        mains: HashMap::new(),
-        full_every,
-        cache: sub::Cache::default(),
-        shared,
-        history: std::collections::VecDeque::new(),
-        history_at: None,
-        history_every: poll.saturating_mul(HISTORY_POLLS),
-        history_files: 0,
-        records: HashMap::new(),
-        records_at: None,
-        light: HashMap::new(),
-    };
+    let mut t = Tailer::new(index, table, resolve_roots(&roots), poll, shared);
     let mut roots_at = Instant::now();
     let mut links: Vec<Link> = Vec::new();
     let mut more = false;
@@ -438,17 +472,7 @@ fn run(rx: Receiver<Msg>, index: Index, roots: ClaudeRoots, override_path: Optio
             t.roots = resolve_roots(&roots);
             roots_at = Instant::now();
         }
-        t.mains.retain(|k, _| links.iter().any(|l| &l.csm_session == k));
-        t.light.retain(|_, f| links.iter().any(|l| l.csm_session == f.session));
-        more = false;
-        for link in &links {
-            more |= if mode.usage { t.pass(link) } else { t.light_pass(link) };
-        }
-        t.prune_reports(&links);
-        t.sessions_pass(&links, poll);
-        if mode.history {
-            more |= t.history_pass();
-        }
+        more = t.step(&links, mode, poll);
     }
 }
 
@@ -466,6 +490,50 @@ struct LightFile {
 }
 
 impl Tailer {
+    fn new(index: Index, table: Arc<PriceTable>, roots: Vec<PathBuf>, poll: Duration, shared: Arc<Mutex<Shared>>) -> Tailer {
+        Tailer {
+            index,
+            table,
+            roots,
+            files: HashMap::new(),
+            mains: HashMap::new(),
+            full_every: poll.saturating_mul(FULL_SCAN_POLLS),
+            cache: sub::Cache::default(),
+            shared,
+            history: std::collections::VecDeque::new(),
+            history_at: None,
+            history_every: poll.saturating_mul(HISTORY_POLLS),
+            history_files: 0,
+            history_quiet: HISTORY_QUIET,
+            pruned: false,
+            records: HashMap::new(),
+            records_at: None,
+            light: HashMap::new(),
+            session_files: HashMap::new(),
+            cwds: HashMap::new(),
+            io: IoCounts::default(),
+        }
+    }
+
+    /// One pass over the followed sessions (and a little history). True when a file has more
+    /// to read straight away.
+    fn step(&mut self, links: &[Link], mode: Mode, poll: Duration) -> bool {
+        self.mains.retain(|k, _| links.iter().any(|l| &l.csm_session == k));
+        self.light.retain(|_, f| links.iter().any(|l| l.csm_session == f.session));
+        let mut more = false;
+        for link in links {
+            more |= if mode.usage { self.pass(link) } else { self.light_pass(link) };
+        }
+        // Once per pass, against every link's subagents: a link must not forget another's.
+        self.cache.sweep();
+        self.prune_reports(links);
+        self.sessions_pass(links, poll);
+        if mode.history {
+            more |= self.history_pass();
+        }
+        more
+    }
+
     /// The add-on or its history setting changed: drop what the old mode held.
     fn switch(&mut self, from: Mode, to: Mode) {
         if from.usage != to.usage {
@@ -484,6 +552,7 @@ impl Tailer {
             self.history.shrink_to_fit();
             self.history_at = None;
             self.history_files = 0;
+            self.pruned = false;
             let mut sh = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
             sh.history = HistoryStatus::default();
         }
@@ -502,7 +571,7 @@ impl Tailer {
             return;
         }
         self.records_at = Some(Instant::now());
-        self.records = read_session_records(&self.roots);
+        self.records = read_session_records(&self.roots, &mut self.session_files, &mut self.io.session_reads);
         let mut sh = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
         let mut changed = false;
         for link in links {
@@ -531,6 +600,7 @@ impl Tailer {
         self.history.clear();
         self.history_at = None;
         self.history_files = 0;
+        self.pruned = false;
     }
 
     /// The light tail of a link (the add-on off): its main transcript only, in memory.
@@ -541,7 +611,7 @@ impl Tailer {
         };
         self.publish_transcript(link, Some(&main));
         let more = self.light_file(link, &main);
-        let found = sub::find(&main);
+        let found = self.cache.find(&main);
         self.report(link, &found, false);
         more
     }
@@ -550,12 +620,15 @@ impl Tailer {
     /// Remote Control line; stores nothing.
     fn light_file(&mut self, link: &Link, path: &Path) -> bool {
         let key = path.to_string_lossy().into_owned();
-        let Ok((size, mtime, head)) = tail::stat(path) else { return false };
+        let Ok((size, mtime)) = tail::stat_meta(path) else { return false };
         let cur = self.light.get(&key).cloned().unwrap_or_default();
         let known = cur.seen && cur.session == link.csm_session;
         if known && cur.size == size && cur.mtime_ms == mtime {
             return false;
         }
+        // Changed: only now is the file opened (its head says whether it was rewritten).
+        let Ok(head) = tail::head(path) else { return false };
+        self.io.heads += 1;
         let reset = !known || (cur.offset > 0 && tail::was_rewritten(size, &head, cur.offset, &cur.head));
         let (offset, lines, mut context) = if reset { (0, 0, LiveContext::default()) } else { (cur.offset, cur.lines, cur.context) };
         let mut batch = Batch::after(lines);
@@ -591,7 +664,19 @@ impl Tailer {
             }
         }
         let size_seen = if pass.more { 0 } else { size };
-        self.light.insert(key, LightFile { seen: true, session: link.csm_session.clone(), size: size_seen, mtime_ms: mtime, offset: pass.end, head, lines: batch.lines + pass.oversized, context });
+        self.light.insert(
+            key,
+            LightFile {
+                seen: true,
+                session: link.csm_session.clone(),
+                size: size_seen,
+                mtime_ms: mtime,
+                offset: pass.end,
+                head,
+                lines: batch.lines + pass.oversized,
+                context,
+            },
+        );
         pass.more
     }
 
@@ -643,29 +728,46 @@ impl Tailer {
             return None; // looked a moment ago and found nothing
         }
         let mut full_at = prev.and_then(|m| m.full_at);
+        let mut full_misses = prev.map_or(0, |m| m.full_misses);
         let found = match &link.claude_sid {
             // Its own folder's project directories every couple of seconds (a conversation nothing
-            // was said in yet has no transcript); every project folder only now and then.
+            // was said in yet has no transcript); every project folder only now and then, less
+            // often the longer it is not found.
             Some(sid) => discover::find_in_folder(&self.roots, sid, &link.folder)
                 .or_else(|| {
-                    if full_at.is_some_and(|t| t.elapsed() < self.full_every) {
+                    if full_at.is_some_and(|t| t.elapsed() < full_scan_wait(self.full_every, full_misses)) {
                         return None;
                     }
                     full_at = Some(Instant::now());
-                    discover::find_transcript(&self.roots, sid)
+                    self.io.full_scans += 1;
+                    let found = discover::find_transcript(&self.roots, sid);
+                    if found.is_none() {
+                        full_misses = full_misses.saturating_add(1);
+                    }
+                    found
                 })
                 .map(|p| (sid.clone(), p)),
-            None => discover::newest_transcript_for_folder(&self.roots, &link.folder),
+            None => self.newest_for_folder(&link.folder),
         };
-        let look = MainLook { path: found.as_ref().map(|(_, p)| p.clone()), at: Instant::now(), sid: link.claude_sid.clone(), full_at, newer_at: None };
+        if found.is_some() {
+            full_misses = 0;
+        }
+        let look = MainLook {
+            path: found.as_ref().map(|(_, p)| p.clone()),
+            at: Instant::now(),
+            sid: link.claude_sid.clone(),
+            full_at,
+            newer_at: None,
+            full_misses,
+        };
         self.mains.insert(link.csm_session.clone(), look);
         found
     }
 
     /// The folder's newest transcript when it is not `current`, was written after `current` and
     /// after the session's process started: the conversation a `/clear` started.
-    fn newer_in_folder(&self, link: &Link, current: &Path) -> Option<PathBuf> {
-        let (_, newest) = discover::newest_transcript_for_folder(&self.roots, &link.folder)?;
+    fn newer_in_folder(&mut self, link: &Link, current: &Path) -> Option<PathBuf> {
+        let (_, newest) = self.newest_for_folder(&link.folder)?;
         if newest == current {
             return None;
         }
@@ -673,6 +775,28 @@ impl Tailer {
         let (new_m, cur_m) = (mtime(&newest)?, mtime(current)?);
         let new_ms = i64::try_from(new_m.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis()).ok()?;
         (new_m > cur_m && new_ms >= link.started_ms).then_some(newest)
+    }
+
+    /// The folder's newest conversation ([`discover::newest_transcript_for_folder`]).
+    /// A transcript's `cwd` is read once (again only when a transcript without one grew).
+    fn newest_for_folder(&mut self, folder: &str) -> Option<(String, PathBuf)> {
+        let (reads, cwds) = (&mut self.io.cwd_reads, &mut self.cwds);
+        if cwds.len() > CWD_CACHE_MAX {
+            cwds.clear();
+        }
+        discover::newest_transcript_for_folder_with(&self.roots, folder, &mut |p| {
+            let size = || std::fs::metadata(p).map_or(0, |m| m.len());
+            match cwds.get(p) {
+                Some(Ok(c)) => return Some(c.clone()),
+                Some(Err(at)) if *at == size() => return None,
+                _ => {}
+            }
+            let at = size();
+            *reads += 1;
+            let cwd = discover::transcript_cwd(p);
+            cwds.insert(p.to_path_buf(), cwd.clone().ok_or(at));
+            cwd
+        })
     }
 
     /// One pass over a link's transcripts. True when a file has more to read straight away.
@@ -684,7 +808,7 @@ impl Tailer {
         self.publish_transcript(link, Some(&main));
         let mut more = self.file(Some(link), &sid, None, &main, None).more;
         let project = self.files.get(&main.to_string_lossy().into_owned()).and_then(|f| f.project.clone());
-        let found = sub::find(&main);
+        let found = self.cache.find(&main);
         for f in &found {
             more |= self.file(Some(link), &sid, Some(f.id.clone()), &f.transcript, project.clone()).more;
         }
@@ -707,13 +831,22 @@ impl Tailer {
             }
             let list = discover::all_transcripts(&self.roots, HISTORY_MAX_FILES);
             self.history_files = list.len();
-            self.history = list.into_iter().map(|(p, _)| p).collect();
+            self.prune_files(&list);
+            self.history = list.into();
             self.history_at = Some(Instant::now());
         }
         let followed: Vec<PathBuf> = self.mains.values().filter_map(|m| m.path.clone()).collect();
+        let quiet_before = crate::session::now_ms().saturating_sub(i64::try_from(self.history_quiet.as_millis()).unwrap_or(i64::MAX));
         let (mut reads, mut checks) = (0, 0);
         while reads < HISTORY_READS_PER_PASS && checks < HISTORY_CHECKS_PER_PASS {
-            let Some(main) = self.history.pop_front() else { break };
+            let Some((main, listed_ms)) = self.history.pop_front() else { break };
+            // Read up to the time the listing saw, and quiet since: nothing to look at (no stat,
+            // no subagent listing). A stale listing only delays a read to the next round.
+            if listed_ms < quiet_before
+                && self.files.get(main.to_string_lossy().as_ref()).is_some_and(|f| f.mtime_ms == listed_ms && f.size != 0 && !f.path.is_empty())
+            {
+                continue;
+            }
             checks += 1;
             // A followed session's files are read by its own pass.
             if followed.iter().any(|f| f == &main) {
@@ -724,6 +857,7 @@ impl Tailer {
             let mut more = read.more;
             reads += usize::from(read.read);
             let project = self.files.get(&main.to_string_lossy().into_owned()).and_then(|f| f.project.clone());
+            self.io.walks += 1;
             for (agent, path) in discover::subagent_files(&main) {
                 let r = self.file(None, &sid, Some(agent), &path, project.clone());
                 more |= r.more;
@@ -731,7 +865,7 @@ impl Tailer {
             }
             if more {
                 // Mid-way through a big file: on with it next pass.
-                self.history.push_front(main);
+                self.history.push_front((main, listed_ms));
             }
         }
         let status = HistoryStatus { scanned: true, files: self.history_files, pending: self.history.len() };
@@ -743,7 +877,6 @@ impl Tailer {
     /// The link's subagents: what the disk and the index say, published for the engine when it
     /// changed. Reads only small files, each again only when it changed.
     fn report(&mut self, link: &Link, found: &[sub::Found], usage: bool) {
-        self.cache.retain(found);
         let report = if found.is_empty() {
             None
         } else {
@@ -802,17 +935,32 @@ impl Tailer {
         }
     }
 
+    /// Drops the read positions of files that are neither in the history's new listing nor
+    /// followed (a main transcript's subagents go with it), so `files` does not grow forever.
+    fn prune_files(&mut self, listed: &[(PathBuf, i64)]) {
+        let mut keep: std::collections::HashSet<&Path> = listed.iter().map(|(p, _)| p.as_path()).collect();
+        keep.extend(self.mains.values().filter_map(|m| m.path.as_deref()));
+        let before = self.files.len();
+        self.files.retain(|k, _| keep.contains(owner_main(Path::new(k)).as_path()));
+        if self.files.len() != before {
+            self.pruned = true;
+        }
+    }
+
     /// Reads what is new in one transcript and stores it. `link`: the followed session it
     /// belongs to; `None` for the history, which keeps whatever session the file was stored
     /// with. `project`: a subagent's (its main transcript's).
     fn file(&mut self, link: Option<&Link>, sid: &str, agent: Option<String>, path: &Path, project: Option<String>) -> FileRead {
         let key = path.to_string_lossy().into_owned();
-        let Ok((size, mtime, head)) = tail::stat(path) else { return FileRead::default() };
+        if link.is_none() {
+            self.io.history_checks += 1;
+        }
+        let Ok((size, mtime)) = tail::stat_meta(path) else { return FileRead::default() };
         let cur = match (self.files.get(&key), link) {
             (Some(c), _) => c.clone(),
-            // The history's first listing loaded every stored position.
-            (None, None) => ClaudeFile::default(),
-            (None, Some(_)) => {
+            // The history's first listing loaded every stored position (until some were dropped).
+            (None, None) if !self.pruned => ClaudeFile::default(),
+            (None, _) => {
                 let k = key.clone();
                 self.index.call_blocking(move |db| db.claude_file(&k)).ok().flatten().unwrap_or_default()
             }
@@ -825,6 +973,9 @@ impl Tailer {
             self.files.insert(key, cur);
             return FileRead::default();
         }
+        // Changed: only now is the file opened (its head says whether it was rewritten).
+        let Ok(head) = tail::head(path) else { return FileRead::default() };
+        self.io.heads += 1;
         // Read from history before a CSM session followed it: its rows take the session now.
         let claim = link.is_some() && !cur.path.is_empty() && cur.csm_session.is_none();
         let reset = cur.offset > 0 && tail::was_rewritten(size, &head, cur.offset, &cur.head);
@@ -864,13 +1015,16 @@ impl Tailer {
             .compactions
             .iter()
             .map(|(n, c)| {
-                (*n, Compaction {
-                    ts_ms: c.ts_ms,
-                    agent_id: agent.clone().or_else(|| c.agent_id.clone()),
-                    trigger: c.trigger.clone(),
-                    pre_tokens: c.pre_tokens,
-                    post_tokens: c.post_tokens,
-                })
+                (
+                    *n,
+                    Compaction {
+                        ts_ms: c.ts_ms,
+                        agent_id: agent.clone().or_else(|| c.agent_id.clone()),
+                        trigger: c.trigger.clone(),
+                        pre_tokens: c.pre_tokens,
+                        post_tokens: c.post_tokens,
+                    },
+                )
             })
             .collect();
         // Remote Control is the conversation's: only its main transcript says.
@@ -970,10 +1124,16 @@ pub(crate) fn adopt_conversations(state: &mut State, transcripts: &HashMap<Strin
 /// The newest sessions-file record of each conversation under `roots`' `sessions/` folders.
 /// Reads only `*.json` files of at most [`csm_core::remote_control::MAX_SESSION_FILE`] bytes,
 /// and at most [`SESSIONS_MAX_ENTRIES`] entries / [`SESSIONS_MAX_FILES`] files per folder; anything
-/// unreadable or malformed is skipped.
-fn read_session_records(roots: &[PathBuf]) -> HashMap<String, csm_core::remote_control::SessionRecord> {
+/// unreadable or malformed is skipped. A file whose size and time are those `known` holds is not
+/// read again (what it said is taken from there); `known` keeps only the files seen now.
+fn read_session_records(
+    roots: &[PathBuf],
+    known: &mut HashMap<PathBuf, (SessionStamp, Option<csm_core::remote_control::SessionRecord>)>,
+    reads: &mut u64,
+) -> HashMap<String, csm_core::remote_control::SessionRecord> {
     use std::io::Read;
     let mut out: HashMap<String, csm_core::remote_control::SessionRecord> = HashMap::new();
+    let mut seen: HashMap<PathBuf, (SessionStamp, Option<csm_core::remote_control::SessionRecord>)> = HashMap::new();
     let cap = csm_core::remote_control::MAX_SESSION_FILE as u64;
     for root in roots {
         let Ok(rd) = std::fs::read_dir(root.join("sessions")) else { continue };
@@ -987,19 +1147,50 @@ fn read_session_records(roots: &[PathBuf]) -> HashMap<String, csm_core::remote_c
                 break;
             }
             read += 1;
-            let mut text = String::new();
-            let Ok(f) = std::fs::File::open(&path) else { continue };
-            // One byte past the cap tells the parser the file is too big.
-            if f.take(cap + 1).read_to_string(&mut text).is_err() {
-                continue;
-            }
-            let Some(rec) = csm_core::remote_control::parse_session_file(&text) else { continue };
+            let Ok(meta) = std::fs::metadata(&path) else { continue };
+            let stamp = (meta.len(), meta.modified().ok());
+            let rec = match known.remove(&path) {
+                Some((s, rec)) if s == stamp && stamp.1.is_some() => rec,
+                _ => {
+                    *reads += 1;
+                    let mut text = String::new();
+                    let Ok(f) = std::fs::File::open(&path) else { continue };
+                    // One byte past the cap tells the parser the file is too big.
+                    if f.take(cap + 1).read_to_string(&mut text).is_err() {
+                        continue;
+                    }
+                    csm_core::remote_control::parse_session_file(&text)
+                }
+            };
+            seen.insert(path, (stamp, rec.clone()));
+            let Some(rec) = rec else { continue };
             if out.get(&rec.session_id).is_none_or(|old| old.started_ms < rec.started_ms) {
                 out.insert(rec.session_id.clone(), rec);
             }
         }
     }
+    *known = seen;
     out
+}
+
+/// The main transcript a transcript belongs to: itself, or for a subagent's
+/// (`<dir>/<id>/subagents/**/agent-x.jsonl`) `<dir>/<id>.jsonl`.
+fn owner_main(path: &Path) -> PathBuf {
+    let sub = path.ancestors().skip(1).find(|a| a.file_name().is_some_and(|n| n == "subagents"));
+    match sub.and_then(Path::parent) {
+        Some(conv) => {
+            let mut main = conv.as_os_str().to_owned();
+            main.push(".jsonl");
+            PathBuf::from(main)
+        }
+        None => path.to_path_buf(),
+    }
+}
+
+/// How long after a full search that missed the next one waits: [`Tailer::full_every`], doubled
+/// per miss in a row, at most [`FULL_SCAN_MAX_DOUBLINGS`] times.
+fn full_scan_wait(base: Duration, misses: u32) -> Duration {
+    base.saturating_mul(1 << misses.min(FULL_SCAN_MAX_DOUBLINGS))
 }
 
 /// Folds each session's Remote Control evidence into its runtime, for running processes only:
@@ -1073,5 +1264,180 @@ pub(crate) fn remember_remote_control(state: &mut State, now_ms: i64) {
     }
     if changed {
         state.persist();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use csm_index::IndexOptions;
+
+    fn line(cwd: &str) -> String {
+        serde_json::json!({"type": "user", "cwd": cwd, "message": {"role": "user", "content": "x"}}).to_string() + "\n"
+    }
+
+    fn tailer(root: &Path) -> Tailer {
+        let index = Index::start(IndexOptions::memory()).unwrap();
+        Tailer::new(index, Arc::new(PriceTable::embedded()), vec![root.to_path_buf()], Duration::ZERO, Arc::new(Mutex::new(Shared::default())))
+    }
+
+    /// `<root>/projects/C--work-<f>/<sid>.jsonl` with two subagents (one in a workflow run).
+    fn conversation(root: &Path, f: &str, sid: &str) -> PathBuf {
+        let dir = root.join("projects").join(format!("C--work-{f}"));
+        let subs = dir.join(sid).join("subagents");
+        let run = subs.join("workflows").join("wf_1");
+        std::fs::create_dir_all(&run).unwrap();
+        let main = dir.join(format!("{sid}.jsonl"));
+        std::fs::write(&main, line(&format!(r"C:\work\{f}"))).unwrap();
+        std::fs::write(subs.join("agent-a1.jsonl"), line(&format!(r"C:\work\{f}"))).unwrap();
+        std::fs::write(subs.join("agent-a1.meta.json"), r#"{"description":"Explore"}"#).unwrap();
+        std::fs::write(run.join("agent-w1.jsonl"), line(&format!(r"C:\work\{f}"))).unwrap();
+        std::fs::write(run.join("agent-w1.meta.json"), r#"{"description":"Step"}"#).unwrap();
+        std::fs::write(run.join("journal.jsonl"), "{\"type\":\"started\",\"agentId\":\"w1\",\"label\":\"L\"}\n").unwrap();
+        main
+    }
+
+    fn link(session: &str, f: &str, sid: Option<&str>, sole: bool) -> Link {
+        Link { csm_session: session.into(), claude_sid: sid.map(str::to_owned), folder: format!(r"C:\work\{f}"), sole, started_ms: 0 }
+    }
+
+    fn sessions_files(root: &Path, n: usize) {
+        let dir = root.join("sessions");
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..n {
+            std::fs::write(dir.join(format!("{i}.json")), "{}").unwrap();
+        }
+    }
+
+    /// A pass over unchanged files reads nothing again, with two followed sessions (each link's
+    /// report used to forget the other's subagent files) and with the add-on off or on.
+    #[test]
+    fn a_second_pass_over_unchanged_files_reads_nothing() {
+        for usage in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            conversation(root.path(), "a", "aaaa-1");
+            conversation(root.path(), "b", "bbbb-2");
+            sessions_files(root.path(), 20);
+            let mut t = tailer(root.path());
+            t.cache.settle = Duration::ZERO;
+            let links = [link("s1", "a", Some("aaaa-1"), false), link("s2", "b", Some("bbbb-2"), false)];
+            let mode = Mode { usage, history: false };
+            t.step(&links, mode, Duration::ZERO);
+            let (io1, reads1, walks1) = (t.io, t.cache.reads(), t.cache.walks());
+            assert!(reads1 >= 4 && io1.session_reads == 20, "the first pass reads everything: {io1:?} {reads1}");
+            t.step(&links, mode, Duration::ZERO);
+            let (io2, reads2, walks2) = (t.io, t.cache.reads(), t.cache.walks());
+            eprintln!(
+                "usage={usage}: first pass {io1:?} meta/journal reads {reads1} walks {walks1}; second pass {io2:?} meta/journal reads {reads2} walks {walks2}"
+            );
+            assert_eq!(reads2, reads1, "meta files and journals are not read again (usage={usage})");
+            assert_eq!(io2.heads, io1.heads, "no transcript head is read again (usage={usage})");
+            assert_eq!(walks2, walks1, "the subagent folders are not listed again (usage={usage})");
+            assert_eq!(io2.session_reads, io1.session_reads, "unchanged sessions files are not read again (usage={usage})");
+            // The reports are still there, and a change is still seen.
+            assert_eq!(t.shared.lock().unwrap().map.len(), 2);
+            let subs = root.path().join("projects").join("C--work-a").join("aaaa-1").join("subagents");
+            std::fs::write(subs.join("agent-a1.meta.json"), r#"{"description":"Explore","finished":true}"#).unwrap();
+            std::fs::write(subs.join("agent-a2.jsonl"), line(r"C:\work\a")).unwrap();
+            t.step(&links, mode, Duration::ZERO);
+            assert_eq!(t.cache.reads(), reads2 + 1, "the changed meta file is read again");
+            let sh = t.shared.lock().unwrap();
+            assert_eq!(sh.map.get("s1").map(|r| r.total()), Some(3), "the new subagent is found");
+        }
+    }
+
+    /// The `/clear` check lists the folder but opens a transcript for its `cwd` once.
+    #[test]
+    fn the_clear_check_reads_each_transcripts_cwd_once() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("projects").join("C--work-a");
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..5 {
+            std::fs::write(dir.join(format!("old{i}-0.jsonl")), line(r"C:\work\a")).unwrap();
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        conversation(root.path(), "a", "aaaa-1");
+        let mut t = tailer(root.path());
+        let links = [link("s1", "a", Some("aaaa-1"), true)];
+        let mode = Mode::default();
+        let mut per_check = Vec::new();
+        for _ in 0..4 {
+            let before = t.io.cwd_reads;
+            if let Some(m) = t.mains.get_mut("s1") {
+                m.newer_at = None; // the check is due (every NEWER_CHECK)
+            }
+            t.step(&links, mode, Duration::ZERO);
+            per_check.push(t.io.cwd_reads - before);
+        }
+        eprintln!("cwd reads per /clear check: {per_check:?}");
+        // The first pass finds the transcript, the first check reads the folder's once; later ones none.
+        assert!(per_check.iter().skip(2).all(|n| *n == 0), "{per_check:?}");
+        // A new conversation in the folder (a `/clear`) is still adopted.
+        std::thread::sleep(Duration::from_millis(15));
+        std::fs::write(dir.join("cccc-3.jsonl"), line(r"C:\work\a")).unwrap();
+        if let Some(m) = t.mains.get_mut("s1") {
+            m.newer_at = None;
+        }
+        t.step(&links, mode, Duration::ZERO);
+        assert_eq!(t.shared.lock().unwrap().transcripts.get("s1"), Some(&dir.join("cccc-3.jsonl")));
+    }
+
+    /// A conversation whose transcript is nowhere searches every project folder less and less often.
+    #[test]
+    fn a_missing_transcript_backs_off_the_full_search() {
+        let root = tempfile::tempdir().unwrap();
+        conversation(root.path(), "a", "aaaa-1");
+        let mut t = tailer(root.path());
+        t.full_every = Duration::from_secs(10);
+        let links = [link("s1", "a", Some("zzzz-9"), false)];
+        for _ in 0..8 {
+            t.step(&links, Mode::default(), Duration::ZERO);
+            // Time passes: one base interval (and the short retry) per round.
+            if let Some(m) = t.mains.get_mut("s1") {
+                m.at = Instant::now().checked_sub(MISSING_RETRY).unwrap_or(m.at);
+                m.full_at = m.full_at.and_then(|f| f.checked_sub(Duration::from_secs(10)));
+            }
+        }
+        eprintln!("full searches in 8 rounds of one base interval: {}", t.io.full_scans);
+        assert!(t.io.full_scans <= 4, "{}", t.io.full_scans);
+        assert!(t.io.full_scans >= 2, "it still looks: {}", t.io.full_scans);
+    }
+
+    /// The history pass skips transcripts whose listed time is the one already read, and forgets
+    /// the positions of files no longer listed.
+    #[test]
+    fn the_history_pass_skips_unchanged_transcripts() {
+        let root = tempfile::tempdir().unwrap();
+        for i in 0..10 {
+            conversation(root.path(), &format!("h{i}"), &format!("hhhh-{i}"));
+        }
+        let mut t = tailer(root.path());
+        t.history_quiet = Duration::ZERO;
+        let mode = Mode { usage: true, history: true };
+        while t.step(&[], mode, Duration::ZERO) {}
+        let first = t.io.history_checks;
+        assert!(first >= 10, "{first}");
+        t.files.insert("gone".into(), ClaudeFile { path: "gone".into(), ..ClaudeFile::default() });
+        // Listed again (as every HISTORY_POLLS polls).
+        std::thread::sleep(Duration::from_millis(5));
+        t.history_at = t.history_at.and_then(|h| h.checked_sub(t.history_every));
+        while t.step(&[], mode, Duration::ZERO) {}
+        eprintln!("history checks: first round {first}, second round {}", t.io.history_checks - first);
+        assert_eq!(t.io.history_checks, first, "nothing changed: no transcript is looked at again");
+        assert!(!t.files.contains_key("gone"), "positions of unlisted files are dropped");
+        // A change is still read.
+        let main = root.path().join("projects").join("C--work-h3").join("hhhh-3.jsonl");
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&main)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, line(r"C:\work\h3").as_bytes()))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+        t.history_at = t.history_at.and_then(|h| h.checked_sub(t.history_every));
+        while t.step(&[], mode, Duration::ZERO) {}
+        assert!(t.io.history_checks > first);
+        let size = std::fs::metadata(&main).unwrap().len();
+        assert_eq!(t.files.get(&main.to_string_lossy().into_owned()).map(|f| f.offset), Some(size));
     }
 }
