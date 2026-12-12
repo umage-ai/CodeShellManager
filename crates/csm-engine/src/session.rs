@@ -153,7 +153,7 @@ impl SessionRt {
     pub(crate) fn rearm(&mut self) {
         self.has_program_status = false;
         self.io.detector().rearm();
-        self.io.detector_active.store(true, Ordering::Release);
+        self.io.detector_active.store(self.io.claude, Ordering::Release);
     }
 
     pub(crate) fn stand_down(&mut self) {
@@ -193,7 +193,11 @@ pub(crate) struct SessionIo {
     /// Epoch ms of the last output; 0 = none yet (busy rules).
     pub last_output_ms: AtomicI64,
     detector: Mutex<AlertDetector>,
+    /// The screen heuristic reads this run's output: a Claude session's only (no other session's
+    /// heuristic is ever judged), and not while the program reports its own status.
     pub detector_active: AtomicBool,
+    /// The run is a Claude session (its command when it launched).
+    claude: bool,
     /// A keystroke arrived and the engine has not been told yet.
     interacted: AtomicBool,
     /// Something was sent to this run (a keystroke, a paste, a tool's text) or it was focused.
@@ -213,7 +217,15 @@ pub(crate) struct SessionIo {
 }
 
 impl SessionIo {
-    pub(crate) fn new(id: &str, name: &str, instance: u64, size: GridSize, engine: Engine, index: Option<csm_index::Index>) -> Arc<Self> {
+    pub(crate) fn new(
+        id: &str,
+        name: &str,
+        instance: u64,
+        size: GridSize,
+        engine: Engine,
+        index: Option<csm_index::Index>,
+        claude: bool,
+    ) -> Arc<Self> {
         let cell: Arc<OnceLock<Arc<dyn Pty>>> = Arc::new(OnceLock::new());
         let term = Terminal::new(size, TermConfig::default(), Arc::new(Replies(cell.clone())));
         let mode = term.shared_mode();
@@ -229,7 +241,8 @@ impl SessionIo {
             closed: AtomicBool::new(false),
             last_output_ms: AtomicI64::new(0),
             detector: Mutex::new(AlertDetector::new(id, name)),
-            detector_active: AtomicBool::new(true),
+            detector_active: AtomicBool::new(claude),
+            claude,
             interacted: AtomicBool::new(false),
             addressed: AtomicBool::new(false),
             engine,
@@ -586,5 +599,23 @@ impl std::fmt::Debug for TerminalHandle {
 impl PartialEq for TerminalHandle {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only a Claude session's output feeds the screen heuristic (the only one ever judged).
+    #[test]
+    fn only_a_claude_run_feeds_the_heuristic() {
+        let engine = Engine::start(crate::state::State::default(), vec![]).unwrap();
+        for claude in [false, true] {
+            let io = SessionIo::new("s1", "s", 1, GridSize::new(80, 24), engine.clone(), None, claude);
+            let mut sink = io.sink();
+            sink(b"Do you want to proceed?\r\n");
+            assert_eq!(io.detector().deadline_ms().is_some(), claude, "claude={claude}");
+        }
+        engine.shutdown();
     }
 }

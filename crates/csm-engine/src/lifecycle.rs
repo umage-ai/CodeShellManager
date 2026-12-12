@@ -692,7 +692,8 @@ pub(crate) fn launch(ctx: &mut Ctx<'_>, id: &str, restoring: bool) -> Result<(),
         record_in_index(ix, &name, s);
     }
     let look = csm_core::look::Look::from_session(s);
-    let io = SessionIo::new(id, &name, ctx.state.rt.instance_seq, GridSize::new(cols, rows), ctx.engine.clone(), index);
+    let claude = crate::launch::is_claude_command(&s.command);
+    let io = SessionIo::new(id, &name, ctx.state.rt.instance_seq, GridSize::new(cols, rows), ctx.engine.clone(), index, claude);
     if !look.is_empty() {
         crate::tools::look::apply_to_terminal(&mut io.lock_terminal(), &look);
     }
