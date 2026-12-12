@@ -54,6 +54,11 @@ pub const CLIENT_BULK_FRAMES_PER_SECOND: u32 = PEER_FRAMES_PER_SECOND_PER_CHANNE
 
 /// How long a relay WebSocket waits for one read before the pump looks at its queue again.
 const POLL: Duration = Duration::from_millis(5);
+/// The read timeout of the office's relay socket while no channel is open and nothing waits to go
+/// out: a channel opening or any relay message still ends the read at once; only the office's own
+/// commands (a pairing slot, a stop) wait this long. Note that on Windows a socket read timeout
+/// rounds up to the system timer (about 15.6 ms), so [`POLL`] is that in practice.
+const IDLE_POLL: Duration = Duration::from_millis(50);
 /// A Ping this often keeps the relay from calling an idle host silent.
 const PING_EVERY: Duration = Duration::from_secs(20);
 /// How long the TCP connect to the relay may take, per address.
@@ -165,6 +170,18 @@ fn handshake_failed<S: io::Read + io::Write>(e: HandshakeError<ClientHandshake<S
     match e {
         HandshakeError::Failure(f) => RelayErr::Failed(f.to_string()),
         HandshakeError::Interrupted(_) => RelayErr::Failed("the relay did not answer".to_owned()),
+    }
+}
+
+/// Sets the relay socket's read timeout (how long a read waits before the pump looks at its queue).
+fn set_read_wait(ws: &Ws, wait: Duration) {
+    let tcp = match ws.get_ref() {
+        MaybeTlsStream::Plain(s) => Some(s),
+        MaybeTlsStream::Rustls(s) => Some(s.get_ref()),
+        _ => None,
+    };
+    if let Some(s) = tcp {
+        let _ = s.set_read_timeout(Some(wait));
     }
 }
 
@@ -758,6 +775,8 @@ impl HostState {
             self.send_control(&mut ws, &slot)?;
         }
         let mut last_ping = Instant::now();
+        let mut wait = POLL;
+        let mut last_ping = Instant::now();
         loop {
             if self.stop.load(Ordering::Acquire) {
                 let _ = ws.close(None);
@@ -784,6 +803,12 @@ impl HostState {
             if last_ping.elapsed() >= PING_EVERY {
                 last_ping = Instant::now();
                 ws.send(Message::Ping(Vec::new().into())).map_err(|e| RelayErr::Failed(e.to_string()))?;
+            }
+            // No channel open and nothing to send: the pump wakes less often.
+            let want = if self.open.is_empty() && self.pending.is_empty() { IDLE_POLL } else { POLL };
+            if want != wait {
+                wait = want;
+                set_read_wait(&ws, wait);
             }
             match ws.read() {
                 Ok(Message::Binary(b)) => self.incoming_frame(&b),
