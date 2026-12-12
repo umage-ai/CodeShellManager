@@ -224,7 +224,10 @@ pub fn age(now_ms: u64, since_ms: Option<u64>) -> String {
 /// held weakly: while it is, a new terminal (a restart or reconnect) cannot take its address, so a
 /// pointer match is the same emulator.
 #[derive(Default)]
-pub struct ScreenLines(std::collections::HashMap<String, ((std::sync::Weak<Mutex<csm_term::Terminal>>, u64), Option<String>)>);
+pub struct ScreenLines(std::collections::HashMap<String, (ReadAt, Option<String>)>);
+
+/// The emulator a line was read from (held weakly) and its generation then.
+type ReadAt = (std::sync::Weak<Mutex<csm_term::Terminal>>, u64);
 
 /// The screen's last line of text, for the "doing now" line. Never waits, and reads the grid only
 /// when the screen changed since the last read; while the terminal is busy (its reader holds it)
