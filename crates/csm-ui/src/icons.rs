@@ -167,12 +167,28 @@ pub fn request_spinner_repaint(ui: &Ui) {
     if !ui.is_rect_visible(ui.max_rect()) {
         return;
     }
-    ui.ctx().request_repaint_after(std::time::Duration::from_secs_f32(1.0 / timing::SPINNER_FPS));
+    let fps = ui.ctx().input(|i| spinner_fps(i.viewport().focused, i.viewport().minimized));
+    ui.ctx().request_repaint_after(std::time::Duration::from_secs_f32(1.0 / fps));
+}
+
+/// The spinner's rate: its usual one in the window in front; slower in a window in the background
+/// or minimised, where nobody watches it closely (and the frames cost the same).
+pub fn spinner_fps(focused: Option<bool>, minimized: Option<bool>) -> f32 {
+    if focused == Some(false) || minimized == Some(true) { timing::SPINNER_FPS_BACKGROUND } else { timing::SPINNER_FPS }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_spinner_turns_slower_in_a_window_in_the_background() {
+        assert_eq!(spinner_fps(Some(true), Some(false)), timing::SPINNER_FPS);
+        assert_eq!(spinner_fps(None, None), timing::SPINNER_FPS, "unknown: as in front");
+        assert_eq!(spinner_fps(Some(false), None), timing::SPINNER_FPS_BACKGROUND);
+        assert_eq!(spinner_fps(Some(true), Some(true)), timing::SPINNER_FPS_BACKGROUND);
+        assert!(timing::SPINNER_FPS_BACKGROUND < timing::SPINNER_FPS);
+    }
 
     #[test]
     fn icon_set_has_what_the_screens_use() {
