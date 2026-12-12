@@ -492,6 +492,17 @@ impl Db {
     }
 }
 
+/// Indexes for the live reads, made on every open when missing. Each followed session's
+/// subagent totals (`claude_agents_for`, every pass that read subagent bytes) and its live line
+/// (`claude_live`: the newest main-thread request and the totals) read their totals from this
+/// index alone (every column they sum, in the order they filter and sort); only the one newest
+/// row (an agent's model, the last main request) is read from the table.
+pub(crate) const INDEXES: &str = "
+CREATE INDEX IF NOT EXISTS claude_requests_live ON claude_requests(
+    csm_session, agent_id, ts, id, cost, input, output, cache_read, cache_w5, cache_w1h
+);
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -701,5 +712,65 @@ mod tests {
         db.claude_ingest(&ClaudeIngest { file: file("/t/a.jsonl", "s1", 1), ..ClaudeIngest::default() }, &price).unwrap();
         let notes: i64 = db.conn.query_row("SELECT COUNT(*) FROM project_notes", [], |r| r.get(0)).unwrap();
         assert_eq!(notes, 1);
+    }
+
+    fn plan(db: &Db, sql: &str) -> String {
+        let mut st = db.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let rows = st.query_map([], |r| r.get::<_, String>(3)).unwrap();
+        rows.map(Result::unwrap).collect::<Vec<_>>().join(" | ")
+    }
+
+    /// The live reads' totals come from the covering index, not a scan of the session's rows.
+    #[test]
+    fn the_live_totals_read_the_covering_index() {
+        let db = mem();
+        let sums = plan(
+            &db,
+            "SELECT COUNT(*), COALESCE(SUM(cost), 0), SUM(cost IS NULL),
+                    COALESCE(MAX(CASE WHEN agent_id IS NULL THEN input + cache_read + cache_w5 + cache_w1h END), 0)
+             FROM claude_requests WHERE csm_session = 's'",
+        );
+        assert!(sums.contains("COVERING INDEX claude_requests_live"), "{sums}");
+        let agents = plan(
+            &db,
+            "SELECT r.agent_id, COUNT(*), SUM(r.input + r.output + r.cache_read + r.cache_w5 + r.cache_w1h), SUM(r.cost), MIN(r.ts), MAX(r.ts)
+             FROM claude_requests r WHERE r.csm_session = 's' AND r.agent_id IS NOT NULL GROUP BY r.agent_id",
+        );
+        assert!(agents.contains("COVERING INDEX claude_requests_live") && !agents.contains("TEMP B-TREE"), "{agents}");
+        let last = plan(&db, "SELECT * FROM claude_requests WHERE csm_session = 's' AND agent_id IS NULL ORDER BY ts DESC, id DESC LIMIT 1");
+        assert!(last.contains("claude_requests_live") && !last.contains("TEMP B-TREE"), "{last}");
+    }
+
+    /// 30 sessions of 4,000 requests (a third of them in 20 subagents): the live line and the
+    /// subagent totals of every session, with and without the index.
+    #[test]
+    #[ignore = "timing, release mode"]
+    fn live_reads_bench() {
+        let mut db = mem();
+        for s in 0..30 {
+            let requests: Vec<UsageRequest> = (0..4000)
+                .map(|i| {
+                    let agent = (i % 3 == 0).then(|| format!("a{}", i % 20));
+                    req(&format!("s{s}-r{i}"), i64::from(i), agent.as_deref(), 5, "claude-x")
+                })
+                .collect();
+            let ing = ClaudeIngest { file: file(&format!("/t/{s}.jsonl"), &format!("s{s}"), 10), requests, ..ClaudeIngest::default() };
+            db.claude_ingest(&ing, &price).unwrap();
+        }
+        let ids: Vec<String> = (0..30).map(|s| format!("s{s}")).collect();
+        let mut time = |db: &Db| {
+            let t = std::time::Instant::now();
+            for _ in 0..5 {
+                assert_eq!(db.claude_live(&ids).unwrap().len(), 30);
+                for s in &ids {
+                    assert_eq!(db.claude_agents_for(s).unwrap().len(), 20);
+                }
+            }
+            t.elapsed() / 5
+        };
+        let with = time(&db);
+        db.conn.execute_batch("DROP INDEX claude_requests_live").unwrap();
+        let without = time(&db);
+        eprintln!("30 sessions x 4000 requests, live + subagent totals: {without:?} without the index, {with:?} with it");
     }
 }

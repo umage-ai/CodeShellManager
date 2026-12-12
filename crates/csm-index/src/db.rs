@@ -180,6 +180,9 @@ impl Db {
             tx.pragma_update(None, "user_version", 4)?;
             tx.commit()?;
         }
+        // Read-path indexes: no schema change, so not a version step (an older build still opens
+        // the file, and keeps them up to date as SQLite does for any index).
+        self.conn.execute_batch(crate::claude::INDEXES)?;
         Ok(())
     }
 
