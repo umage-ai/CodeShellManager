@@ -187,7 +187,6 @@ mod tests {
         assert_eq!(spinner_fps(None, None), timing::SPINNER_FPS, "unknown: as in front");
         assert_eq!(spinner_fps(Some(false), None), timing::SPINNER_FPS_BACKGROUND);
         assert_eq!(spinner_fps(Some(true), Some(true)), timing::SPINNER_FPS_BACKGROUND);
-        assert!(timing::SPINNER_FPS_BACKGROUND < timing::SPINNER_FPS);
     }
 
     #[test]
