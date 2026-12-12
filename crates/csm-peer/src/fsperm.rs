@@ -42,9 +42,20 @@ fn system32(name: &str) -> Option<std::path::PathBuf> {
 
 /// The SID of the user this process runs as: `whoami /user` (System32 path, no shell), whose CSV
 /// line is `"DOMAIN\name","S-1-5-..."`. This crate forbids `unsafe`, so the token is not read
-/// through the Win32 API directly.
+/// through the Win32 API directly. Asked once per process (its user never changes); a failure is
+/// asked again next time.
 #[cfg(windows)]
 fn current_user_sid() -> Option<String> {
+    static SID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    if let Some(s) = SID.get() {
+        return Some(s.clone());
+    }
+    let sid = whoami_sid()?;
+    Some(SID.get_or_init(|| sid).clone())
+}
+
+#[cfg(windows)]
+fn whoami_sid() -> Option<String> {
     let whoami = system32("whoami.exe")?;
     let out = csm_engine::proc::capture(whoami, ["/user", "/fo", "csv", "/nh"], std::time::Duration::from_secs(10)).filter(|c| c.success)?;
     parse_whoami_sid(&out.text())
@@ -56,7 +67,11 @@ fn parse_whoami_sid(csv: &str) -> Option<String> {
     let line = csv.lines().map(str::trim).find(|l| !l.is_empty())?;
     let sid = line.rsplit(',').next()?.trim().trim_matches('"');
     let rest = sid.strip_prefix("S-1-")?;
-    let ok = !rest.is_empty() && rest.len() < 180 && rest.chars().all(|c| c.is_ascii_digit() || c == '-') && !rest.starts_with('-') && !rest.ends_with('-');
+    let ok = !rest.is_empty()
+        && rest.len() < 180
+        && rest.chars().all(|c| c.is_ascii_digit() || c == '-')
+        && !rest.starts_with('-')
+        && !rest.ends_with('-');
     ok.then(|| sid.to_owned())
 }
 
@@ -128,9 +143,30 @@ mod tests {
 
     #[test]
     fn the_whoami_sid_is_read_from_its_csv_line_and_nothing_else_passes() {
-        assert_eq!(parse_whoami_sid("\"DESKTOP\\allan\",\"S-1-5-21-1004336348-1177238915-682003330-1001\"\r\n").as_deref(), Some("S-1-5-21-1004336348-1177238915-682003330-1001"));
+        assert_eq!(
+            parse_whoami_sid("\"DESKTOP\\allan\",\"S-1-5-21-1004336348-1177238915-682003330-1001\"\r\n").as_deref(),
+            Some("S-1-5-21-1004336348-1177238915-682003330-1001")
+        );
         for bad in ["", "ERROR: nope", "\"a\",\"not-a-sid\"", "\"a\",\"S-1-\"", "\"a\",\"S-1-5-21-1) (OI)(CI)F /grant Everyone:F\""] {
             assert_eq!(parse_whoami_sid(bad), None, "{bad:?}");
+        }
+    }
+
+    /// `whoami` is started once per process, not once per private folder or key.
+    #[cfg(windows)]
+    #[test]
+    fn the_sid_is_asked_once_per_process() {
+        let t = std::time::Instant::now();
+        let first = current_user_sid();
+        let asked = t.elapsed();
+        let t = std::time::Instant::now();
+        for _ in 0..20 {
+            assert_eq!(current_user_sid(), first);
+        }
+        let cached = t.elapsed();
+        eprintln!("SID: first {asked:?}, 20 more {cached:?}");
+        if first.is_some() {
+            assert!(cached < std::time::Duration::from_millis(5), "{cached:?}");
         }
     }
 

@@ -180,6 +180,8 @@ struct App {
     clicked: Option<Receiver<String>>,
     /// The remote window's connection and what it keeps (`None` for the laptop's own window).
     remote: Option<RemoteWindow>,
+    /// Remote access resuming on its worker: its notice, once ([`resume_remote_access`]).
+    resumed: Option<Receiver<Option<String>>>,
 }
 
 /// What a remote window keeps beside its pairing: its own view state for the host (layout, focus,
@@ -333,6 +335,19 @@ impl eframe::App for App {
         self.tray_and_notifications(ctx);
         if let Some(r) = self.remote.as_mut() {
             r.step(ctx, self.app.disconnect);
+        }
+        if let Some(rx) = &self.resumed {
+            match rx.try_recv() {
+                Ok(notice) => {
+                    self.resumed = None;
+                    if let Some(n) = notice {
+                        log::info!("{n}");
+                        self.app.toast(ctx, n);
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => self.resumed = None,
+            }
         }
     }
 
@@ -726,7 +741,7 @@ fn run_remote_window(args: &Args, host_id: String, fonts: FontSet) {
             let wake_ctx = cc.egui_ctx.clone();
             let dialogs = craft_dialogs::Dialogs::new(Arc::new(move || wake_ctx.request_repaint()));
             let remote = RemoteWindow { handle, view_file, saved, checked_at: None, stopped: false, raise };
-            Ok(Box::new(App { app, dialogs, tray: None, notifier: None, clicked: None, remote: Some(remote) }))
+            Ok(Box::new(App { app, dialogs, tray: None, notifier: None, clicked: None, remote: Some(remote), resumed: None }))
         }),
         &event_loop,
     );
@@ -740,6 +755,21 @@ fn run_remote_window(args: &Args, host_id: String, fonts: FontSet) {
         eprintln!("eframe: the window could not be created");
         std::process::exit(1);
     }
+}
+
+/// Replays the saved remote-access choice ([`csm_peer::PeerServer::resume`]) on a worker: it may
+/// start `whoami` and `icacls` and read the keychain, which must not hold up the window. The
+/// notice arrives on the channel and wakes the window.
+fn resume_remote_access(peer: csm_peer::PeerServer, ctx: egui::Context) -> Receiver<Option<String>> {
+    let (tx, rx) = mpsc::channel();
+    let spawned = std::thread::Builder::new().name("csm-peer-resume".into()).spawn(move || {
+        let _ = tx.send(peer.resume());
+        ctx.request_repaint();
+    });
+    if let Err(e) = spawned {
+        log::warn!("remote access: could not start the resume thread: {e}; remote access stays off");
+    }
+    rx
 }
 
 fn start_failed(e: impl std::fmt::Display) -> ! {
@@ -820,8 +850,9 @@ fn main() {
     // beside the real app on the same folders, so they leave its log and marker alone.
     let diag_dir = logs.filter(|_| !args.demo && !args.clean && args.remote.is_none());
     let mut crash_notice = None;
-    // Said once on screen when remote access comes back on its own at start (SEC-33).
-    let mut resume_notice: Option<String> = None;
+    // Remote access comes back on its own at start on a worker once the window is up (it may start
+    // whoami and icacls, and read the keychain); its notice is said once on screen (SEC-33).
+    let mut resume_peer: Option<csm_peer::PeerServer> = None;
     if let Some(dir) = &diag_dir {
         csm_engine::diag::init_file_logger(dir);
         log::info!("CodeShellManager {} ({} channel) starting", env!("CARGO_PKG_VERSION"), csm_core::channel::CURRENT.id());
@@ -970,7 +1001,7 @@ fn main() {
             // may have chosen before: remote access on, at the address they picked. A fresh install,
             // an upgrade or an import has no such choice, so this starts nothing.
             p.attach(engine.clone());
-            resume_notice = p.resume();
+            resume_peer = Some(p.clone());
         }
         if let Some(path) = beta_offer {
             // A tester's beta data beside a stable build with none of its own: offered, never imported silently.
@@ -1072,10 +1103,7 @@ fn main() {
             if let Some(n) = crash_notice.take() {
                 app.toast(&cc.egui_ctx, n);
             }
-            if let Some(n) = resume_notice.take() {
-                log::info!("{n}");
-                app.toast(&cc.egui_ctx, n);
-            }
+            let resumed = resume_peer.take().map(|p| resume_remote_access(p, cc.egui_ctx.clone()));
             // Explorer's "Open in CodeShellManager" on a first start: the same tool the running app is
             // handed the folder through. It shows the New session dialog; the person starts the session.
             if let Some(folder) = open_folder.take().filter(|_| real) {
@@ -1101,7 +1129,7 @@ fn main() {
             // A start in the tray needs one too: without it, minimized instead.
             let mode = if tray.is_some() { start } else { start.without_tray() };
             app.start = StartUp::new(mode, start.offscreen());
-            Ok(Box::new(App { app, dialogs, tray, notifier, clicked, remote: None }))
+            Ok(Box::new(App { app, dialogs, tray, notifier, clicked, remote: None, resumed }))
         }),
         &event_loop,
     );
