@@ -792,7 +792,7 @@ struct SpawnJob {
     session: csm_core::models::ShellSession,
     size: GridSize,
     factory: crate::state::PtyFactory,
-    gate: Arc<Mutex<Option<Instant>>>,
+    gate: Arc<Mutex<ClaudeGate>>,
     stagger: Duration,
     /// At most [`SPAWNS_AT_ONCE`] workers seed or start a process at once.
     spawns: Arc<SpawnGate>,
@@ -858,9 +858,21 @@ impl SpawnJob {
                 thread::sleep(wait);
             }
         }
-        // Held to the end: the process start and its wiring.
+        // Held to the end: the process start and its wiring. A Claude launch the gate held back
+        // keeps a stagger from the last one that started; it waits without holding its place.
         let spawns = self.spawns.clone();
-        let _permit = spawns.enter(self.gated);
+        let _permit = loop {
+            let permit = spawns.enter(self.gated);
+            if !plan.is_claude || self.stagger.is_zero() {
+                break permit;
+            }
+            let Some(wait) = claude_launch_clear(&self.gate, self.stagger, Instant::now()) else { break permit };
+            drop(permit);
+            thread::sleep(wait);
+            if self.io.closed.load(Ordering::Acquire) {
+                return Err("the session was closed before it started".into());
+            }
+        };
         if self.io.closed.load(Ordering::Acquire) {
             return Err("the session was closed before it started".into());
         }
@@ -961,17 +973,44 @@ impl Drop for SpawnPermit<'_> {
     }
 }
 
+/// The flat stagger between Claude launches: the next slot to hand out, and when a Claude process
+/// was last really started.
+#[derive(Debug, Default)]
+pub(crate) struct ClaudeGate {
+    next: Option<Instant>,
+    last_launch: Option<Instant>,
+}
+
 /// Flat stagger between Claude launches: reserves the next slot and returns when it is (the caller
-/// sleeps until then). Never adaptive.
-fn reserve_claude_slot(gate: &Mutex<Option<Instant>>, stagger: Duration) -> Instant {
-    let mut next = gate.lock().unwrap_or_else(PoisonError::into_inner);
+/// sleeps until then, and says so). Never adaptive.
+fn reserve_claude_slot(gate: &Mutex<ClaudeGate>, stagger: Duration) -> Instant {
+    let mut g = gate.lock().unwrap_or_else(PoisonError::into_inner);
     let now = Instant::now();
-    let slot = match *next {
+    let slot = match g.next {
         Some(n) if n > now => n,
         _ => now,
     };
-    *next = Some(slot + stagger);
+    g.next = Some(slot + stagger);
     slot
+}
+
+/// Called holding a spawn-gate place, just before the process starts: `None` when a stagger has
+/// passed since the last Claude launch (this one is recorded as the last), else how long to wait.
+/// Slots are handed out before the gate wait, so launches the gate held back past their slots
+/// would otherwise all start together when it lets them through.
+fn claude_launch_clear(gate: &Mutex<ClaudeGate>, stagger: Duration, now: Instant) -> Option<Duration> {
+    let mut g = gate.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(l) = g.last_launch
+        && now < l + stagger
+    {
+        return Some(l + stagger - now);
+    }
+    g.last_launch = Some(now);
+    // A slot handed out from now on is a stagger after this launch.
+    if g.next.is_none_or(|n| n < now + stagger) {
+        g.next = Some(now + stagger);
+    }
+    None
 }
 
 pub(crate) fn on_spawned(ctx: &mut Ctx<'_>, id: &str, instance: u64, result: Result<Spawned, String>) {
@@ -1912,5 +1951,25 @@ mod tests {
         thread::sleep(Duration::from_millis(30));
         drop(ticket);
         assert!(waiter.join().unwrap(), "the end of the worker wakes the waiter");
+    }
+
+    /// Claude launches the spawn gate held past their slots do not start together: each that gets
+    /// its place keeps a stagger from the last that started.
+    #[test]
+    fn launches_held_at_the_gate_keep_the_stagger() {
+        let gate = Mutex::new(ClaudeGate::default());
+        let stagger = Duration::from_secs(2);
+        let t0 = Instant::now();
+        // Two slots handed out, both long past when the gate lets them through at t0 + 10 s.
+        reserve_claude_slot(&gate, stagger);
+        reserve_claude_slot(&gate, stagger);
+        let through = t0 + Duration::from_secs(10);
+        assert_eq!(claude_launch_clear(&gate, stagger, through), None, "the first starts");
+        assert_eq!(claude_launch_clear(&gate, stagger, through), Some(stagger), "the second waits a stagger");
+        assert_eq!(claude_launch_clear(&gate, stagger, through + Duration::from_millis(500)), Some(Duration::from_millis(1500)));
+        assert_eq!(claude_launch_clear(&gate, stagger, through + stagger), None);
+        // A slot handed out after that is a stagger after the last launch.
+        let slot = reserve_claude_slot(&gate, stagger);
+        assert!(slot >= through + stagger + stagger, "{:?}", slot.saturating_duration_since(through));
     }
 }
