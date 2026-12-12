@@ -321,8 +321,8 @@ impl Serving {
     /// Sends the whole snapshot and starts the publisher.
     pub(crate) fn start(&self) -> Result<(), LinkError> {
         let view = self.engine.view();
-        let first = Snapshot::from(&*view);
-        self.link.send_msg(Msg::Snapshot { snapshot: Box::new(first.clone()) })?;
+        let first = wire_of(&view);
+        self.link.send_msg(Msg::Snapshot { snapshot: Box::new((*first).clone()) })?;
         let (engine, link, stop, every) = (self.engine.clone(), self.link.clone(), self.stop.clone(), self.knobs.snapshot_every);
         let audit = (self.audit.clone(), self.device_id.clone());
         let pokes = Pokes { want: self.want_snapshot.clone(), corrupt: self.knobs.corrupt_next_delta.clone() };
@@ -751,7 +751,65 @@ pub(crate) struct Pokes {
     pub corrupt: Arc<AtomicBool>,
 }
 
-fn publish_loop(engine: &Engine, link: &Link, stop: &AtomicBool, every: Duration, mut last: Snapshot, who: &(Arc<Audit>, String), pokes: &Pokes) {
+/// The wire form of the engine's view, and the newest delta between two of them, shared by every
+/// device's publisher: one conversion per engine version and one diff per step, however many
+/// devices follow it. Keyed by identity (the same `Arc`), so another engine in the process (tests)
+/// only replaces what is cached.
+struct WireCache {
+    view: Option<Arc<csm_engine::Snapshot>>,
+    wire: Option<Arc<Snapshot>>,
+    delta: Option<(Arc<Snapshot>, Arc<Snapshot>, csm_peer_proto::delta::Delta)>,
+}
+
+static WIRE: Mutex<WireCache> = Mutex::new(WireCache { view: None, wire: None, delta: None });
+
+/// Engine views converted to the wire form in this process (tests).
+static WIRE_BUILDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How many engine views this process has converted to the wire form.
+#[doc(hidden)]
+pub fn wire_builds() -> usize {
+    WIRE_BUILDS.load(Ordering::Relaxed)
+}
+
+/// The wire snapshot of `view`, converted once whoever asks.
+fn wire_of(view: &Arc<csm_engine::Snapshot>) -> Arc<Snapshot> {
+    let mut c = WIRE.lock().unwrap_or_else(PoisonError::into_inner);
+    if let (Some(v), Some(w)) = (&c.view, &c.wire)
+        && Arc::ptr_eq(v, view)
+    {
+        return w.clone();
+    }
+    let w = Arc::new(Snapshot::from(&**view));
+    WIRE_BUILDS.fetch_add(1, Ordering::Relaxed);
+    c.view = Some(view.clone());
+    c.wire = Some(w.clone());
+    w
+}
+
+/// The delta from `last` to `next`, computed once for every device at the same step.
+fn delta_of(last: &Arc<Snapshot>, next: &Arc<Snapshot>) -> csm_peer_proto::delta::Delta {
+    let mut c = WIRE.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((a, b, d)) = &c.delta
+        && Arc::ptr_eq(a, last)
+        && Arc::ptr_eq(b, next)
+    {
+        return d.clone();
+    }
+    let d = diff(last, next);
+    c.delta = Some((last.clone(), next.clone(), d.clone()));
+    d
+}
+
+fn publish_loop(
+    engine: &Engine,
+    link: &Link,
+    stop: &AtomicBool,
+    every: Duration,
+    mut last: Arc<Snapshot>,
+    who: &(Arc<Audit>, String),
+    pokes: &Pokes,
+) {
     let mut told = false;
     loop {
         std::thread::sleep(every);
@@ -763,11 +821,11 @@ fn publish_loop(engine: &Engine, link: &Link, stop: &AtomicBool, every: Duration
         if !asked && view.version == last.version {
             continue;
         }
-        let next = Snapshot::from(&*view);
+        let next = wire_of(&view);
         let sent = if asked {
-            link.send_msg(Msg::Snapshot { snapshot: Box::new(next.clone()) })
+            link.send_msg(Msg::Snapshot { snapshot: Box::new((*next).clone()) })
         } else {
-            let mut delta = diff(&last, &next);
+            let mut delta = delta_of(&last, &next);
             if delta.ops.is_empty() {
                 // Nothing the wire carries changed: the device stays at the old version, and the next
                 // delta starts there.
@@ -777,7 +835,7 @@ fn publish_loop(engine: &Engine, link: &Link, stop: &AtomicBool, every: Duration
                 delta.from = delta.from.wrapping_add(7);
             }
             match link.send_msg(Msg::Delta { delta }) {
-                Err(LinkError::Codec(CodecError::TooLarge)) => link.send_msg(Msg::Snapshot { snapshot: Box::new(next.clone()) }),
+                Err(LinkError::Codec(CodecError::TooLarge)) => link.send_msg(Msg::Snapshot { snapshot: Box::new((*next).clone()) }),
                 other => other,
             }
         };
