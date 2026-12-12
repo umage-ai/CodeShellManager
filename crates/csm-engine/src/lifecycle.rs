@@ -743,6 +743,7 @@ pub(crate) fn start_spawn(ctx: &mut Ctx<'_>, id: &str, instance: u64) {
         size,
         factory: state.options.pty.clone(),
         gate: state.rt.claude_gate.clone(),
+        spawns: state.rt.spawn_gate.clone(),
         stagger: Duration::from_millis(u64::try_from(state.app.settings.claude_launch_stagger_ms).unwrap_or(0)),
         resume: rt.restoring && state.app.settings.auto_resume_claude,
         sole_in_folder,
@@ -786,6 +787,8 @@ struct SpawnJob {
     factory: crate::state::PtyFactory,
     gate: Arc<Mutex<Option<Instant>>>,
     stagger: Duration,
+    /// At most [`SPAWNS_AT_ONCE`] workers seed or start a process at once.
+    spawns: Arc<SpawnGate>,
     resume: bool,
     /// No other CSM Claude session works in this folder (a resume may adopt a newer transcript
     /// of the folder: a `/clear` in Claude).
@@ -811,7 +814,10 @@ impl SpawnJob {
     fn run(mut self) -> Result<Spawned, String> {
         // Seed first, so the argv below has `--remote-control` when it was on. Bounded
         // (`rc_seed::SEED_BUDGET`): undecided in time, the session starts without it.
+        // Inside the spawn gate: a start-up that seeds many sessions reads a few at a time.
         if let Some(seed) = self.seed.take() {
+            let spawns = self.spawns.clone();
+            let _permit = spawns.enter();
             let deadline = Instant::now() + crate::rc_seed::SEED_BUDGET;
             let roots = crate::usage_tail::resolve_roots(&seed.roots);
             let found = crate::rc_seed::seed(&roots, &seed.cid, &seed.folder, crate::rc_seed::MAX_SEED_BYTES, deadline);
@@ -843,6 +849,9 @@ impl SpawnJob {
                 thread::sleep(wait);
             }
         }
+        // Held to the end: the process start and its wiring.
+        let spawns = self.spawns.clone();
+        let _permit = spawns.enter();
         if self.io.closed.load(Ordering::Acquire) {
             return Err("the session was closed before it started".into());
         }
@@ -893,6 +902,52 @@ impl SpawnJob {
 pub(crate) struct Spawned {
     pub pty: Arc<dyn Pty>,
     pub claude_session_id: Option<String>,
+}
+
+/// How many spawn workers may read a transcript or start a process at once. At start-up every
+/// session nobody looks at reaches its fallback deadline in the same tick; without a cap each
+/// worker would seed (up to 4 MB read) and start its process all at the same moment.
+pub(crate) const SPAWNS_AT_ONCE: usize = 4;
+
+/// A counting gate: at most `limit` holders of a [`SpawnPermit`] at once; the rest wait. The
+/// Claude stagger's sleep is not done holding one, so a queue of staggered Claude launches never
+/// holds up the shells behind it.
+pub(crate) struct SpawnGate {
+    limit: usize,
+    busy: Mutex<usize>,
+    freed: std::sync::Condvar,
+}
+
+impl Default for SpawnGate {
+    fn default() -> Self {
+        SpawnGate::new(SPAWNS_AT_ONCE)
+    }
+}
+
+impl SpawnGate {
+    pub(crate) fn new(limit: usize) -> SpawnGate {
+        SpawnGate { limit: limit.max(1), busy: Mutex::new(0), freed: std::sync::Condvar::new() }
+    }
+
+    /// Waits for a free place and holds it until the permit is dropped.
+    pub(crate) fn enter(&self) -> SpawnPermit<'_> {
+        let mut busy = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
+        while *busy >= self.limit {
+            busy = self.freed.wait(busy).unwrap_or_else(PoisonError::into_inner);
+        }
+        *busy += 1;
+        SpawnPermit(self)
+    }
+}
+
+pub(crate) struct SpawnPermit<'a>(&'a SpawnGate);
+
+impl Drop for SpawnPermit<'_> {
+    fn drop(&mut self) {
+        let mut busy = self.0.busy.lock().unwrap_or_else(PoisonError::into_inner);
+        *busy = busy.saturating_sub(1);
+        self.0.freed.notify_one();
+    }
 }
 
 /// Flat stagger between Claude launches: reserves the next slot and returns when it is (the caller

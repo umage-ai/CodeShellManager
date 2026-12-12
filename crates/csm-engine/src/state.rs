@@ -394,6 +394,8 @@ pub(crate) struct Runtime {
     pub instance_seq: u64,
     /// Next Claude launch slot (flat stagger), shared with spawn workers.
     pub claude_gate: Arc<Mutex<Option<Instant>>>,
+    /// Spawn workers seeding or starting a process at once ([`crate::lifecycle::SPAWNS_AT_ONCE`]).
+    pub(crate) spawn_gate: Arc<crate::lifecycle::SpawnGate>,
     pub saver: Option<persist::Saver>,
     /// The ConPTY in use and why (resolved once off the engine thread).
     pub conpty: Arc<OnceLock<String>>,

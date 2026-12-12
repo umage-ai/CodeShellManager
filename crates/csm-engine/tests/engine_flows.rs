@@ -1503,3 +1503,34 @@ fn a_restore_shows_when_each_waiting_claude_starts_and_counts_only_started_ones(
     let v = h.wait_until("all started", |v| v.sessions.iter().all(|s| s.live && s.starts_at_ms.is_none()));
     assert!(v.sessions.iter().all(|s| s.status != Status::Starting || s.starts_at_ms.is_none()));
 }
+
+/// Sessions nobody looks at all reach their fallback start in the same tick: at most a few start
+/// their process at once (`SPAWNS_AT_ONCE`), and every one still starts.
+#[test]
+fn sessions_started_together_spawn_a_few_at_a_time() {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+    let (busy, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (b, m) = (busy.clone(), most.clone());
+    let h = H::start(test_app(), move |o| {
+        let inner = o.pty.clone();
+        o.first_size_timeout = Duration::from_millis(100);
+        o.pty = Arc::new(move |opts| {
+            let now = b.fetch_add(1, Ordering::SeqCst) + 1;
+            m.fetch_max(now, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(40));
+            b.fetch_sub(1, Ordering::SeqCst);
+            inner(opts)
+        });
+    });
+    let folder = h.dir.path().to_string_lossy().into_owned();
+    let ids: Vec<String> =
+        (0..16).map(|_| h.ok("session_new", json!({"folder": folder, "command": "pwsh"})).data["id"].as_str().unwrap().to_owned()).collect();
+    for id in &ids {
+        h.wait_status(id, Status::Idle);
+    }
+    assert_eq!(h.pty_count(), 16);
+    let most = most.load(Ordering::SeqCst);
+    eprintln!("16 sessions: at most {most} process starts at once");
+    assert!((1..=4).contains(&most), "{most}");
+}
