@@ -67,11 +67,7 @@ fn parse_whoami_sid(csv: &str) -> Option<String> {
     let line = csv.lines().map(str::trim).find(|l| !l.is_empty())?;
     let sid = line.rsplit(',').next()?.trim().trim_matches('"');
     let rest = sid.strip_prefix("S-1-")?;
-    let ok = !rest.is_empty()
-        && rest.len() < 180
-        && rest.chars().all(|c| c.is_ascii_digit() || c == '-')
-        && !rest.starts_with('-')
-        && !rest.ends_with('-');
+    let ok = !rest.is_empty() && rest.len() < 180 && rest.chars().all(|c| c.is_ascii_digit() || c == '-') && !rest.starts_with('-') && !rest.ends_with('-');
     ok.then(|| sid.to_owned())
 }
 
@@ -143,10 +139,7 @@ mod tests {
 
     #[test]
     fn the_whoami_sid_is_read_from_its_csv_line_and_nothing_else_passes() {
-        assert_eq!(
-            parse_whoami_sid("\"DESKTOP\\allan\",\"S-1-5-21-1004336348-1177238915-682003330-1001\"\r\n").as_deref(),
-            Some("S-1-5-21-1004336348-1177238915-682003330-1001")
-        );
+        assert_eq!(parse_whoami_sid("\"DESKTOP\\allan\",\"S-1-5-21-1004336348-1177238915-682003330-1001\"\r\n").as_deref(), Some("S-1-5-21-1004336348-1177238915-682003330-1001"));
         for bad in ["", "ERROR: nope", "\"a\",\"not-a-sid\"", "\"a\",\"S-1-\"", "\"a\",\"S-1-5-21-1) (OI)(CI)F /grant Everyone:F\""] {
             assert_eq!(parse_whoami_sid(bad), None, "{bad:?}");
         }

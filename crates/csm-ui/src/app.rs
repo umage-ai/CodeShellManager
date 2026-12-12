@@ -111,18 +111,12 @@ pub enum Action {
     Toast(String),
     /// A remote window: upload these local files into `session`'s folder on the office, then paste
     /// their office paths into it (`upload_card`). The files are read on the link's thread.
-    UploadFiles {
-        session: SessionId,
-        paths: Vec<String>,
-    },
+    UploadFiles { session: SessionId, paths: Vec<String> },
     /// A remote window: upload the image on the laptop's clipboard, then paste its office path.
     PasteImage(SessionId),
     /// Paste text the person approved (or that was too big to clean in the frame) into a session:
     /// untrusted text, bracketed when the program asked for it. Big ones are cleaned on a worker.
-    PasteText {
-        session: SessionId,
-        text: String,
-    },
+    PasteText { session: SessionId, text: String },
     /// A remote window: cancel an upload (the card's Cancel button).
     UploadCancel(u64),
     /// Sidebar multi-select (widget state, not a tool): Ctrl-click toggles a row,
@@ -132,35 +126,17 @@ pub enum Action {
     ClearSelection,
     /// The Board's "New task" prompt for a project; `assign_to`: then assign it to that session
     /// and send it (an idle card's "+ task").
-    NewTaskPrompt {
-        project: String,
-        assign_to: Option<SessionId>,
-    },
+    NewTaskPrompt { project: String, assign_to: Option<SessionId> },
     /// The prompt was answered: `task_new`, then (`assign_to`) `task_assign` once it is made.
-    NewTask {
-        project: String,
-        title: String,
-        assign_to: Option<SessionId>,
-    },
+    NewTask { project: String, title: String, assign_to: Option<SessionId> },
     /// A widget in an add-on screen raised an event for its plugin (widget-level input, like a
     /// keystroke into a pane: not a tool).
-    ScreenEvent {
-        instance: String,
-        event: csm_core::addons::screen::ScreenEvent,
-    },
+    ScreenEvent { instance: String, event: csm_core::addons::screen::ScreenEvent },
     /// A button in an add-on screen runs a tool, through the normal dispatch. `confirm`: CSM
     /// asks first, showing the add-on, the tool and the exact text and target.
-    ScreenTool {
-        instance: String,
-        tool: String,
-        params: Value,
-        confirm: bool,
-    },
+    ScreenTool { instance: String, tool: String, params: Value, confirm: bool },
     /// The person confirmed a [`Action::ScreenTool`].
-    ScreenConfirmed {
-        tool: String,
-        params: Value,
-    },
+    ScreenConfirmed { tool: String, params: Value },
     /// Show this add-on screen in the view strip; `None` shows the sessions.
     ScreenFocus(Option<String>),
     /// "Connect to another CodeShellManager…": the dialog (`peer_connect_open`).
@@ -170,20 +146,11 @@ pub enum Action {
     /// Stop a pairing that waits for the office (`peer_client_pair_cancel`).
     ConnectRemoteCancel,
     /// Start a remote window on a paired host: a separate process with its own view state.
-    ConnectRemoteOpen {
-        host_id: String,
-        name: String,
-    },
+    ConnectRemoteOpen { host_id: String, name: String },
     /// "Forget" in the dialog's list: asks first, then `peer_host_forget`.
-    ConnectRemoteForget {
-        host_id: String,
-        name: String,
-    },
+    ConnectRemoteForget { host_id: String, name: String },
     /// "Rename" in the dialog's list: edit that office's name in place.
-    ConnectRemoteRename {
-        host_id: String,
-        name: String,
-    },
+    ConnectRemoteRename { host_id: String, name: String },
     /// Save the name being edited (`peer_host_rename`).
     ConnectRemoteRenameSave,
     /// Leave the name as it was.
@@ -624,10 +591,7 @@ pub enum PromptKind {
     /// Text to paste into every live session of the group.
     Broadcast(GroupId),
     /// A new Board task in this project (and, `assign_to`, sent to that session).
-    NewTask {
-        project: String,
-        assign_to: Option<SessionId>,
-    },
+    NewTask { project: String, assign_to: Option<SessionId> },
 }
 
 #[derive(Debug, Clone)]
@@ -1165,7 +1129,7 @@ impl CsmApp {
                     let name = self.model.session(&id).map_or_else(|| "the session".to_string(), |s| s.name.clone());
                     self.offer_confirm(ConfirmState {
                         safe_default: false,
-                        also: None,
+        also: None,
                         title: "Restart now?".into(),
                         body: format!(
                             "The change to {name} needs a new process. Restart it now, or keep it running and the change applies at its next start."
@@ -1754,9 +1718,7 @@ impl CsmApp {
                     safe_default: false,
                     also: None,
                     title: format!("Quit CodeShellManager on {name}?"),
-                    body: format!(
-                        "Every session on {name} is closed and {name}'s app quits, so nothing runs there until it is started again. This window disconnects afterwards."
-                    ),
+                    body: format!("Every session on {name} is closed and {name}'s app quits, so nothing runs there until it is started again. This window disconnects afterwards."),
                     yes_label: "Quit on the office".into(),
                     no_label: "Cancel".into(),
                     yes: Box::new(Action::OfficeQuitConfirmed),
@@ -1779,16 +1741,13 @@ impl CsmApp {
                 if let Some(a) = self.model.addons.iter().find(|a| a.id == id) {
                     self.ui.confirm = Some(ConfirmState {
                         safe_default: true,
-                        also: None,
+        also: None,
                         title: format!("Enable {}?", a.name),
                         body: crate::screens::addons::consent_body(a),
                         yes_label: "Enable".into(),
                         no_label: "Cancel".into(),
                         // The digest pins the exact file the dialog listed (`addon_enable` refuses another).
-                        yes: Box::new(Action::Tool(
-                            "addon_enable",
-                            json!({"id": a.id, "version": a.version, "digest": a.digest.clone().unwrap_or_default()}),
-                        )),
+                        yes: Box::new(Action::Tool("addon_enable", json!({"id": a.id, "version": a.version, "digest": a.digest.clone().unwrap_or_default()}))),
                     });
                     self.ui.overlay = Overlay::Confirm;
                     ctx.request_repaint();
@@ -2235,10 +2194,7 @@ impl CsmApp {
         let session = params.get("session_id").and_then(Value::as_str).and_then(|s| self.model.session(s)).map(|s| s.name.clone());
         let (title, body) = screens::addon_screen::confirm_text(&name, &id, &tool, &params, session.as_deref());
         let yes = Box::new(Action::ScreenConfirmed { tool, params });
-        self.run(
-            ctx,
-            Action::Confirm(ConfirmState { safe_default: true, also: None, title, body, yes_label: "Run it".into(), no_label: "Cancel".into(), yes }),
-        );
+        self.run(ctx, Action::Confirm(ConfirmState { safe_default: true, also: None, title, body, yes_label: "Run it".into(), no_label: "Cancel".into(), yes }));
     }
 
     /// A tool picked in the palette: params are filled from context (the active session, the
@@ -2268,9 +2224,7 @@ impl CsmApp {
                 return;
             }
             "settings_get" | "settings_set" | "app_info" | "grant_list" | "grant_revoke" => return self.run(ctx, Action::OpenSettings),
-            "app_autostart_get" | "app_autostart_set" | "app_explorer_menu_get" | "app_explorer_menu_set" => {
-                return self.run(ctx, Action::OpenSettings);
-            }
+            "app_autostart_get" | "app_autostart_set" | "app_explorer_menu_get" | "app_explorer_menu_set" => return self.run(ctx, Action::OpenSettings),
             // The font list is the Terminal font picker in Settings › Appearance.
             "font_list" => {
                 self.run(ctx, Action::OpenSettings);
@@ -2279,8 +2233,7 @@ impl CsmApp {
             }
             // Turning remote access on, pairing, revoking and the relay (its fields are on the page) are on their page.
             // Turning it off is one click and needs nothing else, so it runs as it is.
-            "peer_server_enable" | "peer_pair_start" | "peer_pair_answer" | "peer_device_revoke" | "peer_interfaces" | "peer_status"
-            | "peer_device_list" | "peer_relay_set" => {
+            "peer_server_enable" | "peer_pair_start" | "peer_pair_answer" | "peer_device_revoke" | "peer_interfaces" | "peer_status" | "peer_device_list" | "peer_relay_set" => {
                 return self.run(ctx, Action::OpenRemoteAccess);
             }
             "usage_report" => return self.run(ctx, Action::OpenUsage(None)),
@@ -2482,10 +2435,7 @@ impl CsmApp {
         self.ui.confirm = Some(ConfirmState {
             safe_default: false,
             title: format!("Restart {}?", r.label),
-            body: format!(
-                "{} has been running for {elapsed}. Restarting stops it and everything it started, then runs it again from the start.",
-                r.label
-            ),
+            body: format!("{} has been running for {elapsed}. Restarting stops it and everything it started, then runs it again from the start.", r.label),
             yes_label: "Restart".into(),
             no_label: "Keep running".into(),
             yes: Box::new(Action::ScreenConfirmed { tool: "run_restart".into(), params: params.clone() }),
@@ -3184,29 +3134,32 @@ pub fn addon_takes_session(id: &str, schema: &Value) -> bool {
 /// [`consume_exact`], with the extra-Shift leniency for punctuation keys switched by `lenient`
 /// (off when another binding owns the same chord with Shift, COR-9).
 pub(crate) fn consume_modifiers(i: &mut egui::InputState, m: Modifiers, key: Key, lenient: bool) -> bool {
-    let symbol = lenient
-        && matches!(
-            key,
-            Key::Slash
-                | Key::Period
-                | Key::Comma
-                | Key::Colon
-                | Key::Semicolon
-                | Key::Plus
-                | Key::Equals
-                | Key::Questionmark
-                | Key::Exclamationmark
-                | Key::Backslash
-                | Key::Pipe
-                | Key::OpenBracket
-                | Key::CloseBracket
-                | Key::OpenCurlyBracket
-                | Key::CloseCurlyBracket
-                | Key::Backtick
-                | Key::Quote
-        );
+    let symbol = lenient && matches!(
+        key,
+        Key::Slash
+            | Key::Period
+            | Key::Comma
+            | Key::Colon
+            | Key::Semicolon
+            | Key::Plus
+            | Key::Equals
+            | Key::Questionmark
+            | Key::Exclamationmark
+            | Key::Backslash
+            | Key::Pipe
+            | Key::OpenBracket
+            | Key::CloseBracket
+            | Key::OpenCurlyBracket
+            | Key::CloseCurlyBracket
+            | Key::Backtick
+            | Key::Quote
+    );
     let matches = |pressed: &Modifiers| {
-        if symbol && !m.shift && pressed.shift { pressed.matches_exact(Modifiers { shift: true, ..m }) } else { pressed.matches_exact(m) }
+        if symbol && !m.shift && pressed.shift {
+            pressed.matches_exact(Modifiers { shift: true, ..m })
+        } else {
+            pressed.matches_exact(m)
+        }
     };
     let mut hit = false;
     i.events.retain(|e| {
