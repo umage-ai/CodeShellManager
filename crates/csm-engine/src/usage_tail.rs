@@ -369,6 +369,9 @@ struct Tailer {
     history_files: usize,
     /// See [`HISTORY_QUIET`] (tests set it to zero).
     history_quiet: Duration,
+    /// The `<id>/subagents` folder's time when the history last listed it, by main transcript
+    /// (this process only): an unchanged main is skipped only while that folder is unchanged too.
+    history_subagents: HashMap<PathBuf, Option<std::time::SystemTime>>,
     /// Read positions were dropped from `files` since every stored one was loaded: a file not in
     /// `files` may have one in the index.
     pruned: bool,
@@ -528,6 +531,7 @@ impl Tailer {
             history_every: poll.saturating_mul(HISTORY_POLLS),
             history_files: 0,
             history_quiet: HISTORY_QUIET,
+            history_subagents: HashMap::new(),
             pruned: false,
             records: HashMap::new(),
             records_at: None,
@@ -863,10 +867,12 @@ impl Tailer {
         let (mut reads, mut checks) = (0, 0);
         while reads < HISTORY_READS_PER_PASS && checks < HISTORY_CHECKS_PER_PASS {
             let Some((main, listed_ms)) = self.history.pop_front() else { break };
-            // Read up to the time the listing saw, and quiet since: nothing to look at (no stat,
-            // no subagent listing). A stale listing only delays a read to the next round.
+            // Read up to the time the listing saw, and quiet since, its subagents folder
+            // unchanged too: nothing to look at (one folder stat, no subagent listing). A stale
+            // listing only delays a read to the next round.
             if listed_ms < quiet_before
                 && self.files.get(main.to_string_lossy().as_ref()).is_some_and(|f| f.mtime_ms == listed_ms && f.size != 0 && !f.path.is_empty())
+                && self.subagents_unchanged(&main, listed_ms)
             {
                 continue;
             }
@@ -881,7 +887,9 @@ impl Tailer {
             reads += usize::from(read.read);
             let project = self.files.get(&main.to_string_lossy().into_owned()).and_then(|f| f.project.clone());
             self.io.walks += 1;
-            for (agent, path) in discover::subagent_files(&main) {
+            let (agents, dirs) = discover::subagent_files_and_dirs(&main);
+            self.history_subagents.insert(main.clone(), dirs.first().and_then(|(_, t)| *t));
+            for (agent, path) in agents {
                 let r = self.file(None, &sid, Some(agent), &path, project.clone());
                 more |= r.more;
                 reads += usize::from(r.read);
@@ -958,11 +966,29 @@ impl Tailer {
         }
     }
 
+    /// Whether a quiet main transcript's `<id>/subagents` folder holds nothing the history has not
+    /// read: missing, unchanged since this process last listed it, or (not listed yet in this
+    /// process) no newer than the main transcript. A subagent written after its main went quiet,
+    /// or one a killed app never read, is looked at again.
+    fn subagents_unchanged(&self, main: &Path, main_ms: i64) -> bool {
+        let (Some(stem), Some(parent)) = (main.file_stem(), main.parent()) else { return true };
+        let now = discover::dir_mtime(&parent.join(stem).join("subagents"));
+        match (self.history_subagents.get(main), now) {
+            (_, None) => true,
+            (Some(seen), now) => *seen == now,
+            (None, Some(t)) => {
+                let ms = t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+                ms <= main_ms
+            }
+        }
+    }
+
     /// Drops the read positions of files that are neither in the history's new listing nor
     /// followed (a main transcript's subagents go with it), so `files` does not grow forever.
     fn prune_files(&mut self, listed: &[(PathBuf, i64)]) {
         let mut keep: std::collections::HashSet<&Path> = listed.iter().map(|(p, _)| p.as_path()).collect();
         keep.extend(self.mains.values().filter_map(|m| m.path.as_deref()));
+        self.history_subagents.retain(|k, _| keep.contains(k.as_path()));
         let before = self.files.len();
         self.files.retain(|k, _| keep.contains(owner_main(Path::new(k)).as_path()));
         if self.files.len() != before {
@@ -1360,6 +1386,8 @@ mod tests {
             // The reports are still there, and a change is still seen.
             assert_eq!(t.shared.lock().unwrap().map.len(), 2);
             let subs = root.path().join("projects").join("C--work-a").join("aaaa-1").join("subagents");
+            // A new mtime needs time to pass: the same tick would look unchanged.
+            std::thread::sleep(Duration::from_millis(20));
             std::fs::write(subs.join("agent-a1.meta.json"), r#"{"description":"Explore","finished":true}"#).unwrap();
             std::fs::write(subs.join("agent-a2.jsonl"), line(r"C:\work\a")).unwrap();
             t.step(&links, mode, Duration::ZERO);
@@ -1514,5 +1542,45 @@ mod tests {
         assert!(t.io.history_checks > first);
         let size = std::fs::metadata(&main).unwrap().len();
         assert_eq!(t.files.get(&main.to_string_lossy().into_owned()).map(|f| f.offset), Some(size));
+    }
+
+    /// A quiet, unchanged main transcript is still skipped, but not while its subagents folder
+    /// has something new: a subagent written after the main went quiet, or one an app killed
+    /// mid-way never read (no listing of that folder in this process, folder newer than main).
+    #[test]
+    fn the_history_pass_reads_new_subagents_of_a_quiet_main() {
+        let root = tempfile::tempdir().unwrap();
+        for i in 0..3 {
+            conversation(root.path(), &format!("q{i}"), &format!("qqqq-{i}"));
+        }
+        let mut t = tailer(root.path());
+        t.history_quiet = Duration::ZERO;
+        let mode = Mode { usage: true, history: true };
+        let round = |t: &mut Tailer| {
+            std::thread::sleep(Duration::from_millis(5));
+            t.history_at = t.history_at.and_then(|h| h.checked_sub(t.history_every));
+            while t.step(&[], mode, Duration::ZERO) {}
+        };
+        while t.step(&[], mode, Duration::ZERO) {}
+        round(&mut t);
+        let (checks, walks) = (t.io.history_checks, t.io.walks);
+        round(&mut t);
+        assert_eq!((t.io.history_checks, t.io.walks), (checks, walks), "nothing new: skipped");
+        let subs = root.path().join("projects").join("C--work-q1").join("qqqq-1").join("subagents");
+        let read = |t: &Tailer, p: &Path| t.files.get(&p.to_string_lossy().into_owned()).map(|f| f.offset);
+        // Written after the main went quiet.
+        std::thread::sleep(Duration::from_millis(20));
+        let late = subs.join("agent-late.jsonl");
+        std::fs::write(&late, line(r"C:\work\q1")).unwrap();
+        round(&mut t);
+        assert_eq!(read(&t, &late), Some(std::fs::metadata(&late).unwrap().len()), "the late subagent is read");
+        assert_eq!(t.io.walks, walks + 1, "only that main's folder is listed again");
+        // A restart (nothing listed in this process) after a kill before a subagent was read.
+        std::thread::sleep(Duration::from_millis(20));
+        let missed = subs.join("agent-missed.jsonl");
+        std::fs::write(&missed, line(r"C:\work\q1")).unwrap();
+        t.history_subagents.clear();
+        round(&mut t);
+        assert_eq!(read(&t, &missed), Some(std::fs::metadata(&missed).unwrap().len()), "the missed subagent is read");
     }
 }
