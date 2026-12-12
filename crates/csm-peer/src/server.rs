@@ -267,9 +267,18 @@ struct Inner {
     housekeeping: Mutex<Option<std::sync::mpsc::Sender<()>>>,
     /// The relay this server is also reachable through, when the person set one up.
     relay: Mutex<Option<RelayState>>,
+    /// Held by a resume while it checks the generation and restores the relay, and by a disable
+    /// while it stops the relay: a disable that lands during a resume cannot be undone by it.
+    relay_ctl: Mutex<()>,
     /// The keychain (or a test store): the relay secrets live here, never in a file.
     secrets: OnceLock<Arc<dyn csm_services::secrets::SecretStore>>,
+    /// Tests only: run by `resume` after it read the saved choice and before it takes the lock.
+    #[cfg(test)]
+    resume_hook: Mutex<Option<ResumeHook>>,
 }
+
+#[cfg(test)]
+type ResumeHook = Box<dyn FnOnce(&PeerServer) + Send>;
 
 /// The server. Cloning shares it. Dropping the last handle closes everything (the threads hold
 /// the shared state, not a handle).
@@ -321,7 +330,10 @@ impl PeerServer {
                 upload_quota,
                 housekeeping: Mutex::new(None),
                 relay: Mutex::new(None),
+                relay_ctl: Mutex::new(()),
                 secrets: OnceLock::new(),
+                #[cfg(test)]
+                resume_hook: Mutex::new(None),
             }),
         }
     }
@@ -357,6 +369,9 @@ impl PeerServer {
     /// its keyed hash proves this app wrote it; otherwise the host listens on this PC only
     /// (loopback, the narrowest mode) until the person turns it on for every interface again.
     pub fn resume(&self) -> Option<String> {
+        // Every enable, disable and shutdown moves the generation. One that lands while this reads
+        // the saved choice or restricts the folder wins: this then starts nothing.
+        let start = self.inner.lock().generation;
         let path = self.inner.dir.join("server.json");
         let text = std::fs::read_to_string(&path).ok()?;
         let Ok(choice) = serde_json::from_str::<Choice>(&text) else {
@@ -382,10 +397,31 @@ impl PeerServer {
         if self.inner.dead.load(Ordering::Acquire) {
             return None;
         }
+        // The private folder, restricted before anything secret is written in it. Outside the lock
+        // (it is idempotent): it can start whoami and icacls, and the status tools wait on that lock.
+        let restricted = if self.inner.lock().prepared {
+            None
+        } else {
+            match fsperm::ensure_private_dir(&self.inner.dir) {
+                Ok(r) => Some(r),
+                Err(e) => {
+                    log::warn!("remote access: could not create the remote access folder: {e}; remote access stays off");
+                    return None;
+                }
+            }
+        };
+        #[cfg(test)]
+        self.run_resume_hook();
         let (gen_, devices) = {
             let mut st = self.inner.lock();
-            if st.run.is_some() || st.choice.is_some() {
+            if self.inner.dead.load(Ordering::Acquire) || st.generation != start || st.run.is_some() || st.choice.is_some() {
                 return None;
+            }
+            if let Some(r) = restricted
+                && !st.prepared
+            {
+                st.restricted = r;
+                st.prepared = true;
             }
             // The key and the device list, so connections can be told apart once it listens.
             if let Err(e) = self.inner.prepare(&mut st) {
@@ -402,7 +438,14 @@ impl PeerServer {
             json!({"address": addr.to_string(), "all_interfaces": all, "all_interfaces_unconfirmed": unconfirmed.is_some(), "devices": devices}),
         );
         let notice = resume_notice(devices, addr, all, unconfirmed.is_some());
-        self.restore_relay();
+        {
+            // A disable since the choice was set stopped the relay (or will, once this is released):
+            // it is not started again behind its back.
+            let _ctl = self.inner.relay_ctl.lock().unwrap_or_else(PoisonError::into_inner);
+            if !self.inner.dead.load(Ordering::Acquire) && self.inner.lock().generation == gen_ {
+                self.restore_relay();
+            }
+        }
         if let Err(e) = self.inner.try_listen(gen_) {
             self.inner.lock().waiting = Some(e);
             let inner = self.inner.clone();
@@ -417,6 +460,14 @@ impl PeerServer {
     /// The remote-access log, newest last (what Settings shows).
     pub fn audit_tail(&self, n: usize) -> Vec<Value> {
         self.inner.audit.tail(n)
+    }
+
+    #[cfg(test)]
+    fn run_resume_hook(&self) {
+        let hook = self.inner.resume_hook.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(h) = hook {
+            h(self);
+        }
     }
 
     /// The address the listener is bound to right now (tests and the indicator).
@@ -502,7 +553,8 @@ impl Inner {
     /// Binds the chosen address and starts accepting. Under the lock: the bind is quick.
     fn try_listen(self: &Arc<Self>, gen_: u64) -> Result<(), String> {
         let mut st = self.lock();
-        if st.generation != gen_ || st.run.is_some() {
+        // A shutdown sets `dead` before it bumps the generation: nothing binds in between.
+        if self.dead.load(Ordering::Acquire) || st.generation != gen_ || st.run.is_some() {
             return Ok(());
         }
         let Some((addr, all)) = st.choice else { return Ok(()) };
@@ -1371,7 +1423,11 @@ impl PeerHost for PeerServer {
     fn disable(&self, by: &str) -> PeerStatus {
         let i = &self.inner;
         i.stop_all(ByeReason::ServerOff);
-        i.relay_stop();
+        {
+            // After the generation moved: a resume that is restoring the relay finishes first.
+            let _ctl = i.relay_ctl.lock().unwrap_or_else(PoisonError::into_inner);
+            i.relay_stop();
+        }
         let was = i.lock().choice.take().is_some();
         if was || i.dir.join("server.json").exists() {
             i.save_choice(false, None, false);
@@ -2000,6 +2056,73 @@ mod tests {
         let s = server(ServerConfig::default());
         assert!(s.inner.lock().conns.is_empty());
         s.inner.set_ready(12345); // an unknown connection: nothing to set, nothing breaks
+    }
+
+    /// A folder holding an enabled choice on 127.0.0.1 and a saved relay (an address nothing
+    /// answers on), as a previous run left it; and the keychain it used.
+    fn saved_run() -> (tempfile::TempDir, Arc<csm_services::secrets::MemoryStore>) {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(csm_services::secrets::MemoryStore::default());
+        let before = PeerServer::with_config(tmp.path().join("peer"), ServerConfig::default());
+        before.use_secrets(store.clone());
+        before.enable(EnableRequest { addr: "127.0.0.1:0".parse().unwrap(), allow_all_interfaces: false }, "test").unwrap();
+        before.relay_set(RelaySetRequest { url: "ws://127.0.0.1:9".into(), access: None }, "test").unwrap();
+        assert!(lock_relay(&before.inner).is_some());
+        before.inner.relay_stop();
+        before.shutdown();
+        drop(before);
+        (tmp, store)
+    }
+
+    fn next_run(tmp: &tempfile::TempDir, store: Arc<csm_services::secrets::MemoryStore>, hook: ResumeHook) -> PeerServer {
+        let s = PeerServer::with_config(tmp.path().join("peer"), ServerConfig::default());
+        s.use_secrets(store);
+        *s.inner.resume_hook.lock().unwrap() = Some(hook);
+        s
+    }
+
+    #[test]
+    fn a_disable_while_the_resume_reads_the_choice_wins() {
+        let (tmp, store) = saved_run();
+        let s = next_run(&tmp, store, Box::new(|s: &PeerServer| drop(PeerHost::disable(s, "test"))));
+        assert!(s.resume().is_none(), "the person turned it off: nothing resumes");
+        assert!(s.local_addr().is_none(), "nothing listens");
+        assert!(!s.inner.status().enabled);
+        assert!(lock_relay(&s.inner).is_none(), "the relay the disable stopped is not started again");
+        let saved: Choice = serde_json::from_str(&std::fs::read_to_string(tmp.path().join("peer").join("server.json")).unwrap()).unwrap();
+        assert!(!saved.enabled, "and the next start finds it off");
+        s.shutdown();
+    }
+
+    #[test]
+    fn a_shutdown_while_the_resume_reads_the_choice_binds_nothing() {
+        let (tmp, store) = saved_run();
+        let s = next_run(&tmp, store, Box::new(|s: &PeerServer| PeerHost::shutdown(s)));
+        assert!(s.resume().is_none());
+        assert!(s.local_addr().is_none(), "a closing app does not listen");
+        assert!(s.inner.lock().choice.is_none());
+        assert!(lock_relay(&s.inner).is_none());
+    }
+
+    #[test]
+    fn a_resume_restricts_the_folder_without_holding_the_lock() {
+        let (tmp, store) = saved_run();
+        // The hook runs after the folder is restricted: the lock is free then (a status read
+        // from another thread does not wait), and the folder is already there.
+        let dir = tmp.path().join("peer");
+        let s = next_run(
+            &tmp,
+            store,
+            Box::new(move |s: &PeerServer| {
+                assert!(s.inner.st.try_lock().is_ok(), "the folder is restricted outside the lock");
+                assert!(dir.is_dir());
+            }),
+        );
+        assert!(s.resume().is_some());
+        assert!(s.local_addr().is_some());
+        assert!(s.inner.lock().prepared);
+        s.inner.relay_stop();
+        s.shutdown();
     }
 
     #[test]
