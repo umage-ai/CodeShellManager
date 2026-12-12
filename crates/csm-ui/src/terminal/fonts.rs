@@ -292,12 +292,76 @@ pub struct FontSet {
     shape_cache: HashMap<u64, Arc<Vec<Shaped>>>,
     metrics: HashMap<u32, CellMetrics>,
     pub shaped_runs: u64,
+    /// Fallback faces still to load ([`FontSet::load_fallbacks_later`]): the files to read, until
+    /// the first [`FontSet::poll_fallbacks`] hands them to a worker, then the worker's answer.
+    fallbacks_later: FallbacksLater,
+}
+
+/// Where the fallback faces that load after the window is up stand.
+enum FallbacksLater {
+    None,
+    Paths(Vec<(PathBuf, usize)>),
+    Loading(std::sync::mpsc::Receiver<Vec<Face>>),
 }
 
 const WGHT_BOLD: [(&[u8; 4], f32); 1] = [(b"wght", 700.0)];
 const SHAPE_CACHE_MAX: usize = 50_000;
 
+/// Reads fallback font files on a worker (tens of MB of disk reads: never on the UI thread). The
+/// faces that load arrive on the channel, in order; files that fail are skipped, and a panic
+/// arrives as no faces.
+pub fn spawn_fallback_load(paths: Vec<(PathBuf, usize)>) -> std::sync::mpsc::Receiver<Vec<Face>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let job = move || {
+        let r =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| paths.iter().filter_map(|(p, i)| load_face(p, *i).ok()).collect::<Vec<_>>()));
+        let _ = tx.send(r.unwrap_or_default());
+    };
+    if let Err(e) = std::thread::Builder::new().name("csm-font-fallbacks".into()).spawn(job) {
+        log::warn!("fonts: could not start the fallback loader: {e}; no fallback fonts");
+    }
+    rx
+}
+
 impl FontSet {
+    /// Loads these fallback faces on a worker, started by the first [`FontSet::poll_fallbacks`]
+    /// (the first frame), so start-up never waits on them. Until they arrive the primary face
+    /// alone draws.
+    pub fn load_fallbacks_later(&mut self, paths: Vec<(PathBuf, usize)>) {
+        self.fallbacks_later = FallbacksLater::Paths(paths);
+    }
+
+    /// Whether fallback faces are still to come.
+    pub fn fallbacks_pending(&self) -> bool {
+        !matches!(self.fallbacks_later, FallbacksLater::None)
+    }
+
+    /// Starts the fallback load if it has not started, and takes the faces once they are read.
+    /// True when they just arrived: glyphs and meshes drawn without them are stale (lookups and
+    /// shapes are dropped here; the caller clears the atlas, which rebuilds every mesh).
+    pub fn poll_fallbacks(&mut self) -> bool {
+        match std::mem::replace(&mut self.fallbacks_later, FallbacksLater::None) {
+            FallbacksLater::None => false,
+            FallbacksLater::Paths(paths) => {
+                self.fallbacks_later = FallbacksLater::Loading(spawn_fallback_load(paths));
+                false
+            }
+            FallbacksLater::Loading(rx) => match rx.try_recv() {
+                Ok(faces) => {
+                    self.fallbacks.extend(faces);
+                    self.lookup.clear();
+                    self.shape_cache.clear();
+                    true
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.fallbacks_later = FallbacksLater::Loading(rx);
+                    false
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => false,
+            },
+        }
+    }
+
     pub fn new(primary: Face, fallbacks: Vec<Face>, size_pt: f32, ligatures: bool) -> Self {
         Self {
             primary,
@@ -314,6 +378,7 @@ impl FontSet {
             shape_cache: HashMap::new(),
             metrics: HashMap::new(),
             shaped_runs: 0,
+            fallbacks_later: FallbacksLater::None,
         }
     }
 
@@ -639,5 +704,68 @@ impl Coverage {
                 ((2.0 * c - c * c) * 255.0).round().clamp(0.0, 255.0) as u8
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod fallback_tests {
+    use super::*;
+
+    fn arrive(fonts: &mut FontSet) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !fonts.poll_fallbacks() {
+            assert!(fonts.fallbacks_pending(), "the load ended without the faces");
+            assert!(std::time::Instant::now() < end, "timed out");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn fallbacks_load_on_a_worker_after_the_first_poll_and_are_used_once_they_arrive() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("fallback.ttf");
+        std::fs::write(&file, JETBRAINS_MONO).unwrap();
+        let mut fonts = FontSet::new(embedded_mono().unwrap(), Vec::new(), 13.0, true);
+        fonts.load_fallbacks_later(vec![(file, 0), (dir.path().join("missing.ttf"), 0)]);
+        assert!(fonts.fallbacks_pending());
+        assert!(!fonts.describe().contains("fallback.ttf"), "nothing is read before the first poll");
+        arrive(&mut fonts);
+        assert!(!fonts.fallbacks_pending());
+        assert!(fonts.describe().contains("fallbacks: fallback.ttf)"), "{}", fonts.describe());
+        assert!(!fonts.poll_fallbacks(), "once");
+    }
+
+    /// The system fallbacks, where this machine has them: a glyph missing before they arrive is
+    /// found after (the lookup cache is dropped).
+    #[test]
+    fn a_cjk_glyph_missing_before_the_fallbacks_is_found_after() {
+        let (_, paths) = default_paths();
+        if !paths.iter().any(|(p, _)| p.exists()) {
+            eprintln!("no system fallback fonts here");
+            return;
+        }
+        let mut fonts = FontSet::new(embedded_mono().unwrap(), Vec::new(), 13.0, true);
+        fonts.load_fallbacks_later(paths);
+        let c = '\u{4E2D}';
+        assert_eq!(fonts.lookup(c), None);
+        arrive(&mut fonts);
+        assert!(fonts.lookup(c).is_some_and(|(face, _)| face > 0), "{}", fonts.describe());
+    }
+
+    /// What start-up no longer does on the UI thread: reading the system fallbacks.
+    #[test]
+    #[ignore = "timing, release mode"]
+    fn fallback_load_bench() {
+        let (_, paths) = default_paths();
+        let t = std::time::Instant::now();
+        let faces: Vec<Face> = paths.iter().filter_map(|(p, i)| load_face(p, *i).ok()).collect();
+        let eager = t.elapsed();
+        let bytes: usize = faces.iter().map(|f| f.data.len()).sum();
+        let t = std::time::Instant::now();
+        let mut fonts = FontSet::new(embedded_mono().unwrap(), Vec::new(), 13.0, true);
+        fonts.load_fallbacks_later(paths);
+        let _ = fonts.poll_fallbacks();
+        let lazy = t.elapsed();
+        eprintln!("{} fallbacks, {} MB: read on the main thread {eager:?}; now {lazy:?} there", faces.len(), bytes / 1_000_000);
     }
 }

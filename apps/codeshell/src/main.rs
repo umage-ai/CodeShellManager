@@ -357,8 +357,7 @@ fn native_options(viewport: egui::ViewportBuilder) -> eframe::NativeOptions {
     let mut options = eframe::NativeOptions { viewport, ..Default::default() };
     #[cfg(windows)]
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
-        setup.instance_descriptor.backends =
-            eframe::wgpu::Backends::from_env().unwrap_or(eframe::wgpu::Backends::DX12 | eframe::wgpu::Backends::GL);
+        setup.instance_descriptor.backends = eframe::wgpu::Backends::from_env().unwrap_or(eframe::wgpu::Backends::DX12 | eframe::wgpu::Backends::GL);
     }
     options
 }
@@ -474,8 +473,15 @@ impl ApplicationHandler<eframe::UserEvent> for WithMonitors<'_> {
 /// What a run needs that differs between the real app and the demo.
 enum Mode {
     /// `import`: a first run beside the WPF app, imported once the window listens for events.
-    Real { opts: EngineOptions, import: Option<PathBuf> },
-    Demo { live: bool, restore: bool, shell: Vec<OsString> },
+    Real {
+        opts: EngineOptions,
+        import: Option<PathBuf>,
+    },
+    Demo {
+        live: bool,
+        restore: bool,
+        shell: Vec<OsString>,
+    },
 }
 
 /// First start after the MSI replaced the WPF app (or any first start beside it): bring over the
@@ -529,7 +535,8 @@ fn repair_moved_registrations() {
         // Not while a Claude process may be rewriting ~/.claude.json (a rewrite between our read
         // and our rename would be lost): wait for a quiet moment, a few minutes at most; the next
         // start repairs what is left.
-        let results = csm_setup::repair_moved_when_idle(&csm_setup::Host::current(), &command, &claude_process_running, 10, std::time::Duration::from_secs(60));
+        let results =
+            csm_setup::repair_moved_when_idle(&csm_setup::Host::current(), &command, &claude_process_running, 10, std::time::Duration::from_secs(60));
         for r in results {
             log::info!("agent registration: {} {:?} (backup {:?})", r.config.display(), r.outcome, r.backup);
         }
@@ -832,9 +839,10 @@ fn main() {
         eprintln!("no usable terminal font");
         std::process::exit(1);
     };
+    // The emoji, symbol and CJK fallbacks (tens of MB) are read on a worker once the window is up.
     let (_, fallback_paths) = default_paths();
-    let fallbacks = fallback_paths.iter().filter_map(|(p, i)| load_face(p, *i).ok()).collect();
-    let mut fonts = FontSet::new(primary, fallbacks, size, true);
+    let mut fonts = FontSet::new(primary, Vec::new(), size, true);
+    fonts.load_fallbacks_later(fallback_paths);
     // `--font` wins over the TerminalFontFamily setting (and a theme's font) for this run. The
     // slashed zero follows the face drawn (TerminalSlashedZero; the app applies it each frame).
     fonts.pinned = pinned;
@@ -873,7 +881,8 @@ fn main() {
         // state, off until the person turns it on in the app. Not for `--clean`, which writes nothing,
         // and not for an isolated run with no state folder: they get no host, so nothing can listen.
         let save_path = persist::state_path(args.config_dir.as_deref());
-        let peer_server = save_path.as_deref().and_then(std::path::Path::parent).filter(|_| !args.clean).map(|d| csm_peer::PeerServer::new(d.join("peer")));
+        let peer_server =
+            save_path.as_deref().and_then(std::path::Path::parent).filter(|_| !args.clean).map(|d| csm_peer::PeerServer::new(d.join("peer")));
         if let Some(p) = &peer_server {
             // The relay secrets live in the same keychain as the add-ons' secrets.
             p.use_secrets(std::sync::Arc::new(csm_services::secrets::KeyringStore));
@@ -890,17 +899,33 @@ fn main() {
         };
         // The open remote windows are remembered beside the host list, so the next start can open them
         // again. Not for `--clean`, which keeps and reads nothing there.
-        let windows_file = save_path.as_deref().and_then(std::path::Path::parent).filter(|_| !args.clean).map(|d| d.join("peer-client").join(csm_engine::remote_windows::FILE));
+        let windows_file = save_path
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .filter(|_| !args.clean)
+            .map(|d| d.join("peer-client").join(csm_engine::remote_windows::FILE));
         let remote_windows = csm_engine::RemoteWindows::new(windows_file, Arc::new(ProcessSpawner { config_dir: args.config_dir.clone() }));
         let remote_window_launcher: csm_engine::RemoteWindowLauncher = {
             let windows = remote_windows.clone();
             Arc::new(move |host_id: &str| windows.open(host_id))
         };
         let reopen_client = peer_client.clone();
-        let options = StateOptions { save_path, clean: args.clean, peer_host, peer_client, remote_window_launcher, remote_windows: remote_windows.clone(), ..StateOptions::production() };
+        let options = StateOptions {
+            save_path,
+            clean: args.clean,
+            peer_host,
+            peer_client,
+            remote_window_launcher,
+            remote_windows: remote_windows.clone(),
+            ..StateOptions::production()
+        };
         // The Explorer menu switch is the person's own registry: a test run (`--clean`, another config
         // folder) never reads or writes it.
-        let options = if explorer_menu_allowed(&args, std::env::var_os("CSM_CONFIG_DIR").is_some()) { options } else { StateOptions { explorer_menu: csm_engine::ExplorerMenu::none(), ..options } };
+        let options = if explorer_menu_allowed(&args, std::env::var_os("CSM_CONFIG_DIR").is_some()) {
+            options
+        } else {
+            StateOptions { explorer_menu: csm_engine::ExplorerMenu::none(), ..options }
+        };
         let options_autostart = options.autostart.clone();
         let budget = options.shutdown_budget.as_secs_f32();
         let (state, report) = State::load(options);
@@ -965,12 +990,15 @@ fn main() {
                     csm_ui::notify::show_window(ctx);
                 }
             });
-            match csm_mcp::serve_ipc_with(engine.clone(), csm_mcp::IpcOptions {
+            match csm_mcp::serve_ipc_with(
+                engine.clone(),
+                csm_mcp::IpcOptions {
                     on_activate: Some(on_activate),
                     clean: args.clean,
                     state_path: persist::state_path(args.config_dir.as_deref()).filter(|_| !args.clean),
                     ..csm_mcp::IpcOptions::default()
-                }) {
+                },
+            ) {
                 Ok(h) => Some(h),
                 Err(e) => {
                     log::warn!("ipc: `csm` and `csm mcp` cannot reach this window: {e}");
