@@ -367,8 +367,6 @@ fn output(ui: &mut Ui, app: &mut CsmApp, t: &Tokens, s: &SessionView, r: &RunVie
     });
 }
 
-/// How many rows buttons `widths` wide take when they wrap in `avail` with `gap` between them
-/// (at least one). Pure.
 /// The output text, laid out through egui's galley cache: while the same text is drawn at the
 /// same width every frame, egui hands back the same galley, and it drops its cache when the fonts
 /// or their atlas change. The screen must never keep a galley across frames itself: one holds UV
@@ -380,6 +378,8 @@ fn output_text(ui: &mut Ui, shown: &str, color: egui::Color32) -> std::sync::Arc
     galley
 }
 
+/// How many rows buttons `widths` wide take when they wrap in `avail` with `gap` between them
+/// (at least one). Pure.
 fn button_rows(widths: &[f32], avail: f32, gap: f32) -> usize {
     let mut rows = 1;
     let mut x = 0.0;
