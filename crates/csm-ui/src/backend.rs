@@ -249,6 +249,10 @@ struct CallState {
     /// Looks the watcher took.
     #[cfg(test)]
     checks: u64,
+    /// Tests stretch the slow pace, so a wait a new call fails to end is told apart from one it
+    /// ends by far more than scheduling noise.
+    #[cfg(test)]
+    slow_check: Option<Duration>,
 }
 
 /// How often the reply watcher looks while calls are out (never while none are), for
@@ -316,7 +320,10 @@ impl Calls {
                 st = self.lock();
             }
             let quiet = st.active_at.map_or(Duration::MAX, |t| now.saturating_duration_since(t));
-            st = self.changed.wait_timeout(st, reply_pace(quiet)).map_or_else(|e| e.into_inner().0, |(g, _)| g);
+            let pace = reply_pace(quiet);
+            #[cfg(test)]
+            let pace = if pace == REPLY_CHECK_SLOW { st.slow_check.unwrap_or(pace) } else { pace };
+            st = self.changed.wait_timeout(st, pace).map_or_else(|e| e.into_inner().0, |(g, _)| g);
         }
     }
 }
@@ -572,7 +579,20 @@ mod tests {
         std::thread::sleep(Duration::from_millis(250));
         let looked = calls.lock().checks - before;
         assert!(looked <= 12, "about every 25 ms once the call has run for a while, not every 4 ms: {looked} looks in 250 ms");
-        // A new call, answered at once: the watcher wakes for it and has it within a few ms.
+        // The slow wait stretched to 10 s: once the watcher took one more look, it is in that wait
+        // (it holds the lock from the look until it waits).
+        let seen = {
+            let mut st = calls.lock();
+            st.slow_check = Some(Duration::from_secs(10));
+            st.checks
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while calls.lock().checks == seen {
+            assert!(Instant::now() < deadline, "the watcher keeps looking");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // A new call, answered at once: the watcher wakes for it and has it at once, far inside
+        // the 10 s it would otherwise wait.
         let (tx, rx) = std::sync::mpsc::channel::<Reply>();
         tx.send(Ok(csm_engine::ToolOutput::new("ok", Value::Null))).unwrap();
         let sent = Instant::now();
@@ -583,7 +603,7 @@ mod tests {
         }
         calls.changed.notify_all();
         while calls.lock().done.is_empty() {
-            assert!(sent.elapsed() < Duration::from_millis(15), "a new call is looked at at once");
+            assert!(sent.elapsed() < Duration::from_secs(3), "a new call is looked at at once, not after the slow wait");
             std::thread::sleep(Duration::from_millis(1));
         }
         calls.lock().stop = true;

@@ -229,7 +229,7 @@ impl EngineBackend {
         }
         let spawned = std::thread::Builder::new()
             .name("csm-ui-waker".into())
-            .spawn(move || waker(rx, || engine.view().version, || ctx.request_repaint(), stop, watch));
+            .spawn(move || waker(rx, || engine.view().version, || ctx.request_repaint(), stop, watch, WAKER_PACE));
         if let Err(e) = spawned {
             log::error!("ui: no waker thread ({e}); the window repaints only on input");
         }
@@ -310,11 +310,21 @@ const WAKER_FAST: Duration = Duration::from_millis(16);
 const WAKER_IDLE: Duration = Duration::from_millis(100);
 const WAKER_HOT: Duration = Duration::from_secs(1);
 
+/// The waker's paces ([`WAKER_PACE`]; tests stretch them).
+#[derive(Debug, Clone, Copy)]
+struct Pace {
+    fast: Duration,
+    idle: Duration,
+    hot: Duration,
+}
+
+const WAKER_PACE: Pace = Pace { fast: WAKER_FAST, idle: WAKER_IDLE, hot: WAKER_HOT };
+
 /// The waker's pace: fast for a while after a change it saw or a frame the UI drew (typing,
 /// scrolling, output), slow once everything has been still.
-fn waker_pace(changed_at: Instant, frame_at: Option<Instant>, now: Instant) -> Duration {
-    let recent = |t: Instant| now.saturating_duration_since(t) < WAKER_HOT;
-    if recent(changed_at) || frame_at.is_some_and(recent) { WAKER_FAST } else { WAKER_IDLE }
+fn waker_pace(p: Pace, changed_at: Instant, frame_at: Option<Instant>, now: Instant) -> Duration {
+    let recent = |t: Instant| now.saturating_duration_since(t) < p.hot;
+    if recent(changed_at) || frame_at.is_some_and(recent) { p.fast } else { p.idle }
 }
 
 /// Repaints when anything the window shows may have changed: an engine event, a new snapshot,
@@ -324,14 +334,21 @@ fn waker_pace(changed_at: Instant, frame_at: Option<Instant>, now: Instant) -> D
 /// 100 ms once they have been still for a second. `wake` ends a wait at once: engine events
 /// (which repaint) and a frame drawn while it is slow ([`Watch::frame_drawn`], which only
 /// restores the fast pace). `version` reads the snapshot's version; `repaint` asks for a frame.
-fn waker(wake: std::sync::mpsc::Receiver<Wake>, version: impl Fn() -> u64, repaint: impl Fn(), stop: Arc<AtomicBool>, watch: Arc<Mutex<Watch>>) {
+fn waker(
+    wake: std::sync::mpsc::Receiver<Wake>,
+    version: impl Fn() -> u64,
+    repaint: impl Fn(),
+    stop: Arc<AtomicBool>,
+    watch: Arc<Mutex<Watch>>,
+    p: Pace,
+) {
     let mut last = 0u64;
     let mut changed_at = Instant::now();
     while !stop.load(Ordering::Acquire) {
         let pace = {
             let mut w = lock(&watch);
-            let pace = waker_pace(changed_at, w.frame_at, Instant::now());
-            w.idle = pace == WAKER_IDLE;
+            let pace = waker_pace(p, changed_at, w.frame_at, Instant::now());
+            w.idle = pace == p.idle;
             pace
         };
         let first = match wake.recv_timeout(pace) {
@@ -1028,11 +1045,11 @@ mod tests {
     fn the_waker_checks_fast_while_things_move_and_slowly_once_still() {
         let now = Instant::now();
         let long_ago = now.checked_sub(Duration::from_secs(5)).unwrap_or(now);
-        assert_eq!(waker_pace(now, None, now), WAKER_FAST, "a change it just saw");
-        assert_eq!(waker_pace(long_ago, Some(now), now), WAKER_FAST, "a frame just drawn (typing, scrolling)");
+        assert_eq!(waker_pace(WAKER_PACE, now, None, now), WAKER_FAST, "a change it just saw");
+        assert_eq!(waker_pace(WAKER_PACE, long_ago, Some(now), now), WAKER_FAST, "a frame just drawn (typing, scrolling)");
         if long_ago < now {
-            assert_eq!(waker_pace(long_ago, None, now), WAKER_IDLE);
-            assert_eq!(waker_pace(long_ago, Some(long_ago), now), WAKER_IDLE);
+            assert_eq!(waker_pace(WAKER_PACE, long_ago, None, now), WAKER_IDLE);
+            assert_eq!(waker_pace(WAKER_PACE, long_ago, Some(long_ago), now), WAKER_IDLE);
         }
     }
 
@@ -1046,6 +1063,8 @@ mod tests {
         let version = Arc::new(AtomicU64::new(1));
         let (paint_tx, paint_rx) = std::sync::mpsc::channel::<Instant>();
         let stop = Arc::new(AtomicBool::new(false));
+        // The slow wait is stretched far past the bound below, so only a nudge can meet it.
+        let pace = Pace { fast: WAKER_FAST, idle: Duration::from_secs(10), hot: Duration::from_millis(300) };
         let thread = {
             let (watch, version, stop) = (watch.clone(), version.clone(), stop.clone());
             let paint_tx = Mutex::new(paint_tx);
@@ -1053,10 +1072,10 @@ mod tests {
                 let paint = move || {
                     let _ = lock(&paint_tx).send(Instant::now());
                 };
-                waker(rx, move || version.load(Ordering::Acquire), paint, stop, watch)
+                waker(rx, move || version.load(Ordering::Acquire), paint, stop, watch, pace)
             })
         };
-        // The first check sees the version: one repaint. Then a second with nothing moving.
+        // The first check sees the version: one repaint. Then a while with nothing moving.
         paint_rx.recv_timeout(Duration::from_secs(2)).expect("the first check repaints");
         let deadline = Instant::now() + Duration::from_secs(5);
         while !lock(&watch).idle {
@@ -1065,17 +1084,18 @@ mod tests {
         }
         assert!(paint_rx.try_recv().is_err(), "nothing moved, nothing repainted");
         // A key pressed into a pane: the UI draws a frame at once; the program's echo lands 5 ms
-        // later. The waker is in its 100 ms wait, and the echo must show well before that ends.
+        // later. The waker is in its slow wait (stretched to 10 s here), and the echo shows within
+        // a fast check of the nudge; the bound is far from both (a lost nudge waits out the 10 s).
         lock(&watch).frame_drawn(Instant::now());
         std::thread::sleep(Duration::from_millis(5));
         let echoed = Instant::now();
         version.fetch_add(1, Ordering::AcqRel);
-        let painted = paint_rx.recv_timeout(Duration::from_secs(1)).expect("the echo repaints");
+        let painted = paint_rx.recv_timeout(Duration::from_secs(20)).expect("the echo repaints");
         let late = painted.saturating_duration_since(echoed);
-        assert!(late < Duration::from_millis(30), "the echo repainted {late:?} after it landed");
+        assert!(late < Duration::from_secs(3), "the echo repainted {late:?} after it landed: the slow wait was not ended");
         // An engine event still repaints by itself.
         tx.send(Wake::Event).unwrap();
-        paint_rx.recv_timeout(Duration::from_secs(1)).expect("an engine event repaints");
+        paint_rx.recv_timeout(Duration::from_secs(5)).expect("an engine event repaints");
         stop.store(true, Ordering::Release);
         drop(tx);
         lock(&watch).nudge = None;
@@ -1096,7 +1116,7 @@ mod tests {
         {
             let watch = watch.clone();
             std::thread::spawn(move || {
-                waker(rx, || 1, || {}, Arc::new(AtomicBool::new(false)), watch);
+                waker(rx, || 1, || {}, Arc::new(AtomicBool::new(false)), watch, WAKER_PACE);
                 let _ = done_tx.send(());
             });
         }
