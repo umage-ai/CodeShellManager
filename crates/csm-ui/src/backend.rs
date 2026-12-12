@@ -244,10 +244,25 @@ struct CallState {
     /// The context to wake; the watcher runs once this is set.
     ctx: Option<egui::Context>,
     stop: bool,
+    /// When a call was last submitted or answered: the watcher looks often just after.
+    active_at: Option<std::time::Instant>,
+    /// Looks the watcher took.
+    #[cfg(test)]
+    checks: u64,
 }
 
-/// How often the reply watcher looks while calls are out (never while none are).
+/// How often the reply watcher looks while calls are out (never while none are), for
+/// [`REPLY_FAST_FOR`] after a call was submitted or answered: most replies come in that time.
 const REPLY_CHECK: Duration = Duration::from_millis(4);
+const REPLY_FAST_FOR: Duration = Duration::from_millis(100);
+/// How often it looks after that (a call that runs for long: `app_quit`, a slow git or update
+/// check). A new call ends the wait and brings back the fast pace.
+const REPLY_CHECK_SLOW: Duration = Duration::from_millis(25);
+
+/// The watcher's pace, `quiet` after the last submit or reply.
+fn reply_pace(quiet: Duration) -> Duration {
+    if quiet < REPLY_FAST_FOR { REPLY_CHECK } else { REPLY_CHECK_SLOW }
+}
 
 impl Calls {
     fn lock(&self) -> std::sync::MutexGuard<'_, CallState> {
@@ -273,23 +288,35 @@ impl Calls {
         st.done.len() > before
     }
 
-    /// The watcher: parked while no call is out, else checks every [`REPLY_CHECK`] and wakes the
-    /// UI when a reply came.
+    /// The watcher: parked while no call is out, else checks at [`reply_pace`] and wakes the UI
+    /// when a reply came. A submitted call ends its wait at once.
     fn watch(self: Arc<Self>) {
+        let mut st = self.lock();
         loop {
-            let mut st = self.lock();
             while !st.stop && st.pending.is_empty() {
                 st = self.changed.wait(st).unwrap_or_else(std::sync::PoisonError::into_inner);
             }
             if st.stop {
                 return;
             }
-            let wake = if Self::collect(&mut st) { st.ctx.clone() } else { None };
-            drop(st);
-            if let Some(ctx) = wake {
-                ctx.request_repaint();
+            #[cfg(test)]
+            {
+                st.checks += 1;
             }
-            std::thread::sleep(REPLY_CHECK);
+            let now = std::time::Instant::now();
+            let wake = if Self::collect(&mut st) {
+                st.active_at = Some(now);
+                st.ctx.clone()
+            } else {
+                None
+            };
+            if let Some(ctx) = wake {
+                drop(st);
+                ctx.request_repaint();
+                st = self.lock();
+            }
+            let quiet = st.active_at.map_or(Duration::MAX, |t| now.saturating_duration_since(t));
+            st = self.changed.wait_timeout(st, reply_pace(quiet)).map_or_else(|e| e.into_inner().0, |(g, _)| g);
         }
     }
 }
@@ -378,7 +405,10 @@ impl ToolPort for EnginePort {
         }
         self.log.push(call.clone());
         self.seq += 1;
-        self.calls.lock().pending.push((self.seq, call, rx));
+        let mut st = self.calls.lock();
+        st.pending.push((self.seq, call, rx));
+        st.active_at = Some(std::time::Instant::now());
+        drop(st);
         self.calls.changed.notify_all();
     }
 
@@ -518,5 +548,54 @@ mod tests {
         }
         assert_eq!(ids, ["session_list", "group_list"], "in the order they were made");
         engine.shutdown();
+    }
+
+    #[test]
+    fn a_long_call_is_watched_slowly_and_a_new_call_quickly() {
+        use std::time::{Duration, Instant};
+        let calls: Arc<Calls> = Arc::default();
+        let call = |id: &str| Call { id: id.into(), params: Value::Null };
+        // A call that runs for long (`app_quit`): its reply never comes in this test.
+        let (_long_tx, long_rx) = std::sync::mpsc::channel::<Reply>();
+        {
+            let mut st = calls.lock();
+            st.ctx = Some(egui::Context::default());
+            st.pending.push((1, call("app_quit"), long_rx));
+            st.active_at = Some(Instant::now());
+        }
+        let watcher = {
+            let calls = calls.clone();
+            std::thread::spawn(move || calls.watch())
+        };
+        std::thread::sleep(Duration::from_millis(150));
+        let before = calls.lock().checks;
+        std::thread::sleep(Duration::from_millis(250));
+        let looked = calls.lock().checks - before;
+        assert!(looked <= 12, "about every 25 ms once the call has run for a while, not every 4 ms: {looked} looks in 250 ms");
+        // A new call, answered at once: the watcher wakes for it and has it within a few ms.
+        let (tx, rx) = std::sync::mpsc::channel::<Reply>();
+        tx.send(Ok(csm_engine::ToolOutput::new("ok", Value::Null))).unwrap();
+        let sent = Instant::now();
+        {
+            let mut st = calls.lock();
+            st.pending.push((2, call("session_list"), rx));
+            st.active_at = Some(sent);
+        }
+        calls.changed.notify_all();
+        while calls.lock().done.is_empty() {
+            assert!(sent.elapsed() < Duration::from_millis(15), "a new call is looked at at once");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        calls.lock().stop = true;
+        calls.changed.notify_all();
+        watcher.join().unwrap();
+    }
+
+    #[test]
+    fn the_reply_watcher_slows_down_only_after_a_quiet_while() {
+        assert_eq!(reply_pace(Duration::ZERO), REPLY_CHECK);
+        assert_eq!(reply_pace(REPLY_FAST_FOR / 2), REPLY_CHECK);
+        assert_eq!(reply_pace(REPLY_FAST_FOR), REPLY_CHECK_SLOW);
+        assert_eq!(reply_pace(Duration::MAX), REPLY_CHECK_SLOW);
     }
 }
