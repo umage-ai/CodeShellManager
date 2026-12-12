@@ -801,6 +801,19 @@ fn delta_of(last: &Arc<Snapshot>, next: &Arc<Snapshot>) -> csm_peer_proto::delta
     d
 }
 
+/// The view has not changed for this long: the publisher waits for engine events.
+const PUBLISH_IDLE_AFTER: Duration = Duration::from_secs(2);
+/// The longest an idle publisher waits without an event before it looks at the view again.
+const PUBLISH_IDLE_EVERY: Duration = Duration::from_millis(250);
+/// Publisher passes in this process (tests).
+static PUBLISH_PASSES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How many times this process's snapshot publishers have looked at the view.
+#[doc(hidden)]
+pub fn publish_passes() -> usize {
+    PUBLISH_PASSES.load(Ordering::Relaxed)
+}
+
 fn publish_loop(
     engine: &Engine,
     link: &Link,
@@ -811,13 +824,32 @@ fn publish_loop(
     pokes: &Pokes,
 ) {
     let mut told = false;
+    // While the view keeps changing the publisher looks every `every`; once it has been still for
+    // PUBLISH_IDLE_AFTER it waits for an engine event (a session, layout or inbox change), or
+    // PUBLISH_IDLE_EVERY at most, and is back at full pace from the first event.
+    let events = engine.subscribe();
+    let (mut seen, mut changed_at) = (last.version, Instant::now());
     loop {
-        std::thread::sleep(every);
+        if changed_at.elapsed() < PUBLISH_IDLE_AFTER {
+            std::thread::sleep(every);
+        } else {
+            match events.recv_timeout(PUBLISH_IDLE_EVERY) {
+                Ok(_) => changed_at = Instant::now(),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(every),
+            }
+        }
+        while events.try_recv().is_ok() {}
+        PUBLISH_PASSES.fetch_add(1, Ordering::Relaxed);
         if stop.load(Ordering::Acquire) || link.is_closed() {
             return;
         }
         let asked = pokes.want.swap(false, Ordering::AcqRel);
         let view = engine.view();
+        if view.version != seen {
+            seen = view.version;
+            changed_at = Instant::now();
+        }
         if !asked && view.version == last.version {
             continue;
         }

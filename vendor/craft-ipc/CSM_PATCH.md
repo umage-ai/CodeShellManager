@@ -41,3 +41,12 @@ other one: `/tmp/craft-<euid>` when the variable is set; else `/run/user/<euid>/
 `$(getconf DARWIN_USER_TEMP_DIR)craft` (macOS). `csm-mcp` scans all of them. Search
 `CSM_PATCH (runtime-dir probe)` in `src/discovery/dir.rs`. Its unit test cannot run here: the
 crate's tests need the `jsonschema` dev-dependency, which the workspace does not carry.
+
+## Fourth patch: the accept loop polls less while no connection comes
+
+The server's accept loop polls its nonblocking listeners and sleeps 10 ms between empty polls, for
+the life of the app (Windows rounds that up to its 15.6 ms timer: about 64 wake-ups a second in an
+idle app). After two seconds without a connection it now sleeps 50 ms between polls, and goes back
+to 10 ms with the next connection. The first `csm` call after a quiet spell connects up to 50 ms
+later; calls in a burst are not slowed. Search `CSM_PATCH (idle accept)` in
+`src/server/listener.rs`. Drop it together with the others.
