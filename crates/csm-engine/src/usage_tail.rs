@@ -221,6 +221,9 @@ const HISTORY_CHECKS_PER_PASS: usize = 400;
 /// subagents) once it was last written this long ago: a subagent can still be writing while its
 /// main transcript waits, but not for this long.
 const HISTORY_QUIET: Duration = Duration::from_secs(60 * 60);
+/// How long a followed session's subagent usage is taken from the last index answer when no new
+/// subagent bytes were read (a reprice or a retention trim changes it without a read).
+const AGENT_USAGE_EVERY: Duration = Duration::from_secs(60);
 /// The most transcripts whose `cwd` is remembered (the folder guess and the `/clear` check).
 const CWD_CACHE_MAX: usize = 4096;
 /// How often Claude's `sessions/` folders are read (at most; never faster than the poll).
@@ -372,6 +375,9 @@ struct Tailer {
     /// The `<id>/subagents` folder's time when the history last listed it, by main transcript
     /// (this process only): an unchanged main is skipped only while that folder is unchanged too.
     history_subagents: HashMap<PathBuf, Option<std::time::SystemTime>>,
+    /// Each followed session's subagent usage as the index last said, and when: asked again only
+    /// after a pass read new subagent bytes, or after [`AGENT_USAGE_EVERY`] (a reprice, a trim).
+    agent_usage: HashMap<String, (Instant, HashMap<String, csm_core::subagents::AgentUsage>)>,
     /// Read positions were dropped from `files` since every stored one was loaded: a file not in
     /// `files` may have one in the index.
     pruned: bool,
@@ -407,6 +413,8 @@ struct IoCounts {
     full_scans: u64,
     /// History transcripts looked at (metadata) by the history pass.
     history_checks: u64,
+    /// Subagent usage asked of the index (`claude_agents_for`).
+    agent_queries: u64,
 }
 
 /// The reader's two cells the engine reads: what the price table is, and the table itself.
@@ -532,6 +540,7 @@ impl Tailer {
             history_files: 0,
             history_quiet: HISTORY_QUIET,
             history_subagents: HashMap::new(),
+            agent_usage: HashMap::new(),
             pruned: false,
             records: HashMap::new(),
             records_at: None,
@@ -836,8 +845,14 @@ impl Tailer {
         let mut more = self.file(Some(link), &sid, None, &main, None).more;
         let project = self.files.get(&main.to_string_lossy().into_owned()).and_then(|f| f.project.clone());
         let found = self.cache.find(&main);
+        let mut fresh = false;
         for f in &found {
-            more |= self.file(Some(link), &sid, Some(f.id.clone()), &f.transcript, project.clone()).more;
+            let r = self.file(Some(link), &sid, Some(f.id.clone()), &f.transcript, project.clone());
+            more |= r.more;
+            fresh |= r.read;
+        }
+        if fresh {
+            self.agent_usage.remove(&link.csm_session);
         }
         self.report(link, &found, true);
         more
@@ -914,7 +929,17 @@ impl Tailer {
             let sid = link.csm_session.clone();
             // Their tokens and cost only while the add-on is on (the index has them then).
             let mut usage: HashMap<String, csm_core::subagents::AgentUsage> = if usage {
-                self.index.call_blocking(move |db| db.claude_agents_for(&sid)).unwrap_or_default().into_iter().collect()
+                match self.agent_usage.get(&sid).filter(|(at, _)| at.elapsed() < AGENT_USAGE_EVERY) {
+                    Some((_, known)) => known.clone(),
+                    None => {
+                        self.io.agent_queries += 1;
+                        let key = sid.clone();
+                        let got: HashMap<_, _> =
+                            self.index.call_blocking(move |db| db.claude_agents_for(&key)).unwrap_or_default().into_iter().collect();
+                        self.agent_usage.insert(sid, (Instant::now(), got.clone()));
+                        got
+                    }
+                }
             } else {
                 HashMap::new()
             };
@@ -961,6 +986,7 @@ impl Tailer {
         sh.records.retain(|k, _| links.iter().any(|l| &l.csm_session == k));
         sh.context.retain(|k, _| links.iter().any(|l| &l.csm_session == k));
         sh.transcripts.retain(|k, _| links.iter().any(|l| &l.csm_session == k));
+        self.agent_usage.retain(|k, _| links.iter().any(|l| &l.csm_session == k));
         if sh.map.len() + sh.remote.len() + sh.records.len() + sh.context.len() + sh.transcripts.len() != before {
             sh.generation += 1;
         }
@@ -1394,6 +1420,11 @@ mod tests {
             assert_eq!(t.cache.reads(), reads2 + 1, "the changed meta file is read again");
             let sh = t.shared.lock().unwrap();
             assert_eq!(sh.map.get("s1").map(|r| r.total()), Some(3), "the new subagent is found");
+            drop(sh);
+            if usage {
+                assert_eq!(io2.agent_queries, io1.agent_queries, "no new subagent bytes: the index is not asked again");
+                assert_eq!(t.io.agent_queries, io2.agent_queries + 1, "a new subagent: asked again");
+            }
         }
     }
 
