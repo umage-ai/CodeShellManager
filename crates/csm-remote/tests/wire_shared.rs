@@ -6,7 +6,7 @@
 mod common;
 
 use common::*;
-use csm_ui::backend::{Backend as UiBackend, ToolPort};
+use csm_ui::backend::Backend as UiBackend;
 use serde_json::json;
 
 #[test]

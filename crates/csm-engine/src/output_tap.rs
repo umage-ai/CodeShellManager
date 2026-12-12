@@ -671,11 +671,10 @@ mod tests {
         for _ in 0..(RING_BYTES / block.len()) + 3 {
             t.feed(&block);
         }
-        let mut sub = t.subscribe(Some(t.stats().oldest_offset + 1));
         let n = 200u32;
         let start = Instant::now();
         for _ in 0..n {
-            sub = t.subscribe(Some(t.stats().oldest_offset + 1));
+            let mut sub = t.subscribe(Some(t.stats().oldest_offset + 1));
             std::hint::black_box(sub.read(READ_CHUNK_BYTES));
         }
         eprintln!("{} KiB read: {:?} each", READ_CHUNK_BYTES / 1024, start.elapsed() / n);

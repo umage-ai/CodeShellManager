@@ -854,14 +854,14 @@ mod tests {
         let mut db = mem();
         let line = "é".repeat(50); // 100 bytes, 50 chars
         for i in 0..10 {
-            db.insert_output("s", i, &[line.clone()], 1000).unwrap();
+            db.insert_output("s", i, std::slice::from_ref(&line), 1000).unwrap();
         }
         assert_eq!(output_bytes(&db, "s"), (10, 1000, 1000), "at the cap, nothing trimmed");
-        db.insert_output("s", 10, &[line.clone()], 1000).unwrap();
+        db.insert_output("s", 10, std::slice::from_ref(&line), 1000).unwrap();
         let (rows, real, counted) = output_bytes(&db, "s");
         assert_eq!(real, counted, "the count matches the bytes stored");
         assert!(real <= 900 && rows == 9, "trimmed to 90% of the cap: {rows} rows, {real} bytes");
-        db.insert_output("s", 11, &[line.clone()], 1000).unwrap();
+        db.insert_output("s", 11, std::slice::from_ref(&line), 1000).unwrap();
         assert_eq!(output_bytes(&db, "s"), (10, 1000, 1000), "the next write fits: no trim");
     }
 
