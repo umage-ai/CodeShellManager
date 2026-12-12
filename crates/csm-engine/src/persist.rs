@@ -861,6 +861,10 @@ impl Saver {
                 let Some(text) = pending.take() else { continue };
                 let id = digest(&text);
                 if on_disk == Some(id) {
+                    // The state went back to what is on disk (after a failed save of another):
+                    // nothing is pending any more, so the saver is healthy again.
+                    h.ok();
+                    pause = retry_first;
                     last = Ok(());
                     for a in acks.drain(..) {
                         let _ = a.send(Ok(()));
@@ -1376,6 +1380,28 @@ mod tests {
         assert_eq!(saver.writes(), 3);
         assert_eq!(saver.finish(Some(state_text(&["c"]))), Ok(()));
         assert_eq!(load(&path).state.sessions[0].id, "c");
+    }
+
+    #[test]
+    fn a_state_back_to_the_one_on_disk_after_a_failed_save_clears_the_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let saver = Saver::start_with(path.clone(), false, "test-saver", std::time::Duration::from_millis(20)).unwrap();
+        let health = saver.health();
+        let wait = |text: String| saver.save_confirmed(text).recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        assert_eq!(wait(state_text(&["a"])), Ok(()));
+        // B cannot be written.
+        fs::create_dir(temp_path(&path)).unwrap();
+        assert!(wait(state_text(&["a", "b"])).is_err());
+        assert!(health.failing().is_some());
+        assert!(matches!(health.take_change(), Some(HealthChange::Failed(_))));
+        // The state returns to A, which is on disk: nothing is pending, the failure is over.
+        assert_eq!(wait(state_text(&["a"])), Ok(()));
+        assert_eq!(health.failing(), None);
+        assert_eq!(health.take_change(), Some(HealthChange::Recovered));
+        fs::remove_dir(temp_path(&path)).unwrap();
+        assert_eq!(saver.finish(None), Ok(()));
+        assert_eq!(load(&path).state.sessions.len(), 1, "A is what is on disk");
     }
 
     #[test]
