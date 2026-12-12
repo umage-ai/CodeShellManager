@@ -15,7 +15,7 @@
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -710,7 +710,8 @@ pub(crate) fn launch(ctx: &mut Ctx<'_>, id: &str, restoring: bool) -> Result<(),
 /// Starts the spawn worker (once per runtime). Called when the UI reported a size (`shown`: a pane
 /// shows it), or by the tick when the fallback deadline passed. Only a background start (restore,
 /// reconnect) that no pane shows and that has not the focus waits its turn in the spawn gate:
-/// what the person started or looks at jumps the queue.
+/// what the person started or looks at jumps the queue, and so does a waiting one the moment it is
+/// focused or a pane shows it ([`promote_spawn`]).
 pub(crate) fn start_spawn(ctx: &mut Ctx<'_>, id: &str, instance: u64, shown: bool) {
     let state = &mut *ctx.state;
     let Some(rt) = state.rt.sessions.get(id) else { return };
@@ -743,6 +744,9 @@ pub(crate) fn start_spawn(ctx: &mut Ctx<'_>, id: &str, instance: u64, shown: boo
     .flatten()
     .map(|cid| SeedJob { roots: state.options.claude_roots.clone(), cid, folder: session.working_folder.clone() });
     let gated = rt.background && !shown && state.rt.focused.as_deref() != Some(id);
+    if !gated {
+        rt.io.urgent.store(true, Ordering::Release);
+    }
     let job = SpawnJob {
         io: rt.io.clone(),
         session,
@@ -767,6 +771,16 @@ pub(crate) fn start_spawn(ctx: &mut Ctx<'_>, id: &str, instance: u64, shown: boo
     if let Err(e) = spawned {
         on_spawned(ctx, id, instance, Err(format!("could not start a worker thread: {e}")));
     }
+}
+
+/// The person wants a session that has not started yet now (focused, or a pane shows it): a
+/// background start waiting in the spawn gate stops waiting. Nothing to do once it started.
+pub(crate) fn promote_spawn(ctx: &mut Ctx<'_>, id: &str, instance: u64) {
+    let Some(rt) = ctx.state.rt.sessions.get(id) else { return };
+    if rt.io.instance != instance || rt.phase != Phase::Starting {
+        return;
+    }
+    ctx.state.rt.spawn_gate.promote(&rt.io.urgent);
 }
 
 /// The spawn worker read the transcript (`SpawnJob::run`): the session's Remote Control flag is
@@ -826,7 +840,7 @@ impl SpawnJob {
         // Inside the spawn gate: a start-up that seeds many sessions reads a few at a time.
         if let Some(seed) = self.seed.take() {
             let spawns = self.spawns.clone();
-            let _permit = spawns.enter(self.gated);
+            let _permit = spawns.enter(self.gated, &self.io.urgent);
             let deadline = Instant::now() + crate::rc_seed::SEED_BUDGET;
             let roots = crate::usage_tail::resolve_roots(&seed.roots);
             let found = crate::rc_seed::seed(&roots, &seed.cid, &seed.folder, crate::rc_seed::MAX_SEED_BYTES, deadline);
@@ -862,7 +876,7 @@ impl SpawnJob {
         // keeps a stagger from the last one that started; it waits without holding its place.
         let spawns = self.spawns.clone();
         let _permit = loop {
-            let permit = spawns.enter(self.gated);
+            let permit = spawns.enter(self.gated, &self.io.urgent);
             if !plan.is_claude || self.stagger.is_zero() {
                 break permit;
             }
@@ -950,16 +964,25 @@ impl SpawnGate {
         SpawnGate { limit: limit.max(1), busy: Mutex::new(0), freed: std::sync::Condvar::new() }
     }
 
-    /// Holds a place until the permit is dropped. `wait`: for a free one (a background start);
-    /// otherwise taken at once even when all are busy (what the person started or looks at), and
-    /// counted, so the background starts behind wait for it too.
-    pub(crate) fn enter(&self, wait: bool) -> SpawnPermit<'_> {
+    /// Holds a place until the permit is dropped. `wait`: for a free one (a background start),
+    /// unless or until `urgent` is set ([`SpawnGate::promote`]); otherwise taken at once even when
+    /// all are busy (what the person started or looks at), and counted, so the background starts
+    /// behind wait for it too.
+    pub(crate) fn enter(&self, wait: bool, urgent: &AtomicBool) -> SpawnPermit<'_> {
         let mut busy = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
-        while wait && *busy >= self.limit {
+        while wait && !urgent.load(Ordering::Acquire) && *busy >= self.limit {
             busy = self.freed.wait(busy).unwrap_or_else(PoisonError::into_inner);
         }
         *busy += 1;
         SpawnPermit(self)
+    }
+
+    /// Sets a waiter's `urgent` flag and wakes the waiters: that one takes a place at once.
+    pub(crate) fn promote(&self, urgent: &AtomicBool) {
+        urgent.store(true, Ordering::Release);
+        // Under the lock: the waiter is either before its check (and sees the flag) or waiting.
+        let _busy = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
+        self.freed.notify_all();
     }
 }
 
@@ -1485,6 +1508,12 @@ pub(crate) fn focus(ctx: &mut Ctx<'_>, id: &str) -> Result<ToolOutput, ToolError
         woke = true;
     }
     ctx.state.rt.focused = Some(id.to_owned());
+    // Waiting its turn in the spawn gate (a restore, a reconnect): it starts now.
+    if let Some(rt) = ctx.state.rt.sessions.get(id)
+        && rt.phase == Phase::Starting
+    {
+        ctx.state.rt.spawn_gate.promote(&rt.io.urgent);
+    }
     let restoring = ctx.state.rt.restore.is_some();
     let group = ctx.state.app.sessions.get(i).map(|s| s.group_id.clone()).unwrap_or_default();
     // Issue #137: the group's rail tab brings this session back.

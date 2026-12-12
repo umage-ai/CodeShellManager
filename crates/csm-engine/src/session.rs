@@ -193,6 +193,9 @@ pub(crate) struct SessionIo {
     /// The first size the UI measured (or the fallback); the PTY is created with it.
     pub first_size: Mutex<Option<GridSize>>,
     pub spawn_requested: AtomicBool,
+    /// The person wants this run now (it is focused, a pane shows it, or they started it): a
+    /// background start waiting in the spawn gate stops waiting ([`crate::lifecycle::SpawnGate`]).
+    pub urgent: AtomicBool,
     /// Set when the session is torn down: a spawn in flight kills what it started.
     pub closed: AtomicBool,
     /// Epoch ms of the last output; 0 = none yet (busy rules).
@@ -246,6 +249,7 @@ impl SessionIo {
             pty: cell,
             first_size: Mutex::new(None),
             spawn_requested: AtomicBool::new(false),
+            urgent: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             last_output_ms: AtomicI64::new(0),
             detector: Mutex::new(AlertDetector::new(id, name)),
@@ -282,11 +286,14 @@ impl SessionIo {
         self.generation.load(Ordering::Acquire)
     }
 
-    /// Asks the engine to start the PTY (once).
+    /// A pane shows it: asks the engine to start the PTY (once). Already asked (a background
+    /// start waiting its turn in the spawn gate): it is promoted instead (once).
     pub(crate) fn request_spawn(&self) {
+        let (id, instance) = (self.id.clone(), self.instance);
         if !self.spawn_requested.swap(true, Ordering::AcqRel) {
-            let (id, instance) = (self.id.clone(), self.instance);
             self.engine.post(Box::new(move |ctx| crate::lifecycle::start_spawn(ctx, &id, instance, true)));
+        } else if !self.urgent.load(Ordering::Acquire) {
+            self.engine.post(Box::new(move |ctx| crate::lifecycle::promote_spawn(ctx, &id, instance)));
         }
     }
 

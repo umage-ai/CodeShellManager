@@ -1579,3 +1579,58 @@ fn a_session_the_person_starts_jumps_the_restore_queue() {
         h.wait_status(&format!("r{i}"), Status::Idle);
     }
 }
+
+/// A restored session already waiting in the spawn gate is promoted when the person focuses it,
+/// or when a pane shows it (its size is reported), even though the gate never frees a place.
+#[test]
+fn a_restored_session_waiting_its_turn_jumps_the_queue_when_focused_or_shown() {
+    use std::sync::{Arc, Condvar, Mutex};
+    let started: Arc<Mutex<Vec<String>>> = Arc::default();
+    let release: Arc<(Mutex<bool>, Condvar)> = Arc::default();
+    let (log, hold) = (started.clone(), release.clone());
+    let mut app = test_app();
+    let folder = std::env::temp_dir().to_string_lossy().into_owned();
+    for i in 0..10 {
+        app.sessions.push(ShellSession { id: format!("r{i}"), command: "pwsh".into(), working_folder: folder.clone(), ..Default::default() });
+    }
+    let h = H::start(app, move |o| {
+        let inner = o.pty.clone();
+        o.first_size_timeout = Duration::from_millis(50);
+        o.pty = Arc::new(move |opts| {
+            let id = opts.env.iter().find(|(k, _)| k == "CSM_SESSION_ID").and_then(|(_, v)| v.clone()).unwrap_or_default();
+            log.lock().unwrap().push(id.to_string_lossy().into_owned());
+            // Every start holds its place until the test lets go: nothing ever frees one.
+            let (lock, cv) = &*hold;
+            let mut go = lock.lock().unwrap();
+            while !*go {
+                go = cv.wait(go).unwrap();
+            }
+            drop(go);
+            inner(opts)
+        });
+    });
+    h.wait_until("the restore fills the gate", |_| started.lock().unwrap().len() >= 4);
+    // The rest reach their fallback start and wait in the gate (a late one only makes this pass
+    // without proving anything; it can never make it fail).
+    std::thread::sleep(Duration::from_millis(300));
+    let waiting: Vec<String> = {
+        let s = started.lock().unwrap();
+        assert_eq!(s.len(), 4, "the gate let more than its limit through: {s:?}");
+        (0..10).map(|i| format!("r{i}")).filter(|id| !s.contains(id)).collect()
+    };
+    let (focused, shown) = (waiting[0].clone(), waiting[1].clone());
+    h.ok("session_focus", json!({"session_id": focused}));
+    h.wait_until("the focused session starts", |_| started.lock().unwrap().contains(&focused));
+    h.engine.terminal(&shown).unwrap().resize(GridSize::new(100, 30));
+    h.wait_until("the shown session starts", |_| started.lock().unwrap().contains(&shown));
+    let s = started.lock().unwrap().clone();
+    assert_eq!(s.len(), 6, "only the two the person asked for jumped the queue: {s:?}");
+    {
+        let (lock, cv) = &*release;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    for i in 0..10 {
+        h.wait_status(&format!("r{i}"), Status::Idle);
+    }
+}
