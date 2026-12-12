@@ -1556,8 +1556,9 @@ fn a_session_the_person_starts_jumps_the_restore_queue() {
         o.pty = Arc::new(move |opts| {
             let id = opts.env.iter().find(|(k, _)| k == "CSM_SESSION_ID").and_then(|(_, v)| v.clone()).unwrap_or_default();
             log.lock().unwrap().push((id.to_string_lossy().into_owned(), Instant::now()));
-            // Each start takes a while: 12 restored sessions, 4 at a time, take about a second.
-            std::thread::sleep(Duration::from_millis(250));
+            // Each start takes a while: 12 restored sessions, 4 at a time, take about two seconds, so a
+            // start that queued behind even one of them would wait well over the bound below.
+            std::thread::sleep(Duration::from_millis(600));
             inner(opts)
         });
     });
@@ -1569,7 +1570,7 @@ fn a_session_the_person_starts_jumps_the_restore_queue() {
     let at = log.iter().find(|(id, _)| *id == new).map(|(_, t)| *t).unwrap();
     let restored_before = log.iter().filter(|(id, t)| *id != new && *t < at).count();
     assert!(
-        at.saturating_duration_since(asked) < Duration::from_millis(200),
+        at.saturating_duration_since(asked) < Duration::from_millis(450),
         "the new session started {:?} after it was asked for, behind {restored_before} restored ones",
         at.saturating_duration_since(asked)
     );
