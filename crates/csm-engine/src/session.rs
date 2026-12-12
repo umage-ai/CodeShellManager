@@ -334,7 +334,10 @@ impl SessionIo {
             // nudged after each slice's offset below, not now, so they never wake to wait.
             let end = io.output.feed_quiet(bytes);
             // Parsed in slices, the lock released between them, so a pane's try_lock gets a turn
-            // while a burst streams in. Each slice moves the offset to where the grid has got.
+            // while a burst streams in. Each slice moves the offset to where the grid has got, and
+            // wakes the streams (they send only bytes below that offset). The generation moves
+            // once, after the last slice: a pane that reuses its frame until it moves never draws
+            // a TUI's frame half redrawn from a read cut mid-way.
             let mut events = Vec::new();
             let mut left = bytes.len();
             for piece in bytes.chunks(ADVANCE_SLICE) {
@@ -345,8 +348,8 @@ impl SessionIo {
                 events.extend(t.take_events());
                 drop(t);
                 io.output.nudge();
-                io.bump();
             }
+            io.bump();
             if io.detector_active.load(Ordering::Acquire) {
                 io.detector().feed(&String::from_utf8_lossy(bytes), now);
             }
@@ -645,7 +648,7 @@ mod tests {
     }
 
     /// A burst is parsed in slices (the lock is free between them), and the grid ends where the
-    /// output does: the offset a stream resumes at matches the grid.
+    /// output does: the offset a stream resumes at matches the grid. The generation moves once.
     #[test]
     fn a_burst_is_parsed_in_slices_and_ends_at_its_offset() {
         let engine = Engine::start(crate::state::State::default(), vec![]).unwrap();
@@ -660,7 +663,7 @@ mod tests {
         sink(&burst);
         let slices = burst.len().div_ceil(ADVANCE_SLICE) as u64;
         assert!(slices >= 4);
-        assert_eq!(io.generation() - before, slices, "one bump per slice: the pane sees the burst arrive");
+        assert_eq!(io.generation() - before, 1, "one bump per read, after its last slice: no half-drawn frame");
         assert_eq!(io.term_offset.load(Ordering::Acquire), burst.len() as u64);
         assert!(crate::screen::screen(&mut io.lock_terminal()).contains("the last line"));
         engine.shutdown();
