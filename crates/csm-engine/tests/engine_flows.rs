@@ -1197,6 +1197,25 @@ fn quit_claude_concurrency_is_a_setting_with_a_default_and_a_range() {
 }
 
 #[test]
+fn terminal_scrollback_is_a_setting_new_sessions_start_with() {
+    use csm_term::alacritty_terminal::grid::Dimensions;
+    let h = H::new();
+    assert_eq!(h.ok("settings_get", json!({"key": "TerminalScrollbackLines"})).data["value"], json!(10000));
+    for bad in [json!(0), json!(499), json!(100_001), json!("lots")] {
+        assert!(matches!(h.ui("settings_set", json!({"key": "TerminalScrollbackLines", "value": bad})), Err(ToolError::InvalidParams(_))), "{bad}");
+    }
+    h.ok("settings_set", json!({"key": "TerminalScrollbackLines", "value": 600}));
+    let folder = h.dir.path().to_string_lossy().into_owned();
+    let id = h.ok("session_new", json!({"folder": folder, "command": "pwsh"})).data["id"].as_str().unwrap().to_owned();
+    let handle = h.wait_until("a terminal handle", |v| v.terminal(&id).is_some()).terminal(&id).cloned().unwrap();
+    let mut t = handle.terminal().lock().unwrap();
+    for i in 0..2000 {
+        t.advance(format!("line {i}\r\n").as_bytes());
+    }
+    assert_eq!(t.term().grid().history_size(), 600, "the session keeps the scrollback the setting says");
+}
+
+#[test]
 fn quit_closes_claude_sessions_in_a_bounded_pool_and_the_board_gets_the_slot_count() {
     // Five wedged Claudes, two slots, 300 ms each: never more than two closing at once, all five
     // forced after their own wait, and the budget is three waves of waits, not five.
@@ -1483,4 +1502,180 @@ fn a_restore_shows_when_each_waiting_claude_starts_and_counts_only_started_ones(
     assert!(seen_partial, "the count moves as each one starts");
     let v = h.wait_until("all started", |v| v.sessions.iter().all(|s| s.live && s.starts_at_ms.is_none()));
     assert!(v.sessions.iter().all(|s| s.status != Status::Starting || s.starts_at_ms.is_none()));
+}
+
+/// Restored sessions nobody looks at all reach their fallback start in the same tick: at most a few
+/// start their process at once (`SPAWNS_AT_ONCE`), and every one still starts.
+#[test]
+fn sessions_started_together_spawn_a_few_at_a_time() {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+    let (busy, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (b, m) = (busy.clone(), most.clone());
+    let mut app = test_app();
+    let folder = std::env::temp_dir().to_string_lossy().into_owned();
+    for i in 0..16 {
+        app.sessions.push(ShellSession { id: format!("s{i}"), command: "pwsh".into(), working_folder: folder.clone(), ..Default::default() });
+    }
+    let h = H::start(app, move |o| {
+        let inner = o.pty.clone();
+        o.first_size_timeout = Duration::from_millis(100);
+        o.pty = Arc::new(move |opts| {
+            let now = b.fetch_add(1, Ordering::SeqCst) + 1;
+            m.fetch_max(now, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(40));
+            b.fetch_sub(1, Ordering::SeqCst);
+            inner(opts)
+        });
+    });
+    let ids: Vec<String> = (0..16).map(|i| format!("s{i}")).collect();
+    for id in &ids {
+        h.wait_status(id, Status::Idle);
+    }
+    assert_eq!(h.pty_count(), 16);
+    let most = most.load(Ordering::SeqCst);
+    eprintln!("16 sessions: at most {most} process starts at once");
+    assert!((1..=4).contains(&most), "{most}");
+}
+
+/// A start-up restore fills the spawn gate with sessions nobody looks at; a session the person
+/// starts meanwhile does not queue behind them.
+#[test]
+fn a_session_the_person_starts_jumps_the_restore_queue() {
+    use std::sync::{Arc, Mutex};
+    let started: Arc<Mutex<Vec<(String, Instant)>>> = Arc::default();
+    let log = started.clone();
+    let mut app = test_app();
+    let folder = std::env::temp_dir().to_string_lossy().into_owned();
+    for i in 0..12 {
+        app.sessions.push(ShellSession { id: format!("r{i}"), command: "pwsh".into(), working_folder: folder.clone(), ..Default::default() });
+    }
+    let h = H::start(app, move |o| {
+        let inner = o.pty.clone();
+        o.first_size_timeout = Duration::from_millis(50);
+        o.pty = Arc::new(move |opts| {
+            let id = opts.env.iter().find(|(k, _)| k == "CSM_SESSION_ID").and_then(|(_, v)| v.clone()).unwrap_or_default();
+            log.lock().unwrap().push((id.to_string_lossy().into_owned(), Instant::now()));
+            // Each start takes a while: 12 restored sessions, 4 at a time, take about two seconds, so a
+            // start that queued behind even one of them would wait well over the bound below.
+            std::thread::sleep(Duration::from_millis(600));
+            inner(opts)
+        });
+    });
+    h.wait_until("the restore fills the gate", |_| started.lock().unwrap().len() >= 4);
+    let asked = Instant::now();
+    let new = h.ok("session_new", json!({"folder": folder, "command": "pwsh"})).data["id"].as_str().unwrap().to_owned();
+    h.wait_status(&new, Status::Idle);
+    let log = started.lock().unwrap().clone();
+    let at = log.iter().find(|(id, _)| *id == new).map(|(_, t)| *t).unwrap();
+    let restored_before = log.iter().filter(|(id, t)| *id != new && *t < at).count();
+    assert!(
+        at.saturating_duration_since(asked) < Duration::from_millis(450),
+        "the new session started {:?} after it was asked for, behind {restored_before} restored ones",
+        at.saturating_duration_since(asked)
+    );
+    assert!(restored_before < 12, "it did not wait for the whole restore");
+    for i in 0..12 {
+        h.wait_status(&format!("r{i}"), Status::Idle);
+    }
+}
+
+/// A restored session already waiting in the spawn gate is promoted when the person focuses it,
+/// or when a pane shows it (its size is reported), even though the gate never frees a place.
+#[test]
+fn a_restored_session_waiting_its_turn_jumps_the_queue_when_focused_or_shown() {
+    use std::sync::{Arc, Condvar, Mutex};
+    let started: Arc<Mutex<Vec<String>>> = Arc::default();
+    let release: Arc<(Mutex<bool>, Condvar)> = Arc::default();
+    let (log, hold) = (started.clone(), release.clone());
+    let mut app = test_app();
+    let folder = std::env::temp_dir().to_string_lossy().into_owned();
+    for i in 0..10 {
+        app.sessions.push(ShellSession { id: format!("r{i}"), command: "pwsh".into(), working_folder: folder.clone(), ..Default::default() });
+    }
+    let h = H::start(app, move |o| {
+        let inner = o.pty.clone();
+        o.first_size_timeout = Duration::from_millis(50);
+        o.pty = Arc::new(move |opts| {
+            let id = opts.env.iter().find(|(k, _)| k == "CSM_SESSION_ID").and_then(|(_, v)| v.clone()).unwrap_or_default();
+            log.lock().unwrap().push(id.to_string_lossy().into_owned());
+            // Every start holds its place until the test lets go: nothing ever frees one.
+            let (lock, cv) = &*hold;
+            let mut go = lock.lock().unwrap();
+            while !*go {
+                go = cv.wait(go).unwrap();
+            }
+            drop(go);
+            inner(opts)
+        });
+    });
+    h.wait_until("the restore fills the gate", |_| started.lock().unwrap().len() >= 4);
+    // The rest reach their fallback start and wait in the gate (a late one only makes this pass
+    // without proving anything; it can never make it fail).
+    std::thread::sleep(Duration::from_millis(300));
+    let waiting: Vec<String> = {
+        let s = started.lock().unwrap();
+        assert_eq!(s.len(), 4, "the gate let more than its limit through: {s:?}");
+        (0..10).map(|i| format!("r{i}")).filter(|id| !s.contains(id)).collect()
+    };
+    let (focused, shown) = (waiting[0].clone(), waiting[1].clone());
+    h.ok("session_focus", json!({"session_id": focused}));
+    h.wait_until("the focused session starts", |_| started.lock().unwrap().contains(&focused));
+    h.engine.terminal(&shown).unwrap().resize(GridSize::new(100, 30));
+    h.wait_until("the shown session starts", |_| started.lock().unwrap().contains(&shown));
+    let s = started.lock().unwrap().clone();
+    assert_eq!(s.len(), 6, "only the two the person asked for jumped the queue: {s:?}");
+    {
+        let (lock, cv) = &*release;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    for i in 0..10 {
+        h.wait_status(&format!("r{i}"), Status::Idle);
+    }
+}
+
+/// Claude launches the spawn gate held back past their slots keep a stagger between them; the one
+/// that waits that extra stagger says when it now starts, never a time that has already passed.
+#[test]
+fn a_claude_launch_waiting_an_extra_stagger_says_when_it_now_starts() {
+    use std::sync::{Arc, Condvar, Mutex};
+    let started: Arc<Mutex<Vec<String>>> = Arc::default();
+    let release: Arc<(Mutex<bool>, Condvar)> = Arc::default();
+    let (log, hold) = (started.clone(), release.clone());
+    let mut app = test_app();
+    app.settings.claude_launch_stagger_ms = 600;
+    for i in 0..6 {
+        app.sessions.push(ShellSession { id: format!("c{i}"), command: "claude".into(), working_folder: ".".into(), ..Default::default() });
+    }
+    let h = H::start(app, move |o| {
+        let inner = o.pty.clone();
+        o.first_size_timeout = Duration::from_millis(50);
+        o.pty = Arc::new(move |opts| {
+            let id = opts.env.iter().find(|(k, _)| k == "CSM_SESSION_ID").and_then(|(_, v)| v.clone()).unwrap_or_default();
+            log.lock().unwrap().push(id.to_string_lossy().into_owned());
+            let (lock, cv) = &*hold;
+            let mut go = lock.lock().unwrap();
+            while !*go {
+                go = cv.wait(go).unwrap();
+            }
+            drop(go);
+            inner(opts)
+        });
+    });
+    // Four launches fill the gate and hold it; the last two pass their slots waiting in it.
+    h.wait_until("four launches hold the gate", |_| started.lock().unwrap().len() >= 4);
+    std::thread::sleep(Duration::from_millis(1500));
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let released = now();
+    {
+        let (lock, cv) = &*release;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    // Both go through the gate together: one starts, the other waits a stagger and says so.
+    h.wait_until("the second of them says when it now starts", |v| v.sessions.iter().any(|s| s.starts_at_ms.is_some_and(|at| at > released)));
+    for i in 0..6 {
+        h.wait_status(&format!("c{i}"), Status::Idle);
+    }
 }

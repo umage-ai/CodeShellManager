@@ -94,6 +94,9 @@ pub struct RemoteBackend {
     ready: Vec<(Call, Reply)>,
     log: Vec<Call>,
     terms: HashMap<String, Arc<RemoteTerminal>>,
+    /// Hidden panes' terminals, oldest first (at most [`link::PARKED_STREAMS`]): shown again, a
+    /// pane resumes its stream from where it stopped instead of a whole attach.
+    parked: std::collections::VecDeque<(String, Arc<RemoteTerminal>)>,
     /// When a pane's ended stream was last asked for again (see `show_terminals`).
     resubscribed: HashMap<String, Instant>,
     next_stream: u32,
@@ -163,6 +166,7 @@ impl RemoteBackend {
             ready: Vec::new(),
             log: Vec::new(),
             terms: HashMap::new(),
+            parked: std::collections::VecDeque::new(),
             resubscribed: HashMap::new(),
             next_stream: 0,
             model: Arc::new(UiModel::default()),
@@ -216,8 +220,12 @@ impl RemoteBackend {
             }
             if !self.terms.contains_key(id) {
                 self.next_stream = self.next_stream.wrapping_add(1).max(1);
-                let t = Arc::new(RemoteTerminal::new(id, self.next_stream, self.cmds.clone()));
-                let _ = self.cmds.send(t.subscribe_cmd());
+                let parked = self.parked.iter().position(|(p, _)| p == id).and_then(|i| self.parked.remove(i)).map(|(_, t)| t);
+                let (t, from) = match parked.filter(|p| p.has_screen()) {
+                    Some(old) => (Arc::new(old.reopened(self.next_stream)), Some(old.stream())),
+                    None => (Arc::new(RemoteTerminal::new(id, self.next_stream, self.cmds.clone())), None),
+                };
+                let _ = self.cmds.send(t.subscribe_cmd(from));
                 self.terms.insert(id.clone(), t);
             }
         }
@@ -225,6 +233,10 @@ impl RemoteBackend {
         for id in hidden {
             if let Some(t) = self.terms.remove(&id) {
                 let _ = self.cmds.send(Cmd::Unsubscribe { stream: t.stream() });
+                self.parked.push_back((id.clone(), t));
+                while self.parked.len() > link::PARKED_STREAMS {
+                    self.parked.pop_front();
+                }
             }
             self.resubscribed.remove(&id);
         }

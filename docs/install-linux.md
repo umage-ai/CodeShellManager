@@ -50,6 +50,24 @@ chmod +x CodeShellManager-2.0.0-x86_64.AppImage
   records the AppImage file itself (`<file>.AppImage csm mcp`), so registrations keep working as
   long as the file stays where it is. Move it, and run `csm setup` again.
 
+## Debian and Ubuntu: the apt repository (recommended)
+
+From 2.0.0, final releases are published to an apt repository (amd64 and arm64), so
+`apt upgrade` keeps CodeShellManager up to date. Add it once:
+
+```sh
+curl -fsSL https://umage-ai.github.io/CodeShellManager/apt/codeshellmanager.gpg \
+  | sudo tee /usr/share/keyrings/codeshellmanager.gpg > /dev/null
+echo "deb [signed-by=/usr/share/keyrings/codeshellmanager.gpg] https://umage-ai.github.io/CodeShellManager/apt stable main" \
+  | sudo tee /etc/apt/sources.list.d/codeshellmanager.list
+sudo apt update
+sudo apt install codeshellmanager
+```
+
+The key is used only for this repository (`signed-by`), not trusted for any other. The repository
+carries final releases only; pre-releases are on the Releases page. It installs the same package as
+the .deb below. To remove the repository, delete the two files the commands above created.
+
 ## Debian and Ubuntu (.deb)
 
 ```sh
@@ -66,8 +84,8 @@ depends on. It installs:
 It recommends the Vulkan loader and Mesa's Vulkan drivers, a Secret Service (gnome-keyring or
 KWallet) and git; apt installs recommended packages by default.
 
-There is no apt repository yet, so `apt upgrade` does not update CodeShellManager: install the
-next release's .deb the same way.
+A .deb installed this way is not updated by `apt upgrade`: install the next release's .deb the same
+way, or add the apt repository above, which then takes over the updates.
 
 ## Fedora, RHEL and openSUSE (.rpm)
 

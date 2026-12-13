@@ -66,6 +66,11 @@ impl TermStyle {
     }
 }
 
+thread_local! {
+    /// [`build`]'s cell buffer, reused (frames are drawn on one thread).
+    static GRID: std::cell::RefCell<Vec<CellInfo>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 pub struct Built {
     pub mesh: Mesh,
     /// The cursor cell in points (for IME placement).
@@ -142,7 +147,11 @@ pub fn build(
     let cols = term.grid().columns();
 
     let blank = CellInfo { c: ' ', fg: default_fg, bg: default_bg, flags: Flags::empty(), zerowidth: Vec::new(), underline: None };
-    let mut grid: Vec<Vec<CellInfo>> = vec![vec![blank; cols]; rows];
+    // One flat buffer of rows × cols, kept from build to build (a pane rebuilds every change; the
+    // per-row vectors were rows + 1 allocations each time).
+    let mut grid = GRID.with(|g| std::mem::take(&mut *g.borrow_mut()));
+    grid.clear();
+    grid.resize(rows.saturating_mul(cols), blank);
     let cursor_vrow = cursor.point.line.0 + display_offset;
     let block_cursor = focused && cursor.shape == CursorShape::Block;
 
@@ -150,7 +159,10 @@ pub fn build(
         let vrow = indexed.point.line.0 + display_offset;
         let Ok(vrow) = usize::try_from(vrow) else { continue };
         let col = indexed.point.column.0;
-        let Some(slot) = grid.get_mut(vrow).and_then(|r| r.get_mut(col)) else { continue };
+        if col >= cols {
+            continue;
+        }
+        let Some(slot) = grid.get_mut(vrow * cols + col) else { continue };
         let cell = indexed.cell;
         let mut fg = c32(palette.resolve(cell.fg, colors));
         let mut bg = c32(palette.resolve(cell.bg, colors));
@@ -184,7 +196,7 @@ pub fn build(
     let (cw, ch) = (m.cell_w, m.cell_h);
     let px_bits = m.px.to_bits();
 
-    for (row, cells) in grid.iter().enumerate() {
+    for (row, cells) in grid.chunks(cols.max(1)).enumerate() {
         let y = row as f32 * ch;
         // Backgrounds, merged into runs.
         let mut col = 0;
@@ -305,6 +317,7 @@ pub fn build(
         }
     }
 
+    GRID.with(|g| *g.borrow_mut() = grid);
     Built { mesh: p.mesh, cursor_rect }
 }
 

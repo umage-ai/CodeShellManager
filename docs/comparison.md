@@ -25,7 +25,7 @@ The Herdr column describes the desktop app with herdr-core.
 
 ## Feature matrix
 
-✅ has it · ◐ partial · ❌ doesn't · ? unconfirmed
+✅ has it · ◐ partial · 🔜 coming · ❌ doesn't · ? unconfirmed
 
 | | **CSM** | Claude Code Desktop | Herdr | Orca | Nimbalyst | T3 Code | Emdash |
 |---|---|---|---|---|---|---|---|
@@ -46,8 +46,8 @@ The Herdr column describes the desktop app with herdr-core.
 | **Machines and environments** | | | | | | | |
 | SSH sessions | ✅ | ✅ | ✅ | ✅ | ? | ? | ✅ SSH/SFTP projects |
 | WSL sessions | ✅ | ◐ no plugins; terminal and connectors may be unavailable; file pane view-only | ✅ | ✅ | ◐ | ◐ | ? |
-| Remote machines in the same window | ◐ another CSM's sessions in a remote window (one per machine; direct, or through a relay whose server is not yet published), and `csm attach` in a terminal | ✅ SSH hosts and cloud | ✅ SSH machines beside local ones | ✅ Remote Orca Server, SSH hosts | ? | ✅ LAN, Tailscale, T3 Connect | ✅ SSH/SFTP projects |
-| Phone app | ❌ (a phone add-on is in development) | ✅ Remote Control (claude.ai and the mobile apps) | ✅ iOS, iPadOS, Android (over SSH to herdr-core) | ✅ iOS, Android | ✅ iOS | ✅ iOS, Android, web | ❌ |
+| Remote machines in the same window | ✅ another CSM's sessions in a remote window (one window per machine), over your VPN; through a relay 🔜 (the relay server is not yet published); and `csm attach` in a terminal | ✅ SSH hosts and cloud | ✅ SSH machines beside local ones | ✅ Remote Orca Server, SSH hosts | ? | ✅ LAN, Tailscale, T3 Connect | ✅ SSH/SFTP projects |
+| Phone app | 🔜 a phone app, released together with the relay | ✅ Remote Control (claude.ai and the mobile apps) | ✅ iOS, iPadOS, Android (over SSH to herdr-core) | ✅ iOS, Android | ✅ iOS | ✅ iOS, Android, web | ❌ |
 | Agents survive quitting the app | ❌ (the tray keeps them running while the app runs) | ✅ cloud sessions | ✅ herdr-core (not across a reboot) | ✅ background daemon | ? | ◐ separate server | ? |
 | Cloud sandboxes | ❌ | ✅ cloud sessions | ◐ Vercel Sandbox connector in herdr-core | ✅ your own cloud VMs, per worktree (experimental) | ❌ | ❌ | ❌ |
 | **Automation** | | | | | | | |
@@ -107,7 +107,7 @@ status exactly; for the rest, CSM reads the screen.
 - **Agents don't survive quitting the app.** Close-to-tray keeps them running while the app runs,
   and sessions are restored (Claude with `--resume`) on the next start, but quitting ends the
   processes. Orca, Herdr and Paseo keep agents in a background service.
-- **No phone app yet.** A phone add-on is in development, not released.
+- **No phone app yet.** It is coming, released together with the relay server.
 - **Worktrees are one click, not per task.** CSM creates, lists, jumps between, prunes and removes
   worktrees, but Claude Code Desktop (per session), Orca and Emdash (per agent) make one the default.
 - **Review is an add-on**, not built into the main window, and there is no commit or push: git in

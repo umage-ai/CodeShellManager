@@ -90,6 +90,8 @@ fn io_err(e: &std::io::Error) -> LinkError {
 
 /// How long a write may block before the connection is given up.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a goodbye waits for a busy writer (see [`Link::try_bye`]).
+pub(crate) const BYE_WAIT: Duration = Duration::from_millis(50);
 
 /// Frame reading and writing on a socket, before and while it is being secured.
 pub(crate) struct Io {
@@ -163,11 +165,19 @@ pub(crate) struct Link {
     writer: Mutex<WriteHalf>,
     shut: Stream,
     closed: AtomicBool,
+    /// Set when the link is about to close (a revoke): nothing more is sent but the goodbye.
+    closing: AtomicBool,
 }
 
 impl Link {
     pub(crate) fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
+    }
+
+    /// Stops everything but the goodbye: a frame sent after this is refused. Several links closed
+    /// together are all marked first, so none keeps streaming while the others say goodbye.
+    pub(crate) fn mark_closing(&self) {
+        self.closing.store(true, Ordering::Release);
     }
 
     /// Sends already-encoded plaintexts, one Noise message each, back to back (the fragments of
@@ -178,10 +188,14 @@ impl Link {
 
     /// As [`Link::send_plains`]; `bulk` marks upload chunks, which a paced relay channel may hold back.
     fn send_lane(&self, plains: &[Vec<u8>], bulk: bool) -> Result<(), LinkError> {
-        if self.is_closed() {
+        if self.is_closed() || self.closing.load(Ordering::Acquire) {
             return Err(LinkError::Closed);
         }
         let mut w = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        // Marked while this waited for the writer.
+        if self.closing.load(Ordering::Acquire) {
+            return Err(LinkError::Closed);
+        }
         for p in plains {
             if let Err(e) = self.write_one(&mut w, p, bulk) {
                 self.close();
@@ -217,13 +231,33 @@ impl Link {
         self.send_frame(&Frame::Control(msg))
     }
 
-    /// A goodbye, if the writer is free (a writer stuck on a dead peer is cut by `close`).
+    /// A goodbye, if the writer is free within a few milliseconds (a writer busy with one frame, a
+    /// snapshot delta that went out at the same moment, finishes by then; one stuck on a dead peer
+    /// is cut by `close`). Without the goodbye a revoked device only sees a silent close, and
+    /// retries until a streak of them counts as a refusal.
     pub(crate) fn try_bye(&self, reason: ByeReason) {
+        self.try_bye_by(reason, std::time::Instant::now() + BYE_WAIT);
+    }
+
+    /// [`Link::try_bye`], waiting for the writer until `deadline` at most. Several links closed
+    /// together (a revoke, the server turned off: both on the engine thread) share one deadline,
+    /// so the wait is [`BYE_WAIT`] in all, not per link.
+    pub(crate) fn try_bye_by(&self, reason: ByeReason, deadline: std::time::Instant) {
         if self.is_closed() {
             return;
         }
         let Ok(plains) = Frame::Control(Msg::Bye { reason }).encode() else { return };
-        if let Ok(mut w) = self.writer.try_lock() {
+        let writer = loop {
+            match self.writer.try_lock() {
+                Ok(w) => break Some(w),
+                Err(std::sync::TryLockError::Poisoned(p)) => break Some(p.into_inner()),
+                Err(std::sync::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                Err(std::sync::TryLockError::WouldBlock) => break None,
+            }
+        };
+        if let Some(mut w) = writer {
             for p in &plains {
                 if self.write_one(&mut w, p, false).is_err() {
                     break;
@@ -304,6 +338,7 @@ fn finish(io: Io, transport: snow::TransportState, remote_static: [u8; 32], hash
         writer: Mutex::new(WriteHalf { stream: write, rekey: Rekey::new() }),
         shut,
         closed: AtomicBool::new(false),
+        closing: AtomicBool::new(false),
     });
     let codec = match side {
         Side::Server => Decoder::server(),
@@ -424,5 +459,49 @@ impl Outbox {
             }
             Err(std::sync::mpsc::TrySendError::Disconnected(_)) => false,
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    fn pair() -> (Established, Established) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let host = Identity::generate().unwrap();
+        let (host_pub, host_id) = (*host.public(), host.host_id());
+        let server = std::thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            let mut io = Io::new(Stream::Tcp(s)).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            io.read_frame_by(deadline).unwrap(); // the selector
+            respond(io, &host, None, &|_| true, deadline).unwrap()
+        });
+        let me = Identity::generate().unwrap();
+        let io = Io::new(Stream::Tcp(std::net::TcpStream::connect(addr).unwrap())).unwrap();
+        let client = initiate(io, &me, &host_pub, &host_id, None, b"s", Instant::now() + Duration::from_secs(5)).unwrap();
+        (server.join().unwrap(), client)
+    }
+
+    fn data(offset: u64) -> Frame {
+        Frame::TermData { stream: 1, instance: 1, offset, bytes: vec![b'x'] }
+    }
+
+    /// A revoked link is marked before any goodbye waits: from then on it sends nothing but the
+    /// goodbye, so a device does not keep getting output while other links say goodbye.
+    #[test]
+    fn a_link_marked_closing_sends_only_its_goodbye() {
+        let (server, mut client) = pair();
+        server.link.send_frame(&data(0)).unwrap();
+        server.link.mark_closing();
+        assert!(matches!(server.link.send_frame(&data(1)), Err(LinkError::Closed)), "no output after the mark");
+        server.link.try_bye_by(ByeReason::Revoked, Instant::now() + BYE_WAIT);
+        let first = client.reader.recv(Duration::from_secs(5)).unwrap();
+        assert!(matches!(first, Some(Frame::TermData { offset: 0, .. })), "{first:?}");
+        let next = client.reader.recv(Duration::from_secs(5)).unwrap();
+        assert!(matches!(next, Some(Frame::Control(Msg::Bye { reason: ByeReason::Revoked }))), "the goodbye still goes: {next:?}");
+        server.link.close();
     }
 }

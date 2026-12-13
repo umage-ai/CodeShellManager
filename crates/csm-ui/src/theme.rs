@@ -1033,6 +1033,8 @@ pub mod timing {
     /// Working glyphs turn at this many frames per second, and only while visible: a spinner
     /// repainting every frame would pin a core with many panes.
     pub const SPINNER_FPS: f32 = 10.0;
+    /// …and at this many while their window is unfocused or minimised.
+    pub const SPINNER_FPS_BACKGROUND: f32 = 2.0;
 }
 
 // ---- fonts ---------------------------------------------------------------------------------

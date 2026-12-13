@@ -17,11 +17,11 @@
 //!   [`CsmApp::frame`] runs it itself only when the host didn't this pass (the UI tests, which
 //!   drive `frame` alone), so it runs once per pass either way.
 //! - Requests keep coming while hidden: the engine backend's waker thread requests a repaint on
-//!   every engine event and on terminal output, and while hidden [`CsmApp::logic`] also asks for
-//!   one every [`HIDDEN_TICK`], so time-based decisions (the shutdown board's budget, the
-//!   notifier's 5 s limit) move even when nothing else happens. On Windows eframe paints an
-//!   invisible window on that schedule (it gets no `RedrawRequested`), which is what calls
-//!   `logic`.
+//!   every engine event and snapshot change (not on terminal output: nothing is drawn), and while
+//!   hidden [`CsmApp::logic`] also asks for one every [`HIDDEN_TICK`], so time-based decisions (the
+//!   shutdown board's budget, the notifier's 5 s limit) move even when nothing else happens. On
+//!   Windows eframe paints an invisible window on that schedule (it gets no `RedrawRequested`),
+//!   which is what calls `logic`.
 //! - egui's clock stands still while hidden (no pass, no new input time), so the notifier is
 //!   given a clock that keeps running: the last pass's time plus the wall time since.
 //! - A close request that arrives while hidden (Windows logoff or shutdown, `WM_CLOSE` from
@@ -105,6 +105,9 @@ impl CsmApp {
             self.close_requested(ctx);
         }
         if self.background.hidden {
+            // Nothing is drawn: terminal output must not wake the hidden window (status changes
+            // and events still do, for the notifier and a quit).
+            self.backend.watch_output(&[], &[]);
             ctx.request_repaint_after(HIDDEN_TICK);
         }
     }

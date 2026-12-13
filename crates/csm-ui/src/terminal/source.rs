@@ -44,6 +44,13 @@ pub trait TerminalSource: Send + Sync {
     fn write(&self, bytes: &[u8]);
     fn state(&self) -> SourceState;
 
+    /// A counter that changes whenever the emulator's visible content may have changed (output,
+    /// resize, a look), read without the lock. A view that sees it unchanged reuses its mesh
+    /// without locking. `None`: unknown, the view locks every frame.
+    fn generation(&self) -> Option<u64> {
+        None
+    }
+
     /// A keystroke, typed text or an IME commit from the person (encoded by the view). The
     /// engine treats it as the person having seen the session.
     fn send_key(&self, bytes: &[u8]) {

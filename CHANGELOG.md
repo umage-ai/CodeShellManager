@@ -87,8 +87,9 @@ replaces 0.x: winget and Chocolatey upgrade it like any other release.
   AppImageLauncher, Gear Lever).
 - **New install routes for final releases:** Homebrew (`brew install --cask
   umage-ai/tap/codeshellmanager`, with `csm` on PATH), the AUR (`codeshellmanager-bin`), npm
-  (`npm install -g codeshellmanager`: `csm` and the app on all three platforms) and a Scoop bucket.
-  Install guides: [Linux](docs/install-linux.md), [macOS](docs/install-macos.md).
+  (`npm install -g codeshellmanager`: `csm` and the app on all three platforms), a Scoop bucket,
+  and a signed **apt repository** for Debian and Ubuntu (amd64 and arm64), so `apt upgrade` keeps
+  the app current. Install guides: [Linux](docs/install-linux.md), [macOS](docs/install-macos.md).
 - **Linux packages integrate with the desktop:** icons at every size (16 to 512 px, and SVG),
   AppStream metadata for software centres, and the `.deb` now names a maintainer address.
 - **The macOS app ships the `theme-fun` fonts** with its sample add-ons, as Windows and Linux
@@ -692,6 +693,7 @@ file drop; Claude slash-command menu; `--clean`.
 - **A Sleep button in the pane header**, left of Minimize: ends the process and keeps the session in the sidebar (`session_sleep`). A header too narrow for it leaves Sleep to the Actions menu.
 - **Starting a run that is already running shows it instead of restarting it.** Clicking a running run in the pane header, its dropdown, the Runs tab, the menus or the palette, or pressing `F5`, opens its output and leaves it running (the Run button reads "Running"). **Restart** is separate (`run_restart`, `Ctrl+Shift+F5`, a Restart row beside Stop) and asks first when the run has been going for more than a few seconds; the `run_start` tool no longer kills a running run.
 - **Quitting closes Claude sessions several at a time** (Settings > General > "Claude sessions closed at once when quitting", `QuitClaudeConcurrency`, default 4, 1 to 8). With about 70 Claude sessions a quit took 5 to 8 minutes; it now takes around a minute and a half. Claude rewrites `~/.claude.json` as it exits, so the quit keeps a copy of it first and restores that copy if the file is left unreadable (some individual updates to it can still be lost); set the number to 1 for the old one-at-a-time quit. The shutdown board says how many close at once and shows several rows closing together. See docs/quit.md.
+- **The terminal scrollback is a setting** (Settings › General › Storage, "Scrollback per session", `TerminalScrollbackLines`, 500 to 100,000 lines; the default stays 10,000). Every session kept 10,000 lines at full width, 30 to 50 MB for a busy wide session and gigabytes with many sessions open; lowering it now frees that memory. A session takes a new value from its next start; running ones keep theirs.
 - The relay server (`csm-relay`) and the Phone remote add-on moved out of this repository to the private
   `umage-ai/csm-relay` repository, until they are released. The wire protocol CSM uses for its own
   peer link is vendored in `vendor/csm-remote-proto`. CSM ships no phone add-on sample any more.

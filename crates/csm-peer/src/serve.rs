@@ -226,6 +226,15 @@ pub fn stream_threads_started() -> usize {
     STREAM_THREADS.load(Ordering::Relaxed)
 }
 
+/// Whole attaches (screen and history) sent in this process (diagnostics and tests).
+static ATTACHES_SENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How many whole terminal attaches this process has sent.
+#[doc(hidden)]
+pub fn attaches_sent() -> usize {
+    ATTACHES_SENT.load(Ordering::Relaxed)
+}
+
 type Job = Box<dyn FnOnce() + Send>;
 /// How many typed-input writes may wait for the writer thread before more are dropped.
 const INPUT_QUEUE: usize = 512;
@@ -312,8 +321,8 @@ impl Serving {
     /// Sends the whole snapshot and starts the publisher.
     pub(crate) fn start(&self) -> Result<(), LinkError> {
         let view = self.engine.view();
-        let first = Snapshot::from(&*view);
-        self.link.send_msg(Msg::Snapshot { snapshot: Box::new(first.clone()) })?;
+        let first = wire_of(&view);
+        self.link.send_msg(Msg::Snapshot { snapshot: Box::new((*first).clone()) })?;
         let (engine, link, stop, every) = (self.engine.clone(), self.link.clone(), self.stop.clone(), self.knobs.snapshot_every);
         let audit = (self.audit.clone(), self.device_id.clone());
         let pokes = Pokes { want: self.want_snapshot.clone(), corrupt: self.knobs.corrupt_next_delta.clone() };
@@ -742,23 +751,113 @@ pub(crate) struct Pokes {
     pub corrupt: Arc<AtomicBool>,
 }
 
-fn publish_loop(engine: &Engine, link: &Link, stop: &AtomicBool, every: Duration, mut last: Snapshot, who: &(Arc<Audit>, String), pokes: &Pokes) {
+/// The wire form of the engine's view, and the newest delta between two of them, shared by every
+/// device's publisher: one conversion per engine version and one diff per step, however many
+/// devices follow it. Keyed by identity (the same `Arc`), so another engine in the process (tests)
+/// only replaces what is cached.
+struct WireCache {
+    view: Option<Arc<csm_engine::Snapshot>>,
+    wire: Option<Arc<Snapshot>>,
+    delta: Option<(Arc<Snapshot>, Arc<Snapshot>, csm_peer_proto::delta::Delta)>,
+}
+
+static WIRE: Mutex<WireCache> = Mutex::new(WireCache { view: None, wire: None, delta: None });
+
+/// Engine views converted to the wire form in this process (tests).
+static WIRE_BUILDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How many engine views this process has converted to the wire form.
+#[doc(hidden)]
+pub fn wire_builds() -> usize {
+    WIRE_BUILDS.load(Ordering::Relaxed)
+}
+
+/// The wire snapshot of `view`, converted once whoever asks.
+fn wire_of(view: &Arc<csm_engine::Snapshot>) -> Arc<Snapshot> {
+    let mut c = WIRE.lock().unwrap_or_else(PoisonError::into_inner);
+    if let (Some(v), Some(w)) = (&c.view, &c.wire)
+        && Arc::ptr_eq(v, view)
+    {
+        return w.clone();
+    }
+    let w = Arc::new(Snapshot::from(&**view));
+    WIRE_BUILDS.fetch_add(1, Ordering::Relaxed);
+    c.view = Some(view.clone());
+    c.wire = Some(w.clone());
+    w
+}
+
+/// The delta from `last` to `next`, computed once for every device at the same step.
+fn delta_of(last: &Arc<Snapshot>, next: &Arc<Snapshot>) -> csm_peer_proto::delta::Delta {
+    let mut c = WIRE.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((a, b, d)) = &c.delta
+        && Arc::ptr_eq(a, last)
+        && Arc::ptr_eq(b, next)
+    {
+        return d.clone();
+    }
+    let d = diff(last, next);
+    c.delta = Some((last.clone(), next.clone(), d.clone()));
+    d
+}
+
+/// The view has not changed for this long: the publisher waits for engine events.
+const PUBLISH_IDLE_AFTER: Duration = Duration::from_secs(2);
+/// The longest an idle publisher waits without an event before it looks at the view again.
+const PUBLISH_IDLE_EVERY: Duration = Duration::from_millis(250);
+/// Publisher passes in this process (tests).
+static PUBLISH_PASSES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How many times this process's snapshot publishers have looked at the view.
+#[doc(hidden)]
+pub fn publish_passes() -> usize {
+    PUBLISH_PASSES.load(Ordering::Relaxed)
+}
+
+fn publish_loop(
+    engine: &Engine,
+    link: &Link,
+    stop: &AtomicBool,
+    every: Duration,
+    mut last: Arc<Snapshot>,
+    who: &(Arc<Audit>, String),
+    pokes: &Pokes,
+) {
     let mut told = false;
+    // While the view keeps changing the publisher looks every `every`; once it has been still for
+    // PUBLISH_IDLE_AFTER it waits for an engine event (a session, layout or inbox change), or
+    // PUBLISH_IDLE_EVERY at most, and is back at full pace from the first event.
+    let events = engine.subscribe();
+    let (mut seen, mut changed_at) = (last.version, Instant::now());
     loop {
-        std::thread::sleep(every);
+        if changed_at.elapsed() < PUBLISH_IDLE_AFTER {
+            std::thread::sleep(every);
+        } else {
+            match events.recv_timeout(PUBLISH_IDLE_EVERY) {
+                Ok(_) => changed_at = Instant::now(),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(every),
+            }
+        }
+        while events.try_recv().is_ok() {}
+        PUBLISH_PASSES.fetch_add(1, Ordering::Relaxed);
         if stop.load(Ordering::Acquire) || link.is_closed() {
             return;
         }
         let asked = pokes.want.swap(false, Ordering::AcqRel);
         let view = engine.view();
+        if view.version != seen {
+            seen = view.version;
+            changed_at = Instant::now();
+        }
         if !asked && view.version == last.version {
             continue;
         }
-        let next = Snapshot::from(&*view);
+        let next = wire_of(&view);
         let sent = if asked {
-            link.send_msg(Msg::Snapshot { snapshot: Box::new(next.clone()) })
+            link.send_msg(Msg::Snapshot { snapshot: Box::new((*next).clone()) })
         } else {
-            let mut delta = diff(&last, &next);
+            let mut delta = delta_of(&last, &next);
             if delta.ops.is_empty() {
                 // Nothing the wire carries changed: the device stays at the old version, and the next
                 // delta starts there.
@@ -768,7 +867,7 @@ fn publish_loop(engine: &Engine, link: &Link, stop: &AtomicBool, every: Duration
                 delta.from = delta.from.wrapping_add(7);
             }
             match link.send_msg(Msg::Delta { delta }) {
-                Err(LinkError::Codec(CodecError::TooLarge)) => link.send_msg(Msg::Snapshot { snapshot: Box::new(next.clone()) }),
+                Err(LinkError::Codec(CodecError::TooLarge)) => link.send_msg(Msg::Snapshot { snapshot: Box::new((*next).clone()) }),
                 other => other,
             }
         };
@@ -902,12 +1001,9 @@ impl Run {
             }
             let max = usize::try_from(limit).unwrap_or(usize::MAX);
             if max == 0 {
-                if sub.behind() > 0 {
-                    // Fed but not yet consumed by the emulator: a moment.
-                    std::thread::sleep(Duration::from_millis(1));
-                } else {
-                    sub.wait(IDLE_WAIT);
-                }
+                // Nothing consumed by the emulator yet: the session nudges the subscription each
+                // time the emulator's offset moves, so wait for that rather than spin.
+                sub.wait(IDLE_WAIT);
                 continue;
             }
             match sub.read(max) {
@@ -940,6 +1036,7 @@ impl Run {
         // replaced meanwhile finishes nothing half-way, and its successor's attach follows whole.
         let sent = self.on_lane(|| {
             let a: AttachSnapshot = self.handle.attach_snapshot(self.knobs.history);
+            ATTACHES_SENT.fetch_add(1, Ordering::Relaxed);
             let sub = self.handle.subscribe_output(Some(a.offset));
             for f in Frame::attach(self.stream, a.instance, a.cols, a.rows, a.offset, &a.vt) {
                 if self.link.send_frame(&f).is_err() {

@@ -72,7 +72,9 @@ pub enum Cmd {
     /// A tool call; its outcome comes back as [`Up::Reply`] under `key`.
     Call { key: u64, tool: String, params: Value },
     /// Show a session's terminal on `stream`. The worker feeds `term`, and sets `mode` and `state`.
-    Subscribe { stream: u32, session: String, term: Arc<Mutex<Terminal>>, mode: Arc<AtomicU32>, state: Arc<AtomicU8> },
+    /// `resume_from`: the stream this same emulator showed before it was hidden; the worker resumes
+    /// from where that one stopped when it still remembers it (else a whole attach).
+    Subscribe { stream: u32, session: String, term: Arc<Mutex<Terminal>>, mode: Arc<AtomicU32>, state: Arc<AtomicU8>, resume_from: Option<u32> },
     Unsubscribe { stream: u32 },
     /// The pane's size. `driver` says this client is the one typing.
     Resize { stream: u32, cols: u16, rows: u16, driver: bool },
@@ -293,6 +295,9 @@ fn feed(t: &mut Terminal, bytes: &[u8]) {
 }
 
 /// One terminal stream: the session, its follower and the emulator the pane draws.
+/// Hidden panes' streams the worker remembers, to resume them when they are shown again.
+pub(crate) const PARKED_STREAMS: usize = 16;
+
 struct Stream {
     session: String,
     follower: TermFollower,
@@ -321,6 +326,9 @@ struct Worker {
     /// An office event was dropped because the window is not taking them (logged once).
     told_full: std::cell::Cell<bool>,
     streams: HashMap<u32, Stream>,
+    /// Streams of hidden panes, oldest first (at most [`PARKED_STREAMS`]): what their emulator
+    /// holds, so a pane shown again resumes instead of taking a whole attach.
+    parked: std::collections::VecDeque<(u32, Stream)>,
     pending: HashMap<u64, mpsc::Receiver<Outcome>>,
     uploads: Uploads,
 }
@@ -350,6 +358,7 @@ impl Worker {
             consents: Consents::new(Instant::now()),
             told_full: std::cell::Cell::new(false),
             streams: HashMap::new(),
+            parked: std::collections::VecDeque::new(),
             pending: HashMap::new(),
             uploads: Uploads::new(),
         }
@@ -489,17 +498,43 @@ impl Worker {
         }
     }
 
+    /// A hidden pane's stream: kept (the newest [`PARKED_STREAMS`]) so the pane can resume.
+    fn park(&mut self, stream: u32) {
+        if let Some(s) = self.streams.remove(&stream) {
+            self.parked.push_back((stream, s));
+            while self.parked.len() > PARKED_STREAMS {
+                self.parked.pop_front();
+            }
+        }
+    }
+
+    /// The follower for a new `stream`: one that continues the parked `resume_from` when that showed
+    /// this same session in this same emulator and knows where it stopped (true), else a fresh one
+    /// that takes a whole attach.
+    fn unpark(&mut self, stream: u32, resume_from: Option<u32>, session: &str, term: &Arc<Mutex<Terminal>>) -> (TermFollower, bool) {
+        let same = |(s, p): &(u32, Stream)| Some(*s) == resume_from && p.session == session && Arc::ptr_eq(&p.term, term);
+        let found = self.parked.iter().position(same);
+        let point = found.and_then(|i| self.parked.remove(i)).and_then(|(_, p)| p.follower.resume_point());
+        match point {
+            Some((instance, offset)) => (TermFollower::resuming(stream, instance, offset), true),
+            None => (TermFollower::new(stream), false),
+        }
+    }
+
     /// A command while there is no link: calls are refused now (never queued, so nothing runs
     /// twice later), and terminals are only recorded (they are subscribed again on connect).
     fn offline(&mut self, cmd: Cmd) -> bool {
         match cmd {
             Cmd::Call { key, .. } => self.send(Up::Reply { key, outcome: Outcome::Err { kind: ErrorKind::Failed, message: "not connected to the office right now".into() } }),
-            Cmd::Subscribe { stream, session, term, mode, state } => {
-                self.streams.insert(stream, Stream { session, follower: TermFollower::new(stream), term, mode, state });
+            Cmd::Subscribe { stream, session, term, mode, state, resume_from } => {
+                let (follower, resumed) = self.unpark(stream, resume_from, &session, &term);
+                if resumed {
+                    // The last screen this laptop had, veiled until the link is back.
+                    let _ = state.compare_exchange(RUNNING, STALE, Ordering::AcqRel, Ordering::Acquire);
+                }
+                self.streams.insert(stream, Stream { session, follower, term, mode, state });
             }
-            Cmd::Unsubscribe { stream } => {
-                self.streams.remove(&stream);
-            }
+            Cmd::Unsubscribe { stream } => self.park(stream),
             Cmd::Resize { .. } | Cmd::Input { .. } => {}
             Cmd::Upload(req) => {
                 let drop = req.drop;
@@ -591,14 +626,15 @@ impl Worker {
                 }
                 Err(_) => self.send(Up::Reply { key, outcome: lost_outcome() }),
             },
-            Cmd::Subscribe { stream, session, term, mode, state } => {
-                if conn.subscribe(stream, &session, None).is_err() {
+            Cmd::Subscribe { stream, session, term, mode, state, resume_from } => {
+                let (follower, _) = self.unpark(stream, resume_from, &session, &term);
+                if conn.subscribe(stream, &session, follower.resume_point()).is_err() {
                     return Some(End::Lost { bye: None, why: "the connection closed".into() });
                 }
-                self.streams.insert(stream, Stream { session, follower: TermFollower::new(stream), term, mode, state });
+                self.streams.insert(stream, Stream { session, follower, term, mode, state });
             }
             Cmd::Unsubscribe { stream } => {
-                self.streams.remove(&stream);
+                self.park(stream);
                 let _ = conn.unsubscribe(stream);
             }
             Cmd::Resize { stream, cols, rows, driver } => {
@@ -687,6 +723,50 @@ impl Worker {
         None
     }
 
+    /// The cells of every mirror emulator this link holds but `stream`'s (which an attach is about
+    /// to replace): live and parked, each emulator once.
+    fn mirror_cells(&self, stream: u32) -> u64 {
+        let replaced = self.streams.get(&stream).map(|s| Arc::as_ptr(&s.term));
+        let mut seen: Vec<*const Mutex<Terminal>> = Vec::new();
+        let mut cells = 0u64;
+        let terms = self.streams.iter().filter(|(k, _)| **k != stream).map(|(_, s)| &s.term).chain(self.parked.iter().map(|(_, p)| &p.term));
+        for t in terms {
+            let p = Arc::as_ptr(t);
+            if Some(p) == replaced || seen.contains(&p) {
+                continue;
+            }
+            seen.push(p);
+            let z = lock(t).size();
+            cells += u64::from(z.cols) * u64::from(z.rows);
+        }
+        cells
+    }
+
+    /// Whether `stream` may attach at `cols` x `rows` within [`MAX_MIRROR_CELLS`]. Parked emulators
+    /// count (a resumed stream takes no attach, so they are counted while parked); past the cap the
+    /// oldest parked ones go first, and only a live screen too large for what is left is refused.
+    fn admit_attach(&mut self, stream: u32, cols: u16, rows: u16) -> bool {
+        let want = u64::from(cols) * u64::from(rows);
+        while self.mirror_cells(stream) + want > MAX_MIRROR_CELLS {
+            if !self.evict_parked() {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Drops the oldest parked stream and frees its emulator now: the window's copy of that
+    /// terminal is marked ended, so the pane takes a whole attach when it is shown again.
+    fn evict_parked(&mut self) -> bool {
+        let Some((_, p)) = self.parked.pop_front() else { return false };
+        let live = self.streams.values().any(|s| Arc::ptr_eq(&s.term, &p.term));
+        if !live {
+            *lock(&p.term) = new_terminal(1, 1);
+            p.state.store(ENDED, Ordering::Release);
+        }
+        true
+    }
+
     /// A terminal frame: the follower checks the order, the emulator takes the bytes.
     fn term_frame(&mut self, conn: &Connection, frame: &Frame) {
         let stream = match frame {
@@ -694,24 +774,15 @@ impl Worker {
             Frame::Control(Msg::TermResized { stream, .. } | Msg::TermClosed { stream, .. }) => *stream,
             _ => return,
         };
-        if let Frame::TermAttach { cols, rows, .. } = frame {
-            let others: u64 = self
-                .streams
-                .iter()
-                .filter(|(k, _)| **k != stream)
-                .map(|(_, o)| {
-                    let z = lock(&o.term).size();
-                    u64::from(z.cols) * u64::from(z.rows)
-                })
-                .sum();
-            if others + u64::from(*cols) * u64::from(*rows) > MAX_MIRROR_CELLS {
-                log::warn!("remote terminal {stream}: {cols}x{rows} would exceed the mirror size limit; stream ended");
-                if let Some(s) = self.streams.get(&stream) {
-                    s.state.store(REFUSED, Ordering::Release);
-                    self.wake.note();
-                }
-                return;
+        if let Frame::TermAttach { cols, rows, .. } = frame
+            && !self.admit_attach(stream, *cols, *rows)
+        {
+            log::warn!("remote terminal {stream}: {cols}x{rows} would exceed the mirror size limit; stream ended");
+            if let Some(s) = self.streams.get(&stream) {
+                s.state.store(REFUSED, Ordering::Release);
+                self.wake.note();
             }
+            return;
         }
         let Some(s) = self.streams.get_mut(&stream) else { return };
         // The pane may show something new (bytes, a size, an end): the window owes a repaint.
@@ -1003,5 +1074,43 @@ mod tests {
         let Outcome::Err { kind, message } = lost_outcome() else { panic!("an error") };
         assert_eq!(kind, ErrorKind::Failed);
         assert!(message.contains("may have run"));
+    }
+
+    fn mirror_stream(session: &str, cols: u16, rows: u16) -> Stream {
+        Stream {
+            session: session.to_owned(),
+            follower: TermFollower::new(1),
+            term: Arc::new(Mutex::new(new_terminal(cols, rows))),
+            mode: Arc::new(AtomicU32::new(0)),
+            state: Arc::new(AtomicU8::new(RUNNING)),
+        }
+    }
+
+    /// Parked emulators count toward the cap (a resumed stream takes no attach to be checked at):
+    /// an attach past it frees the oldest parked ones first, and is refused only when the live
+    /// screens alone leave no room.
+    #[test]
+    fn parked_mirrors_count_and_the_oldest_go_first() {
+        let (up, _rx) = mpsc::sync_channel(UP_QUEUE);
+        let mut w = Worker::new(up, Arc::new(Latest::default()), Arc::new(Wake::default()));
+        // Two hidden panes of 2000x1000 each: the whole cap.
+        w.parked.push_back((1, mirror_stream("a", 2000, 1000)));
+        w.parked.push_back((2, mirror_stream("b", 2000, 1000)));
+        let (oldest_term, oldest_state) = (w.parked[0].1.term.clone(), w.parked[0].1.state.clone());
+        w.streams.insert(3, mirror_stream("c", 80, 24));
+        assert!(w.admit_attach(3, 2000, 1000), "room is made");
+        assert_eq!(w.parked.len(), 1, "by dropping the oldest parked mirror");
+        assert_eq!(w.parked[0].0, 2);
+        let z = lock(&oldest_term).size();
+        assert!(u32::from(z.cols) * u32::from(z.rows) <= 4, "its emulator is freed now: {}x{}", z.cols, z.rows);
+        assert_eq!(oldest_state.load(Ordering::Acquire), ENDED, "and its pane attaches anew when shown");
+        // The live one now holds 2000x1000: another of that size fits only without any parked.
+        *lock(&w.streams[&3].term) = new_terminal(2000, 1000);
+        w.streams.insert(4, mirror_stream("d", 80, 24));
+        assert!(w.admit_attach(4, 2000, 1000));
+        assert!(w.parked.is_empty());
+        *lock(&w.streams[&4].term) = new_terminal(2000, 1000);
+        w.streams.insert(5, mirror_stream("e", 80, 24));
+        assert!(!w.admit_attach(5, 10, 10), "live screens are never dropped for a new one");
     }
 }

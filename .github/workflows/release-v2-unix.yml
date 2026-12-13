@@ -805,3 +805,17 @@ jobs:
       HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
       AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
       NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  # ── The apt repository on GitHub Pages (final releases only) ─────────────────────────────
+  apt:
+    needs: [version, github-release]
+    if: needs.version.outputs.final == 'true'
+    uses: ./.github/workflows/apt-repo.yml
+    permissions:
+      contents: read
+      pages: write      # deploy to GitHub Pages
+      id-token: write   # the Pages deployment's OIDC token
+    # As for `packages`: repository secrets while they exist, else the environment's.
+    secrets:
+      LINUX_REPO_GPG_KEY: ${{ secrets.LINUX_REPO_GPG_KEY }}
+      LINUX_REPO_GPG_PASSPHRASE: ${{ secrets.LINUX_REPO_GPG_PASSPHRASE }}
