@@ -380,10 +380,14 @@ What Allan creates, in this order:
    packages), with the npm account that will own the packages, and 2FA on that account.
 3. **`NPM_TOKEN`**: an npm granular access token as above.
 4. **The repository `umage-ai/homebrew-tap`** (public; copy `packaging/homebrew/README.md` in as
-   its README; the workflow adds `Casks/` on the first final release).
+   its README; the workflow adds `Casks/` on the first final release). Done 2026-12-13. The
+   workflow pushes to its `main` directly, so the repository's custom property `branch-rules` is
+   `exempt` (repository Settings > Custom properties): a new repository in the organisation gets
+   `standard`, whose ruleset requires a pull request and would refuse the push.
 5. **`HOMEBREW_TAP_TOKEN`**: the fine-grained PAT as above.
 6. **An AUR account** (aur.archlinux.org > Register; maintainer email `hello@umage.ai`), with the
-   public key of `aur_ci` added under My Account > SSH Public Key.
+   public key of `aur_ci` added under My Account > SSH Public Key. The AUR was not taking new
+   registrations on 2026-12-13; until there is an account the AUR job is skipped with a notice.
 7. **`AUR_SSH_PRIVATE_KEY`**: the contents of `aur_ci`. The first push creates the package
    `codeshellmanager-bin` on the AUR.
 8. **After 2.0.0 is released: the repository `umage-ai/scoop-bucket`** from the Scoop bucket
@@ -402,7 +406,10 @@ What Allan creates, in this order:
    us. If the private key ever leaks, revoke it, make a new one, and tell users to fetch the key
    again.
 10. **GitHub Pages**: Settings > Pages > Build and deployment > Source: **GitHub Actions**. Until
-    then the repository is built and signed but not deployed (a notice says so).
+    then the repository is built and signed but not deployed (a notice says so). Then Settings >
+    Environments > `github-pages` > Deployment branches and tags: add a **Tag** rule `v*` beside
+    `main`. The deploy runs from the release tag, and the environment Pages creates allows only
+    `main`. Done 2026-12-13, with the key and `NPM_TOKEN`.
 11. **Later:** a dnf repository with the same key; optionally the Snap name and a Flathub domain
     verification for `umage.ai`.
 
