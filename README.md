@@ -304,10 +304,6 @@ No WebView2 or .NET runtime is needed any more.
 
 ## Installation
 
-> **2.0.0-rc.1 is a pre-release.** Download it from the
-> [Releases](https://github.com/umage-ai/CodeShellManager/releases) page. Until 2.0.0 is final,
-> winget, Chocolatey and the "latest release" link still give 0.11.
-
 ### winget (recommended)
 
 ```powershell
@@ -348,7 +344,8 @@ Both include `csm.exe`, the command line and MCP server. How releases are built 
 Each release also has a macOS disk image (universal, macOS 11 or later) and Linux packages
 (AppImage, `.deb`, `.rpm` and a tarball, for x86_64 and aarch64). Final releases are also on
 Homebrew (`brew install --cask umage-ai/tap/codeshellmanager`), an apt repository for Debian and
-Ubuntu, the AUR (`codeshellmanager-bin`) and npm (`npm install -g codeshellmanager`). Step by step: [Linux](docs/install-linux.md),
+Ubuntu; npm (`npm install -g codeshellmanager`) and the AUR (`codeshellmanager-bin`) follow
+later. Step by step: [Linux](docs/install-linux.md),
 [macOS](docs/install-macos.md).
 
 ### Build from source

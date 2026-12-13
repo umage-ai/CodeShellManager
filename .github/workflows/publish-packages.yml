@@ -13,6 +13,8 @@ name: Publish to Homebrew, AUR and npm
 #             packages with provenance (packaging/npm/)
 #             secret NPM_TOKEN: an npm granular access token that may publish codeshellmanager and
 #             the @umage-ai scope
+#             variable NPM_PUBLISH: must be `true` (Settings › Secrets and variables › Actions ›
+#             Variables) as well; npm was left out of 2.0.0 while the npm organisation is decided
 #
 # Each job is skipped with a notice when its secret is missing, and each is idempotent: a re-run
 # changes nothing that is already published. The Scoop bucket updates itself (packaging/scoop/).
@@ -244,13 +246,15 @@ jobs:
       contents: read
       id-token: write   # npm provenance (a signed statement of which workflow built the package)
     env:
-      HAS_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
+      # npm is switched on by the repository variable NPM_PUBLISH=true, so the token can stay in
+      # place while npm is paused (2.0.0 shipped without npm).
+      HAS_TOKEN: ${{ secrets.NPM_TOKEN != '' && vars.NPM_PUBLISH == 'true' }}
       TAG: ${{ needs.version.outputs.tag }}
       VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - name: Skip without NPM_TOKEN
+      - name: Skip without NPM_TOKEN or NPM_PUBLISH
         if: env.HAS_TOKEN != 'true'
-        run: echo "::notice::NPM_TOKEN is not set; nothing was published to npm."
+        run: echo "::notice::NPM_TOKEN is not set or the variable NPM_PUBLISH is not 'true'; nothing was published to npm."
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: env.HAS_TOKEN == 'true'
