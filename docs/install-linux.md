@@ -101,6 +101,9 @@ install the next release's .rpm the same way.
 
 ## Arch Linux (AUR)
 
+> **Not published yet.** The AUR was not taking new accounts when 2.0.0 shipped, so
+> `codeshellmanager-bin` is not there yet. Until it is, use the AppImage or the tarball.
+
 ```sh
 yay -S codeshellmanager-bin        # or: paru -S codeshellmanager-bin
 ```
@@ -130,6 +133,9 @@ The menu entry runs `codeshell`, so `~/.local/bin` must be on your PATH (it is o
 distributions once it exists).
 
 ## npm
+
+> **Not published yet.** npm packages follow in a later release. Until then, use one of the
+> packages above.
 
 ```sh
 npm install -g codeshellmanager
