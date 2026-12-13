@@ -353,8 +353,8 @@ pub const DEFAULT_QUIT_CLAUDE_CONCURRENCY: i32 = 4;
 pub const QUIT_CLAUDE_CONCURRENCY_RANGE: std::ops::RangeInclusive<i32> = 1..=8;
 
 /// `TerminalScrollbackLines` by default. A busy session's full scrollback costs its rows times its
-/// width times 24 bytes a cell: about 25 MB at 200 columns.
-pub const DEFAULT_SCROLLBACK_LINES: i32 = 5_000;
+/// width times 24 bytes a cell: about 50 MB at 200 columns.
+pub const DEFAULT_SCROLLBACK_LINES: i32 = 10_000;
 /// The range `TerminalScrollbackLines` accepts; a stored value outside it is clamped when used.
 pub const SCROLLBACK_LINES_RANGE: std::ops::RangeInclusive<i32> = 500..=100_000;
 
@@ -369,7 +369,7 @@ fn is_default_quit_concurrency(v: &i32) -> bool {
 impl AppSettings {
     /// The scrollback a new terminal keeps, in lines, clamped to [`SCROLLBACK_LINES_RANGE`].
     pub fn scrollback_lines(&self) -> usize {
-        usize::try_from(self.terminal_scrollback_lines.clamp(*SCROLLBACK_LINES_RANGE.start(), *SCROLLBACK_LINES_RANGE.end())).unwrap_or(5_000)
+        usize::try_from(self.terminal_scrollback_lines.clamp(*SCROLLBACK_LINES_RANGE.start(), *SCROLLBACK_LINES_RANGE.end())).unwrap_or(10_000)
     }
 
     /// How many Claude sessions a quit closes at once, clamped to 1..=8.

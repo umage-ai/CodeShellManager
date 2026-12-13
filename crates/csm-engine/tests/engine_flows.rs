@@ -1200,7 +1200,7 @@ fn quit_claude_concurrency_is_a_setting_with_a_default_and_a_range() {
 fn terminal_scrollback_is_a_setting_new_sessions_start_with() {
     use csm_term::alacritty_terminal::grid::Dimensions;
     let h = H::new();
-    assert_eq!(h.ok("settings_get", json!({"key": "TerminalScrollbackLines"})).data["value"], json!(5000));
+    assert_eq!(h.ok("settings_get", json!({"key": "TerminalScrollbackLines"})).data["value"], json!(10000));
     for bad in [json!(0), json!(499), json!(100_001), json!("lots")] {
         assert!(matches!(h.ui("settings_set", json!({"key": "TerminalScrollbackLines", "value": bad})), Err(ToolError::InvalidParams(_))), "{bad}");
     }
