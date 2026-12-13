@@ -61,6 +61,9 @@ pub(crate) struct SessionRt {
     pub addon_checked_ms: i64,
     /// A screen read for those rules is still on its worker: no second one starts meanwhile.
     pub addon_busy: Arc<AtomicBool>,
+    /// The terminal generation and the rules of the last read: an unchanged screen is not read
+    /// again for the same rules.
+    pub addon_seen: Option<(u64, Vec<csm_core::addons::StatusRule>)>,
     /// Pushed by OSC 9001 (`git-branch`, `git-dirty`); display only.
     pub git_branch: Option<String>,
     pub git_dirty: bool,
@@ -93,6 +96,10 @@ pub(crate) struct SessionRt {
     /// The process failed within seconds of starting: why (`csm_core::exit_explain`), read from
     /// its last lines on a worker after it exited.
     pub exit_explanation: Option<csm_core::exit_explain::Explanation>,
+    /// Started by the start-up restore or an automatic reconnect, not by the person: unless a pane
+    /// shows it or it has the focus, its start waits its turn in the spawn gate
+    /// ([`crate::lifecycle::SPAWNS_AT_ONCE`]).
+    pub background: bool,
 }
 
 impl SessionRt {
@@ -108,6 +115,7 @@ impl SessionRt {
             addon_status: None,
             addon_checked_ms: 0,
             addon_busy: Arc::new(AtomicBool::new(false)),
+            addon_seen: None,
             git_branch: None,
             git_dirty: false,
             git_osc: false,
@@ -122,6 +130,7 @@ impl SessionRt {
             rc_off: csm_core::remote_control::OffWatch::default(),
             starts_at_ms: None,
             exit_explanation: None,
+            background: false,
         }
     }
 
@@ -149,7 +158,7 @@ impl SessionRt {
     pub(crate) fn rearm(&mut self) {
         self.has_program_status = false;
         self.io.detector().rearm();
-        self.io.detector_active.store(true, Ordering::Release);
+        self.io.detector_active.store(self.io.claude, Ordering::Release);
     }
 
     pub(crate) fn stand_down(&mut self) {
@@ -184,12 +193,19 @@ pub(crate) struct SessionIo {
     /// The first size the UI measured (or the fallback); the PTY is created with it.
     pub first_size: Mutex<Option<GridSize>>,
     pub spawn_requested: AtomicBool,
+    /// The person wants this run now (it is focused, a pane shows it, or they started it): a
+    /// background start waiting in the spawn gate stops waiting ([`crate::lifecycle::SpawnGate`]).
+    pub urgent: AtomicBool,
     /// Set when the session is torn down: a spawn in flight kills what it started.
     pub closed: AtomicBool,
     /// Epoch ms of the last output; 0 = none yet (busy rules).
     pub last_output_ms: AtomicI64,
     detector: Mutex<AlertDetector>,
+    /// The screen heuristic reads this run's output: a Claude session's only (no other session's
+    /// heuristic is ever judged), and not while the program reports its own status.
     pub detector_active: AtomicBool,
+    /// The run is a Claude session (its command when it launched).
+    claude: bool,
     /// A keystroke arrived and the engine has not been told yet.
     interacted: AtomicBool,
     /// Something was sent to this run (a keystroke, a paste, a tool's text) or it was focused.
@@ -209,9 +225,20 @@ pub(crate) struct SessionIo {
 }
 
 impl SessionIo {
-    pub(crate) fn new(id: &str, name: &str, instance: u64, size: GridSize, engine: Engine, index: Option<csm_index::Index>) -> Arc<Self> {
+    /// `scrollback`: the lines of history the terminal keeps (`TerminalScrollbackLines`).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        id: &str,
+        name: &str,
+        instance: u64,
+        size: GridSize,
+        engine: Engine,
+        index: Option<csm_index::Index>,
+        claude: bool,
+        scrollback: usize,
+    ) -> Arc<Self> {
         let cell: Arc<OnceLock<Arc<dyn Pty>>> = Arc::new(OnceLock::new());
-        let term = Terminal::new(size, TermConfig::default(), Arc::new(Replies(cell.clone())));
+        let term = Terminal::new(size, TermConfig { scrollback, ..TermConfig::default() }, Arc::new(Replies(cell.clone())));
         let mode = term.shared_mode();
         Arc::new(Self {
             id: id.to_owned(),
@@ -222,10 +249,12 @@ impl SessionIo {
             pty: cell,
             first_size: Mutex::new(None),
             spawn_requested: AtomicBool::new(false),
+            urgent: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             last_output_ms: AtomicI64::new(0),
             detector: Mutex::new(AlertDetector::new(id, name)),
-            detector_active: AtomicBool::new(true),
+            detector_active: AtomicBool::new(claude),
+            claude,
             interacted: AtomicBool::new(false),
             addressed: AtomicBool::new(false),
             engine,
@@ -252,11 +281,19 @@ impl SessionIo {
         self.generation.fetch_add(1, Ordering::AcqRel);
     }
 
-    /// Asks the engine to start the PTY (once).
+    /// Changes whenever the visible content may have changed (output, resize).
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    /// A pane shows it: asks the engine to start the PTY (once). Already asked (a background
+    /// start waiting its turn in the spawn gate): it is promoted instead (once).
     pub(crate) fn request_spawn(&self) {
+        let (id, instance) = (self.id.clone(), self.instance);
         if !self.spawn_requested.swap(true, Ordering::AcqRel) {
-            let (id, instance) = (self.id.clone(), self.instance);
-            self.engine.post(Box::new(move |ctx| crate::lifecycle::start_spawn(ctx, &id, instance)));
+            self.engine.post(Box::new(move |ctx| crate::lifecycle::start_spawn(ctx, &id, instance, true)));
+        } else if !self.urgent.load(Ordering::Acquire) {
+            self.engine.post(Box::new(move |ctx| crate::lifecycle::promote_spawn(ctx, &id, instance)));
         }
     }
 
@@ -305,13 +342,25 @@ impl SessionIo {
                 ix.feed(&io.id, bytes);
             }
             // Non-blocking too: the ring drops its oldest bytes, and no subscriber is waited for.
-            let end = io.output.feed(bytes);
-            let events = {
+            // Subscribers (remote streams) send only what the emulator has consumed: they are
+            // nudged after each slice's offset below, not now, so they never wake to wait.
+            let end = io.output.feed_quiet(bytes);
+            // Parsed in slices, the lock released between them, so a pane's try_lock gets a turn
+            // while a burst streams in. Each slice moves the offset to where the grid has got, and
+            // wakes the streams (they send only bytes below that offset). The generation moves
+            // once, after the last slice: a pane that reuses its frame until it moves never draws
+            // a TUI's frame half redrawn from a read cut mid-way.
+            let mut events = Vec::new();
+            let mut left = bytes.len();
+            for piece in bytes.chunks(ADVANCE_SLICE) {
+                left -= piece.len();
                 let mut t = io.lock_terminal();
-                t.advance(bytes);
-                io.term_offset.store(end, Ordering::Release);
-                t.take_events()
-            };
+                t.advance(piece);
+                io.term_offset.store(end.saturating_sub(left as u64), Ordering::Release);
+                events.extend(t.take_events());
+                drop(t);
+                io.output.nudge();
+            }
             io.bump();
             if io.detector_active.load(Ordering::Acquire) {
                 io.detector().feed(&String::from_utf8_lossy(bytes), now);
@@ -329,6 +378,9 @@ impl SessionIo {
 
 /// How many size changes a session remembers for stream resume.
 const RESIZE_LOG_CAP: usize = 64;
+
+/// The most PTY output parsed under one hold of the terminal lock.
+const ADVANCE_SLICE: usize = 16 * 1024;
 
 /// One size change of a terminal: from output offset `offset` on, the grid is `cols` x `rows`.
 /// `seq` counts the changes of this run, from 1.
@@ -487,10 +539,12 @@ impl TerminalHandle {
         let mut t = self.0.lock_terminal();
         t.flush_sync_if_due(Instant::now() + std::time::Duration::from_secs(3600));
         let size = t.size();
-        let vt = csm_term::replay::serialize(&mut t, history);
+        let snap = csm_term::replay::snapshot(&mut t, history);
         let offset = self.0.term_offset.load(Ordering::Acquire);
         let resize_seq = self.0.resizes.lock().unwrap_or_else(PoisonError::into_inner).last_seq;
         drop(t);
+        // Written out as VT bytes with the lock released: the reader thread is not held up.
+        let vt = csm_term::replay::render(&snap);
         AttachSnapshot { instance: self.0.instance, cols: size.cols, rows: size.rows, offset, resize_seq, vt }
     }
 
@@ -563,7 +617,15 @@ impl TerminalHandle {
     fn scroll_to_bottom(&self) {
         // try_lock: never wait for the reader thread on the UI thread for a cosmetic scroll.
         if let Ok(mut t) = self.0.terminal.try_lock() {
+            let before = t.generation();
             t.scroll_to_bottom();
+            let moved = t.generation() != before;
+            drop(t);
+            // The view was scrolled up: panes that reuse their last frame while the generation
+            // holds must draw the bottom now, not when the program next prints.
+            if moved {
+                self.0.bump();
+            }
         }
     }
 }
@@ -577,5 +639,70 @@ impl std::fmt::Debug for TerminalHandle {
 impl PartialEq for TerminalHandle {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only a Claude session's output feeds the screen heuristic (the only one ever judged).
+    #[test]
+    fn only_a_claude_run_feeds_the_heuristic() {
+        let engine = Engine::start(crate::state::State::default(), vec![]).unwrap();
+        for claude in [false, true] {
+            let io = SessionIo::new("s1", "s", 1, GridSize::new(80, 24), engine.clone(), None, claude, 1000);
+            let mut sink = io.sink();
+            sink(b"Do you want to proceed?\r\n");
+            assert_eq!(io.detector().deadline_ms().is_some(), claude, "claude={claude}");
+        }
+        engine.shutdown();
+    }
+
+    /// A burst is parsed in slices (the lock is free between them), and the grid ends where the
+    /// output does: the offset a stream resumes at matches the grid. The generation moves once.
+    #[test]
+    fn a_burst_is_parsed_in_slices_and_ends_at_its_offset() {
+        let engine = Engine::start(crate::state::State::default(), vec![]).unwrap();
+        let io = SessionIo::new("s1", "s", 1, GridSize::new(80, 24), engine.clone(), None, false, 1000);
+        let mut sink = io.sink();
+        let mut burst = Vec::new();
+        while burst.len() < 64 * 1024 {
+            burst.extend_from_slice(b"0123456789 abcdefghijklmnopqrstuvwxyz 0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ\r\n");
+        }
+        burst.extend_from_slice(b"the last line");
+        let before = io.generation();
+        sink(&burst);
+        let slices = burst.len().div_ceil(ADVANCE_SLICE) as u64;
+        assert!(slices >= 4);
+        assert_eq!(io.generation() - before, 1, "one bump per read, after its last slice: no half-drawn frame");
+        assert_eq!(io.term_offset.load(Ordering::Acquire), burst.len() as u64);
+        assert!(crate::screen::screen(&mut io.lock_terminal()).contains("the last line"));
+        engine.shutdown();
+    }
+
+    /// A keystroke or paste into a pane scrolled up into history brings it to the bottom, and the
+    /// generation moves so a pane reusing its last frame draws the bottom at once.
+    #[test]
+    fn typing_into_a_scrolled_up_pane_moves_the_generation() {
+        let engine = Engine::start(crate::state::State::default(), vec![]).unwrap();
+        let io = SessionIo::new("s1", "s", 1, GridSize::new(80, 24), engine.clone(), None, false, 1000);
+        let handle = TerminalHandle(io.clone());
+        let mut sink = io.sink();
+        for i in 0..100 {
+            sink(format!("line {i}\r\n").as_bytes());
+        }
+        io.lock_terminal().scroll(10);
+        let before = io.generation();
+        handle.paste("dropped file path");
+        assert!(io.generation() > before, "the paste scrolled the pane to the bottom");
+        let before = io.generation();
+        handle.send_key(AppAuthored(b"x".to_vec()));
+        assert_eq!(io.generation(), before, "already at the bottom: nothing to redraw");
+        io.lock_terminal().scroll(3);
+        let before = io.generation();
+        handle.send_key(AppAuthored(b"y".to_vec()));
+        assert!(io.generation() > before, "a keystroke scrolled the pane to the bottom");
+        engine.shutdown();
     }
 }

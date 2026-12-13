@@ -559,10 +559,67 @@ pub fn nest<'a>(ss: &[&'a SessionView]) -> Vec<SideItem<'a>> {
     out
 }
 
+/// One of [`nest`]'s items by position in the section's list, so it can be kept across frames.
+#[derive(Clone)]
+enum Nested {
+    Session { at: usize, nested: bool },
+    Repo { name: String, count: usize },
+}
+
+/// [`nest`] for a section, kept while the model and the section's sessions are the same (it builds
+/// several maps over the list; most frames change nothing).
+fn nest_kept<'a>(ctx: &egui::Context, model: &std::sync::Arc<UiModel>, ss: &[&'a SessionView]) -> Vec<SideItem<'a>> {
+    use std::hash::{Hash, Hasher};
+    // One entry for the sidebar: the model it was made for and each section's items by the hash
+    // of its session ids. A new model starts it over, so it never outgrows one model's sections.
+    type Kept = (std::sync::Weak<UiModel>, std::collections::HashMap<u64, std::sync::Arc<[Nested]>>);
+    let key = Id::new("sidebar-nest");
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for s in ss {
+        s.id.hash(&mut h);
+    }
+    let section = h.finish();
+    let back = |items: &[Nested]| -> Option<Vec<SideItem<'a>>> {
+        items
+            .iter()
+            .map(|n| match n {
+                Nested::Session { at, nested } => ss.get(*at).map(|s| SideItem::Session { s, nested: *nested }),
+                Nested::Repo { name, count } => Some(SideItem::Repo { name: name.clone(), count: *count }),
+            })
+            .collect()
+    };
+    let weak = std::sync::Arc::downgrade(model);
+    let kept: Option<std::sync::Arc<[Nested]>> =
+        ctx.data(|d| d.get_temp::<Kept>(key).filter(|(m, _)| std::sync::Weak::ptr_eq(m, &weak)).and_then(|(_, map)| map.get(&section).cloned()));
+    if let Some(out) = kept.as_deref().and_then(back) {
+        return out;
+    }
+    let out = nest(ss);
+    let at: std::collections::HashMap<*const SessionView, usize> = ss.iter().enumerate().map(|(i, s)| (*s as *const SessionView, i)).collect();
+    let items: Option<std::sync::Arc<[Nested]>> = out
+        .iter()
+        .map(|i| match i {
+            SideItem::Session { s, nested } => at.get(&(*s as *const SessionView)).map(|&at| Nested::Session { at, nested: *nested }),
+            SideItem::Repo { name, count } => Some(Nested::Repo { name: name.clone(), count: *count }),
+        })
+        .collect();
+    if let Some(items) = items {
+        ctx.data_mut(|d| {
+            let k = d.get_temp_mut_or_default::<Kept>(key);
+            if !std::sync::Weak::ptr_eq(&k.0, &weak) {
+                *k = (weak, std::collections::HashMap::new());
+            }
+            k.1.insert(section, items);
+        });
+    }
+    out
+}
+
 /// A section's rows: sessions (worktrees nested) and the light repo headers, each recorded for
 /// the drop resolver.
 fn section_rows(ui: &mut Ui, app: &mut CsmApp, ss: &[&SessionView], rows: &mut Vec<SidebarRow>, actions: &mut Vec<Action>) {
-    for item in nest(ss) {
+    let model = app.model.clone();
+    for item in nest_kept(ui.ctx(), &model, ss) {
         match item {
             SideItem::Session { s, nested } => {
                 let r = row_at(ui, app, s, nested, actions);
@@ -1091,6 +1148,13 @@ fn row_at(ui: &mut Ui, app: &mut CsmApp, s: &SessionView, nested: bool, actions:
     if toggle {
         actions.push(Action::SelectToggle(s.id.clone()));
     }
+    // Scrolled out of the list: nothing to paint. The row keeps its id, its keys, its label for
+    // screen readers and its place for a drop (recorded by the caller from the rect).
+    if !ui.is_rect_visible(rect) && !inline_is(app, &InlineTarget::Session(s.id.clone())) {
+        resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, picked, format!("Session: {}", s.name)));
+        row_clicks(ui, app, s, &resp, rect, actions);
+        return resp;
+    }
     let indent = if nested { space::LG - space::XXS } else { 0.0 };
     let cy = rect.min.y + size::ROW / 2.0;
     let stripe = Rect::from_center_size(pos2(rect.min.x + space::SM + indent + size::STRIPE / 2.0, cy), vec2(size::STRIPE, icon::MD));
@@ -1166,24 +1230,42 @@ fn row_at(ui: &mut Ui, app: &mut CsmApp, s: &SessionView, nested: bool, actions:
             rect.max.x - lr.max.x - space::SM,
         );
     }
-    let label = format!("Session: {}", s.name);
-    resp.widget_info(move || WidgetInfo::selected(WidgetType::Button, true, picked, label.clone()));
-    let tip = if asleep {
-        format!("{} · Asleep keeps the session, its group, notes and run commands. Click to wake.\nCtrl-click or Shift-click selects.", s.name)
+    resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, picked, format!("Session: {}", s.name)));
+    // The tooltip's text is built only while it shows (every row, every frame, it was not cheap).
+    let tip = || {
+        let tip = if asleep {
+            format!("{} · Asleep keeps the session, its group, notes and run commands. Click to wake.\nCtrl-click or Shift-click selects.", s.name)
+        } else {
+            format!(
+                "{} · {}\n{}\nDrag onto a group tab or header to move it; F2 renames. Ctrl-click or Shift-click selects.",
+                s.name,
+                s.status_text(),
+                s.folder
+            )
+        };
+        let tip = match chip.filter(|_| s.is_claude()) {
+            Some(c) => format!("{tip}\n{}", super::usage::chip_tooltip(c)),
+            None => tip,
+        };
+        crate::keys::os_label(&tip).into_owned()
+    };
+    let resp = if app.ui.drags.row.is_some() {
+        resp
     } else {
-        format!(
-            "{} · {}\n{}\nDrag onto a group tab or header to move it; F2 renames. Ctrl-click or Shift-click selects.",
-            s.name,
-            s.status_text(),
-            s.folder
-        )
+        // As `on_hover_text` lays it out, with the text made on demand.
+        resp.on_hover_ui(|ui| {
+            ui.set_max_width(ui.spacing().tooltip_width);
+            ui.add(egui::Label::new(tip()));
+        })
+        .on_hover_cursor(CursorIcon::PointingHand)
     };
-    let tip = match chip.filter(|_| s.is_claude()) {
-        Some(c) => format!("{tip}\n{}", super::usage::chip_tooltip(c)),
-        None => tip,
-    };
-    let tip = crate::keys::os_label(&tip).into_owned();
-    let resp = if app.ui.drags.row.is_some() { resp } else { resp.on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand) };
+    row_clicks(ui, app, s, &resp, rect, actions);
+    resp
+}
+
+/// A session row's clicks and Enter: focus it, or with Ctrl/Shift change the multi-selection;
+/// a right-click opens its menu.
+fn row_clicks(ui: &Ui, app: &mut CsmApp, s: &SessionView, resp: &egui::Response, rect: Rect, actions: &mut Vec<Action>) {
     if resp.clicked() {
         // Ctrl/Shift drive the multi-selection instead of focusing (C# MouseLeftButtonDown).
         // The modifiers the release carried (the frame's latest state may already be cleared).
@@ -1212,7 +1294,6 @@ fn row_at(ui: &mut Ui, app: &mut CsmApp, s: &SessionView, nested: bool, actions:
         let at = ui.ctx().pointer_latest_pos().unwrap_or(rect.right_top());
         actions.push(Action::OpenMenu(Menu::Row { session: s.id.clone(), at }));
     }
-    resp
 }
 
 /// The small `SSH` / `WSL` / command badge (`.kb`).
@@ -1280,6 +1361,15 @@ mod tests {
         // Without the main checkout in the section (another group): a header instead.
         let refs: Vec<&SessionView> = all.iter().filter(|x| x.id != "main").collect();
         assert_eq!(shape(&nest(&refs)), ["[Repo (2)]", "  wt1", "  wt2", "other", "[Lib (2)]", "  x1", "  x2"]);
+
+        // Kept across frames for the same model: the same items, and a section's own list.
+        let ctx = egui::Context::default();
+        let model = std::sync::Arc::new(UiModel::default());
+        let full: Vec<&SessionView> = all.iter().collect();
+        for _ in 0..2 {
+            assert_eq!(shape(&nest_kept(&ctx, &model, &full)), shape(&nest(&full)));
+            assert_eq!(shape(&nest_kept(&ctx, &model, &refs)), ["[Repo (2)]", "  wt1", "  wt2", "other", "[Lib (2)]", "  x1", "  x2"]);
+        }
     }
 
     #[test]

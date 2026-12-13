@@ -53,6 +53,18 @@ pub fn strip_ansi(raw: &str) -> String {
     }
 }
 
+/// The last line of `raw` that is not blank once its escape sequences are removed, trimmed:
+/// `strip_ansi(raw)` split at `\n`, the last non-blank piece. No sequence the pattern removes
+/// spans a `\n` (an OSC's `.` stops at one), so each line is stripped on its own, from the end,
+/// and only until one has text: a chunk costs its last lines, not all of it.
+fn last_non_blank_line(raw: &str) -> Option<String> {
+    raw.rsplit('\n').find_map(|line| {
+        let clean = strip_ansi(line);
+        let t = clean.trim();
+        (!t.is_empty()).then(|| t.to_owned())
+    })
+}
+
 fn matches(re: &LazyLock<Option<Regex>>, text: &str) -> bool {
     re.as_ref().is_some_and(|r| r.is_match(text))
 }
@@ -122,12 +134,8 @@ impl AlertDetector {
         if self.stood_down {
             return;
         }
-        let clean = strip_ansi(raw_output);
-        for line in clean.split('\n').filter(|l| !l.is_empty()) {
-            let trimmed = line.trim();
-            if !trimmed.is_empty() {
-                self.last_line = trimmed.to_owned();
-            }
+        if let Some(line) = last_non_blank_line(raw_output) {
+            self.last_line = line;
         }
         self.deadline_ms = Some(now_ms.saturating_add(IDLE_MS));
     }
@@ -186,6 +194,83 @@ impl AlertDetector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What `feed` kept before it read from the end: strip the whole chunk, keep the last line.
+    fn last_line_whole(raw: &str) -> Option<String> {
+        let mut last = None;
+        for line in strip_ansi(raw).split('\n').filter(|l| !l.is_empty()) {
+            let t = line.trim();
+            if !t.is_empty() {
+                last = Some(t.to_owned());
+            }
+        }
+        last
+    }
+
+    /// Chunks built from pieces that stress the line split: escape sequences (complete, cut,
+    /// OSC with either terminator, cursor moves that leave a space), CR/LF, blanks, text.
+    fn chunks() -> Vec<String> {
+        let pieces = [
+            "Do you want",
+            "\x1b[C",
+            "to proceed?",
+            "\r\n",
+            "\n",
+            "   ",
+            "\x1b]0;title\x07",
+            "\x1b]0;half",
+            "\x1b\\",
+            "\x1b[2K",
+            "\x1b[?25l",
+            "\u{276f} ",
+            "\x1b=",
+            "\t",
+            "é",
+            "\x1b]8;;http://x\x1b\\link\x1b]8;;\x1b\\",
+            "\x1b[",
+            "",
+        ];
+        let mut out = Vec::new();
+        let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+        for _ in 0..4000 {
+            let mut c = String::new();
+            for _ in 0..(seed % 12) {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                c.push_str(pieces[(seed % pieces.len() as u64) as usize]);
+            }
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            out.push(c);
+        }
+        out
+    }
+
+    #[test]
+    fn the_last_line_read_from_the_end_is_the_one_the_whole_chunk_gives() {
+        for c in chunks() {
+            assert_eq!(last_non_blank_line(&c), last_line_whole(&c), "{c:?}");
+        }
+    }
+
+    /// `cargo test -p csm-core --release last_line_bench -- --ignored --nocapture`
+    #[test]
+    #[ignore = "timing, release mode"]
+    fn last_line_bench() {
+        let chunk = "\x1b[32mcompiling crate number 12345\x1b[0m with some more text on the line\r\n".repeat(64 * 1024 / 70);
+        let n = 200;
+        let t = std::time::Instant::now();
+        for _ in 0..n {
+            std::hint::black_box(last_line_whole(std::hint::black_box(&chunk)));
+        }
+        let whole = t.elapsed();
+        let t = std::time::Instant::now();
+        for _ in 0..n {
+            std::hint::black_box(last_non_blank_line(std::hint::black_box(&chunk)));
+        }
+        let tail = t.elapsed();
+        eprintln!("{n} feeds of a {} byte chunk: whole chunk {whole:?}, from the end {tail:?}", chunk.len());
+    }
 
     const ESC: &str = "\x1b";
     const BEL: &str = "\x07";

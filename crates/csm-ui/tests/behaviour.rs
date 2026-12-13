@@ -886,6 +886,63 @@ fn an_idle_window_does_not_repaint() {
     assert!(d >= std::time::Duration::from_millis(50) && d < std::time::Duration::from_secs(1), "spinner cadence: {d:?}");
 }
 
+/// The engine's port, always with a call out: `wakes` says whether it wakes the window itself.
+struct AlwaysBusy {
+    inner: csm_ui::EnginePort,
+    wakes: bool,
+}
+
+impl csm_ui::backend::ToolPort for AlwaysBusy {
+    fn submit(&mut self, id: &str, params: serde_json::Value) {
+        self.inner.submit(id, params);
+    }
+    fn poll(&mut self) -> (Vec<(csm_ui::backend::Call, csm_engine::Reply)>, Vec<csm_engine::Event>) {
+        self.inner.poll()
+    }
+    fn busy(&self) -> bool {
+        true
+    }
+    fn wake_on_reply(&mut self, ctx: &egui::Context) -> bool {
+        self.wakes && self.inner.wake_on_reply(ctx)
+    }
+    fn submitted(&self) -> &[csm_ui::backend::Call] {
+        self.inner.submitted()
+    }
+    fn tools(&self) -> std::sync::Arc<[csm_ui::backend::ToolInfo]> {
+        self.inner.tools()
+    }
+}
+
+#[test]
+fn a_call_out_does_not_repaint_every_frame_when_the_port_wakes_the_window() {
+    let idle = || {
+        let mut b = backend(ThemeKind::Mocha);
+        for s in &mut b.model_mut().sessions {
+            if matches!(s.status, csm_ui::model::Status::Working | csm_ui::model::Status::Starting) {
+                s.status = csm_ui::model::Status::Idle;
+                s.progress = None;
+            }
+        }
+        b.publish();
+        b
+    };
+    let delay_with = |wakes: bool| {
+        let mut app = app_with(idle());
+        let port = AlwaysBusy { inner: csm_ui::EnginePort::new(csm_ui::demo_engine().unwrap()), wakes };
+        app.dispatch = Box::new(port);
+        let mut h = harness(app);
+        for _ in 0..20 {
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        h.output().viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.repaint_delay).unwrap()
+    };
+    // The engine's port wakes the window when a reply comes: no frame per vsync while waiting.
+    assert_eq!(delay_with(true), std::time::Duration::MAX);
+    // A port that cannot (a remote window's) is still polled every frame while busy.
+    assert_eq!(delay_with(false), std::time::Duration::ZERO);
+}
+
 #[test]
 fn the_wsl_fields_ask_for_the_installed_distributions_once() {
     let mut h = h();
@@ -960,11 +1017,13 @@ fn notification_toggles_decide_what_reaches_the_os() {
     assert_eq!(sent[0].session_id, quiet[1]);
     assert!(!sent[0].sound, "no sound unless asked for");
     assert!(sent[0].title.starts_with("CodeShellManager — "));
-    // Staying there is not news.
+    // Staying there is not news, and an unchanged model is not looked at again.
+    let passes = h.state().notifier_passes();
     for _ in 0..5 {
         h.step();
     }
     assert!(h.state_mut().take_notifications().is_empty());
+    assert_eq!(h.state().notifier_passes(), passes, "idle frames skip the notifier");
 
     // The sound follows its own toggle.
     click_far(&mut h, "Play a sound with notifications");
@@ -1088,4 +1147,18 @@ fn the_inspector_edge_drags_its_width_and_a_double_click_resets_it() {
     settle(&mut h);
     assert_eq!(last_call(&h), ("inspector_panel_set".to_string(), serde_json::json!({"reset": true})));
     assert_eq!(h.state().model.inspector_width, None);
+}
+
+#[test]
+fn a_finished_remote_access_resume_has_the_indicator_ask_again() {
+    // The indicator's start-up read usually runs before the resume worker set anything, and the
+    // page makes no calls while closed: the resume's end (whatever it found) must ask again.
+    let mut h = h();
+    let ctx = h.ctx.clone();
+    let asked = |h: &Harness<'static, csm_ui::CsmApp>| h.state().submitted().iter().filter(|c| c.id == "peer_status").count();
+    let before = asked(&h);
+    h.state_mut().remote_access_resumed(&ctx, None);
+    assert_eq!(asked(&h), before + 1, "a resume that started nothing still refreshes the indicator");
+    h.state_mut().remote_access_resumed(&ctx, Some("Remote access resumed: 1 device, listening on 127.0.0.1:47300.".into()));
+    assert_eq!(asked(&h), before + 2);
 }

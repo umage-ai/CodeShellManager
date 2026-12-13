@@ -423,6 +423,8 @@ impl Engine {
 
 /// How often the engine wakes with nothing to do (fallback starts, waits, heuristics, saves).
 const TICK: Duration = Duration::from_millis(100);
+/// The most queued messages handled before the snapshot is published.
+const MAX_BATCH: usize = 64;
 
 fn run_loop(engine: Engine, mut state: State, rx: Receiver<Msg>, ready: Sender<()>) {
     ON_ENGINE_THREAD.with(|f| f.set(true));
@@ -437,23 +439,36 @@ fn run_loop(engine: Engine, mut state: State, rx: Receiver<Msg>, ready: Sender<(
     state.rt.dirty = true;
     crate::lifecycle::after_step(&mut state, &engine);
     let _ = ready.send(());
-    loop {
-        let msg = match rx.recv_timeout(TICK) {
+    let mut last_tick: Option<Instant> = None;
+    'run: loop {
+        // Sleep until the next tick is due, or a message comes.
+        let wait = last_tick.map_or(Duration::ZERO, |t| TICK.saturating_sub(t.elapsed()));
+        let mut msg = match rx.recv_timeout(wait) {
             Ok(m) => Some(m),
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => break,
         };
         expire(&mut pending, &engine.events);
-        {
+        // The scheduled work runs once per TICK, however many messages arrive.
+        if last_tick.is_none_or(|t| t.elapsed() >= TICK) {
+            last_tick = Some(Instant::now());
             let mut c = ctx(&mut state, &Caller::Ui, &engine, None);
             if catch_unwind(AssertUnwindSafe(|| crate::lifecycle::tick(&mut c))).is_err() {
                 engine.events.emit(Event::Error { message: "A scheduled task failed unexpectedly.".into() });
             }
         }
-        if let Some(msg) = msg
-            && !handle(msg, &engine, &mut state, &mut pending, &mut next_id)
-        {
-            break;
+        // Messages already queued are handled together and published once (a burst of output
+        // events from many sessions is one snapshot, not one each). A tool call still publishes
+        // before it answers (`run_tool`).
+        let mut handled = 0;
+        while let Some(m) = msg.take() {
+            if !handle(m, &engine, &mut state, &mut pending, &mut next_id) {
+                break 'run;
+            }
+            handled += 1;
+            if handled < MAX_BATCH {
+                msg = rx.try_recv().ok();
+            }
         }
         crate::lifecycle::after_step(&mut state, &engine);
     }
@@ -984,6 +999,32 @@ mod tests {
             input_schema: empty_schema,
             run: boom,
         }
+    }
+
+    /// Queued messages are published together: a burst of 1,000 changes is a few snapshots, not
+    /// 1,000 (the snapshot version counts builds).
+    #[test]
+    fn a_burst_of_messages_builds_few_snapshots() {
+        let e = Engine::start(State::default(), vec![sensitive()]).unwrap();
+        let (release, gate) = mpsc::channel::<()>();
+        e.post(Box::new(move |_| {
+            let _ = gate.recv_timeout(Duration::from_secs(10));
+        }));
+        let before = e.view().version;
+        for _ in 0..1000 {
+            e.post(Box::new(|ctx| ctx.state.touch()));
+        }
+        let (done, finished) = mpsc::channel::<()>();
+        e.post(Box::new(move |_| {
+            let _ = done.send(());
+        }));
+        release.send(()).unwrap();
+        finished.recv_timeout(Duration::from_secs(10)).unwrap();
+        e.call(Caller::Ui, "test_send", Value::Null).unwrap();
+        let builds = e.view().version - before;
+        eprintln!("1000 queued changes: {builds} snapshot builds");
+        assert!(builds <= 1000 / MAX_BATCH as u64 + 5, "{builds}");
+        e.shutdown();
     }
 
     #[test]

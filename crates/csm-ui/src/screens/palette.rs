@@ -112,7 +112,9 @@ const LAYOUT_ROWS: [(&str, &str); 6] = [
 /// `hidden` drops tools that are offered but should not be listed now (the Claude usage tools
 /// while that add-on is off).
 fn tool_rows(port: &dyn ToolPort, query: &str, commands_only: bool, keymap: &Keymap, hidden: &dyn Fn(&str) -> bool) -> Vec<PalRow> {
-    let tools: Vec<ToolInfo> = port.tools().iter().filter(|t| !hidden(&t.id)).cloned().collect();
+    // By reference: the list (with every input schema) is shared, never copied per frame.
+    let all = port.tools();
+    let tools: Vec<&ToolInfo> = all.iter().filter(|t| !hidden(&t.id)).collect();
     let row = |t: &ToolInfo, idx: Vec<usize>| PalRow::Tool {
         id: t.id.clone(),
         title: t.title.clone(),
@@ -381,7 +383,9 @@ pub const USAGE_ADDON_TOOLS: [&str; 3] = ["usage_report", "usage_session", "usag
 fn palette(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) {
     scrim(ctx, "palette-scrim", actions);
     // Keys first (the text field must not see arrows/enter).
-    let n = rows(app, &app.ui.palette.query).len();
+    // Once a frame: the keys below change the selection, not the rows.
+    let list = rows(app, &app.ui.palette.query);
+    let n = list.len();
     let (down, up, enter) = ctx.input_mut(|i| {
         (i.consume_key(Modifiers::NONE, Key::ArrowDown), i.consume_key(Modifiers::NONE, Key::ArrowUp), i.consume_key(Modifiers::NONE, Key::Enter))
     });
@@ -395,7 +399,6 @@ fn palette(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) {
             app.ui.palette.scroll_to_sel = true;
         }
     }
-    let list = rows(app, &app.ui.palette.query);
     if enter && let Some(r) = list.get(app.ui.palette.sel.min(list.len().saturating_sub(1))) {
         actions.extend(activate(app, r));
         return;

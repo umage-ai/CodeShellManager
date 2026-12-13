@@ -297,6 +297,11 @@ pub struct AppSettings {
     /// when changed from the default.
     #[serde(skip_serializing_if = "is_default_quit_concurrency")]
     pub quit_claude_concurrency: i32,
+    /// How many lines of scrollback each session's terminal keeps (500 to 100000). A session uses
+    /// it from its next start; a running one keeps the scrollback it started with. Written only
+    /// when changed from the default.
+    #[serde(skip_serializing_if = "is_default_scrollback")]
+    pub terminal_scrollback_lines: i32,
     /// A selection copied from a Claude Code pane is cleaned up: Claude's markers, frames and
     /// indentation go and the lines it wrapped are joined again (Alt while copying gives the raw
     /// text). On by default; written only when turned off.
@@ -347,11 +352,26 @@ pub const DEFAULT_QUIT_CLAUDE_CONCURRENCY: i32 = 4;
 /// The range `QuitClaudeConcurrency` accepts; a stored value outside it is clamped when used.
 pub const QUIT_CLAUDE_CONCURRENCY_RANGE: std::ops::RangeInclusive<i32> = 1..=8;
 
+/// `TerminalScrollbackLines` by default. A busy session's full scrollback costs its rows times its
+/// width times 24 bytes a cell: about 50 MB at 200 columns.
+pub const DEFAULT_SCROLLBACK_LINES: i32 = 10_000;
+/// The range `TerminalScrollbackLines` accepts; a stored value outside it is clamped when used.
+pub const SCROLLBACK_LINES_RANGE: std::ops::RangeInclusive<i32> = 500..=100_000;
+
+fn is_default_scrollback(v: &i32) -> bool {
+    *v == DEFAULT_SCROLLBACK_LINES
+}
+
 fn is_default_quit_concurrency(v: &i32) -> bool {
     *v == DEFAULT_QUIT_CLAUDE_CONCURRENCY
 }
 
 impl AppSettings {
+    /// The scrollback a new terminal keeps, in lines, clamped to [`SCROLLBACK_LINES_RANGE`].
+    pub fn scrollback_lines(&self) -> usize {
+        usize::try_from(self.terminal_scrollback_lines.clamp(*SCROLLBACK_LINES_RANGE.start(), *SCROLLBACK_LINES_RANGE.end())).unwrap_or(10_000)
+    }
+
     /// How many Claude sessions a quit closes at once, clamped to 1..=8.
     pub fn quit_slots(&self) -> usize {
         usize::try_from(self.quit_claude_concurrency.clamp(*QUIT_CLAUDE_CONCURRENCY_RANGE.start(), *QUIT_CLAUDE_CONCURRENCY_RANGE.end())).unwrap_or(1)
@@ -465,6 +485,7 @@ impl Default for AppSettings {
             index_max_mb: DEFAULT_INDEX_MAX_MB,
             claude_usage_retention_days: DEFAULT_USAGE_RETENTION_DAYS,
             quit_claude_concurrency: DEFAULT_QUIT_CLAUDE_CONCURRENCY,
+            terminal_scrollback_lines: DEFAULT_SCROLLBACK_LINES,
         }
     }
 }

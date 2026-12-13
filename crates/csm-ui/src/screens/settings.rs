@@ -426,7 +426,8 @@ fn updates(ui: &mut Ui, app: &CsmApp, actions: &mut Vec<Action>) {
 }
 
 /// Settings › General › Storage: the search index's limits (`IndexMaxMb`,
-/// `ClaudeUsageRetentionDays`) and "Clean up now" (`storage_clean`). The engine also cleans up on
+/// `ClaudeUsageRetentionDays`), the scrollback new terminals keep (`TerminalScrollbackLines`) and
+/// "Clean up now" (`storage_clean`). The engine also cleans up on
 /// its own every hour; `storage_info` reports the sizes (shown as a toast).
 fn storage(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     section(ui, "Storage");
@@ -434,6 +435,8 @@ fn storage(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     caption(ui, "Terminal output is kept for search up to this size in total; the oldest lines go first. A closed session's output is removed 30 days after it was last seen.");
     number_setting(ui, app, "ClaudeUsageRetentionDays", "Keep Claude usage for", 0..=3650, "days", actions);
     caption(ui, "Older Claude usage rows are removed (0 keeps them all).");
+    number_setting(ui, app, "TerminalScrollbackLines", "Scrollback per session", 500..=100_000, "lines", actions);
+    caption(ui, "How far back each terminal can scroll, kept in memory. A session uses a new value from its next start.");
     ui.horizontal(|ui| {
         if widgets::button(ui, ButtonKind::Secondary, Some("eraser"), "Clean up now", None).clicked() {
             actions.push(Action::Tool("storage_clean", json!({})));

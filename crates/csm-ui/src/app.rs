@@ -678,6 +678,13 @@ pub struct UiState {
     pub pane_tree: Option<crate::model::SplitNode>,
     /// The sessions whose panes this frame draws (`Backend::show_panes` gets them at the frame's end).
     pub shown_panes: Vec<SessionId>,
+    /// Other sessions whose screens this frame read (the Board's cards, torn-off groups), and the
+    /// run outputs the Runs tab showed: with `shown_panes`, `Backend::watch_output` at the frame's end.
+    pub watched_screens: Vec<SessionId>,
+    pub shown_runs: Vec<(SessionId, String)>,
+    /// The tool port wakes the window when a reply comes (`ToolPort::wake_on_reply`): no repaint
+    /// per frame while calls are out.
+    pub replies_wake: bool,
     /// The last active session seen, to move keyboard focus when it changes.
     pub last_active: Option<SessionId>,
     pub settings: SettingsState,
@@ -998,6 +1005,16 @@ impl CsmApp {
 
     pub fn toast(&mut self, ctx: &egui::Context, text: impl Into<String>) {
         self.push_toast(ctx, text.into(), false);
+    }
+
+    /// The host replayed the saved remote-access choice on its worker (`notice` is what it says
+    /// when it started something). Whatever the outcome, the title bar's indicator asks again: its
+    /// first `peer_status` usually ran before the resume had set anything, and answered off.
+    pub fn remote_access_resumed(&mut self, ctx: &egui::Context, notice: Option<String>) {
+        if let Some(n) = notice {
+            self.toast(ctx, n);
+        }
+        self.dispatch.submit("peer_status", json!({}));
     }
 
     /// A toast that says something failed, and why: drawn as an error, and it stays longer.
@@ -1493,7 +1510,8 @@ impl CsmApp {
         let n = self.backend.tick(ctx);
         self.notices(ctx, n);
         self.model = self.backend.model();
-        if self.dispatch.busy() {
+        self.ui.replies_wake = self.dispatch.wake_on_reply(ctx);
+        if self.dispatch.busy() && !self.ui.replies_wake {
             ctx.request_repaint();
         }
     }
@@ -1600,6 +1618,16 @@ impl CsmApp {
             if let Some(atlas) = host.renderer.atlas.as_mut() {
                 atlas.clear();
             }
+        }
+        // Emoji, symbol and CJK fallbacks load on a worker from the first frame on; when they
+        // arrive every terminal is drawn again with them.
+        if host.renderer.fonts.poll_fallbacks() {
+            if let Some(atlas) = host.renderer.atlas.as_mut() {
+                atlas.clear();
+            }
+            ctx.request_repaint();
+        } else if host.renderer.fonts.fallbacks_pending() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         true
     }
@@ -3028,6 +3056,13 @@ impl CsmApp {
         let shown = std::mem::take(&mut self.ui.shown_panes);
         let active = self.model.active.clone();
         self.backend.show_panes(&shown, active.as_deref());
+        // …and every screen this frame read, so output elsewhere does not repaint the window.
+        let mut watched = shown;
+        watched.append(&mut self.ui.watched_screens);
+        watched.sort_unstable();
+        watched.dedup();
+        let runs = std::mem::take(&mut self.ui.shown_runs);
+        self.backend.watch_output(&watched, &runs);
 
         // The keyboard focus ring, round the region that has it (none for a mouse user).
         if let Some(r) = self.ui.region
@@ -3055,7 +3090,8 @@ impl CsmApp {
         for a in actions {
             self.run(&ctx, a);
         }
-        if self.dispatch.busy() {
+        // A port that wakes the window when a reply comes needs no frame per vsync while calls are out.
+        if self.dispatch.busy() && !self.ui.replies_wake {
             ctx.request_repaint();
         }
     }

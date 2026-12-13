@@ -370,8 +370,15 @@ pub fn workspace(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     // The Board draws cards instead of panes.
     if layout.mode == LayoutMode::Board {
         let backend = &app.backend;
-        let last = |id: &str| backend.terminal(id).and_then(|src| super::board::screen_line(src.as_ref()));
+        let read = std::cell::RefCell::new(Vec::new());
+        let ctx = ui.ctx().clone();
+        let last = |id: &str| {
+            read.borrow_mut().push(id.to_string());
+            backend.terminal(id).and_then(|src| super::board::screen_line(&ctx, id, src.as_ref()))
+        };
         super::board::show(ui, inner, &model, &scope, &last, actions);
+        // The cards' "doing now" lines follow these screens' output.
+        app.ui.watched_screens.extend(read.into_inner());
         return;
     }
     // Minimized panes get a strip under the canvas, a chip each.
@@ -1811,6 +1818,11 @@ pub fn torn_windows(ctx: &egui::Context, app: &mut CsmApp) {
     }
     app.ui.shown_panes.extend(panes.iter().map(|(id, _)| id.clone()));
     let groups: Vec<String> = model.groups.iter().filter(|g| g.torn_off).map(|g| g.id.clone()).collect();
+    // A torn-off group's window draws its live sessions (panes or Board cards) in its own pass.
+    for g in &groups {
+        let scope = Scope::Group(g.clone());
+        app.ui.watched_screens.extend(model.scope_sessions(&scope).into_iter().filter(|s| s.status.is_live()).map(|s| s.id.clone()));
+    }
     let state = torn_state(ctx);
     {
         // A window that closed forgets its tracker, so tearing it off again restores its bounds.
@@ -1924,7 +1936,8 @@ fn group_window(
     let inner = area.shrink(space::PANE_GAP);
     // A group whose layout is the Board takes its Board along.
     if model.layout(&scope).mode == LayoutMode::Board {
-        let last = |id: &str| sources.get(id).and_then(|src| super::board::screen_line(src.as_ref()));
+        let ctx = ui.ctx().clone();
+        let last = |id: &str| sources.get(id).and_then(|src| super::board::screen_line(&ctx, id, src.as_ref()));
         super::board::show(ui, inner, model, &scope, &last, out);
         return;
     }

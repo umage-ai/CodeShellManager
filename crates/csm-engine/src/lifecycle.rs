@@ -15,7 +15,7 @@
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -157,6 +157,9 @@ fn restore_sessions(ctx: &mut Ctx<'_>, ids: &[String]) {
         match outcome {
             Ok(()) => {
                 ctx.state.rt.restore_pending.insert(id.clone());
+                if let Some(rt) = ctx.state.rt.sessions.get_mut(id) {
+                    rt.background = true;
+                }
             }
             Err(msg) => {
                 log::info!("restore: {id} not started: {msg}");
@@ -209,7 +212,7 @@ pub(crate) fn tick(ctx: &mut Ctx<'_>) {
         .map(|(id, rt)| (id.clone(), rt.io.instance))
         .collect();
     for (id, instance) in due {
-        start_spawn(ctx, &id, instance);
+        start_spawn(ctx, &id, instance, false);
     }
 
     // The screen heuristic, for Claude sessions that don't report their status. A plain shell
@@ -257,10 +260,11 @@ pub(crate) fn tick(ctx: &mut Ctx<'_>) {
         .map(|s| s.id.clone())
         .collect();
     for id in unruled {
-        if let Some(rt) = ctx.state.rt.sessions.get_mut(&id)
-            && rt.addon_status.take().is_some()
-        {
-            ctx.state.rt.dirty = true;
+        if let Some(rt) = ctx.state.rt.sessions.get_mut(&id) {
+            rt.addon_seen = None;
+            if rt.addon_status.take().is_some() {
+                ctx.state.rt.dirty = true;
+            }
         }
     }
     for (id, rules) in rules_for {
@@ -270,28 +274,28 @@ pub(crate) fn tick(ctx: &mut Ctx<'_>) {
             continue;
         }
         rt.addon_checked_ms = now_ms;
-        let io = rt.io.clone();
-        let instance = io.instance;
-        let engine = ctx.engine.clone();
+        // Nothing was drawn since the last read with these rules: it would say the same.
+        let generation = rt.io.generation();
+        if rt.addon_seen.as_ref().is_some_and(|(g, r)| *g == generation && *r == rules) {
+            continue;
+        }
+        rt.addon_seen = Some((generation, rules.clone()));
         let busy = rt.addon_busy.clone();
         busy.store(true, Ordering::Release);
-        let worker_busy = busy.clone();
-        let spawned = std::thread::Builder::new().name("csm-addon-status".into()).spawn(move || {
-            let text = crate::screen::screen(&mut io.lock_terminal());
-            let status = crate::addons::screen_status(&rules, &text);
-            worker_busy.store(false, Ordering::Release);
-            engine.post(Box::new(move |ctx: &mut Ctx<'_>| {
-                if let Some(rt) = ctx.state.rt.sessions.get_mut(&id)
-                    && rt.io.instance == instance
-                    && rt.addon_status != status
-                {
-                    rt.addon_status = status;
-                    ctx.state.rt.dirty = true;
+        let job = AddonRead { io: rt.io.clone(), rules, id: id.clone(), engine: ctx.engine.clone(), busy: busy.clone() };
+        let sent = match &ctx.state.rt.addon_status_worker {
+            Some(tx) => tx.send(job).map_err(|e| e.0),
+            None => Err(job),
+        };
+        if let Err(job) = sent {
+            // No worker yet (or it stopped): start one and hand it the read.
+            ctx.state.rt.addon_status_worker = start_addon_worker().and_then(|tx| tx.send(job).ok().map(|()| tx));
+            if ctx.state.rt.addon_status_worker.is_none() {
+                busy.store(false, Ordering::Release);
+                if let Some(rt) = ctx.state.rt.sessions.get_mut(&id) {
+                    rt.addon_seen = None;
                 }
-            }));
-        });
-        if spawned.is_err() {
-            busy.store(false, Ordering::Release);
+            }
         }
     }
 
@@ -319,6 +323,52 @@ pub(crate) fn tick(ctx: &mut Ctx<'_>) {
     if ctx.state.rt.tasks_save_due.is_some_and(|d| now >= d) {
         ctx.state.rt.tasks_save_due = None;
         save_tasks_now(ctx.state);
+    }
+}
+
+/// One screen read for a profile's status rules, for the status worker.
+pub(crate) struct AddonRead {
+    io: Arc<SessionIo>,
+    rules: Vec<csm_core::addons::StatusRule>,
+    id: String,
+    engine: Engine,
+    busy: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// The one thread that reads screens for profile status rules (it was a thread per read, per
+/// session, every second). It ends when the engine's state, which holds the sender, goes.
+fn start_addon_worker() -> Option<std::sync::mpsc::Sender<AddonRead>> {
+    let (tx, rx) = std::sync::mpsc::channel::<AddonRead>();
+    let spawned = thread::Builder::new().name("csm-addon-status".into()).spawn(move || {
+        for job in rx {
+            let AddonRead { io, rules, id, engine, busy } = job;
+            let instance = io.instance;
+            let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let text = crate::screen::screen(&mut io.lock_terminal());
+                crate::addons::screen_status(&rules, &text)
+            }));
+            busy.store(false, Ordering::Release);
+            let Ok(status) = read else {
+                log::warn!("add-on status: reading the screen of {id} failed");
+                continue;
+            };
+            engine.post(Box::new(move |ctx: &mut Ctx<'_>| {
+                if let Some(rt) = ctx.state.rt.sessions.get_mut(&id)
+                    && rt.io.instance == instance
+                    && rt.addon_status != status
+                {
+                    rt.addon_status = status;
+                    ctx.state.rt.dirty = true;
+                }
+            }));
+        }
+    });
+    match spawned {
+        Ok(_) => Some(tx),
+        Err(e) => {
+            log::warn!("add-on status: could not start the worker: {e}");
+            None
+        }
     }
 }
 
@@ -645,7 +695,9 @@ pub(crate) fn launch(ctx: &mut Ctx<'_>, id: &str, restoring: bool) -> Result<(),
         record_in_index(ix, &name, s);
     }
     let look = csm_core::look::Look::from_session(s);
-    let io = SessionIo::new(id, &name, ctx.state.rt.instance_seq, GridSize::new(cols, rows), ctx.engine.clone(), index);
+    let claude = crate::launch::is_claude_command(&s.command);
+    let scrollback = ctx.state.app.settings.scrollback_lines();
+    let io = SessionIo::new(id, &name, ctx.state.rt.instance_seq, GridSize::new(cols, rows), ctx.engine.clone(), index, claude, scrollback);
     if !look.is_empty() {
         crate::tools::look::apply_to_terminal(&mut io.lock_terminal(), &look);
     }
@@ -655,9 +707,12 @@ pub(crate) fn launch(ctx: &mut Ctx<'_>, id: &str, restoring: bool) -> Result<(),
     Ok(())
 }
 
-/// Starts the spawn worker (once per runtime). Called when the UI reported a size, or by the
-/// tick when the fallback deadline passed.
-pub(crate) fn start_spawn(ctx: &mut Ctx<'_>, id: &str, instance: u64) {
+/// Starts the spawn worker (once per runtime). Called when the UI reported a size (`shown`: a pane
+/// shows it), or by the tick when the fallback deadline passed. Only a background start (restore,
+/// reconnect) that no pane shows and that has not the focus waits its turn in the spawn gate:
+/// what the person started or looks at jumps the queue, and so does a waiting one the moment it is
+/// focused or a pane shows it ([`promote_spawn`]).
+pub(crate) fn start_spawn(ctx: &mut Ctx<'_>, id: &str, instance: u64, shown: bool) {
     let state = &mut *ctx.state;
     let Some(rt) = state.rt.sessions.get(id) else { return };
     if rt.io.instance != instance || rt.phase != Phase::Starting {
@@ -688,12 +743,18 @@ pub(crate) fn start_spawn(ctx: &mut Ctx<'_>, id: &str, instance: u64) {
     .then(|| session.claude_session_id.clone())
     .flatten()
     .map(|cid| SeedJob { roots: state.options.claude_roots.clone(), cid, folder: session.working_folder.clone() });
+    let gated = rt.background && !shown && state.rt.focused.as_deref() != Some(id);
+    if !gated {
+        rt.io.urgent.store(true, Ordering::Release);
+    }
     let job = SpawnJob {
         io: rt.io.clone(),
         session,
         size,
         factory: state.options.pty.clone(),
         gate: state.rt.claude_gate.clone(),
+        spawns: state.rt.spawn_gate.clone(),
+        gated,
         stagger: Duration::from_millis(u64::try_from(state.app.settings.claude_launch_stagger_ms).unwrap_or(0)),
         resume: rt.restoring && state.app.settings.auto_resume_claude,
         sole_in_folder,
@@ -710,6 +771,16 @@ pub(crate) fn start_spawn(ctx: &mut Ctx<'_>, id: &str, instance: u64) {
     if let Err(e) = spawned {
         on_spawned(ctx, id, instance, Err(format!("could not start a worker thread: {e}")));
     }
+}
+
+/// The person wants a session that has not started yet now (focused, or a pane shows it): a
+/// background start waiting in the spawn gate stops waiting. Nothing to do once it started.
+pub(crate) fn promote_spawn(ctx: &mut Ctx<'_>, id: &str, instance: u64) {
+    let Some(rt) = ctx.state.rt.sessions.get(id) else { return };
+    if rt.io.instance != instance || rt.phase != Phase::Starting {
+        return;
+    }
+    ctx.state.rt.spawn_gate.promote(&rt.io.urgent);
 }
 
 /// The spawn worker read the transcript (`SpawnJob::run`): the session's Remote Control flag is
@@ -735,8 +806,12 @@ struct SpawnJob {
     session: csm_core::models::ShellSession,
     size: GridSize,
     factory: crate::state::PtyFactory,
-    gate: Arc<Mutex<Option<Instant>>>,
+    gate: Arc<Mutex<ClaudeGate>>,
     stagger: Duration,
+    /// At most [`SPAWNS_AT_ONCE`] workers seed or start a process at once.
+    spawns: Arc<SpawnGate>,
+    /// Waits for a place in `spawns` (a background start); otherwise takes one at once.
+    gated: bool,
     resume: bool,
     /// No other CSM Claude session works in this folder (a resume may adopt a newer transcript
     /// of the folder: a `/clear` in Claude).
@@ -758,11 +833,30 @@ struct SeedJob {
 }
 
 impl SpawnJob {
+    /// A Claude launch waits `wait` for the stagger: the pane and the sidebar row say "Starting in
+    /// N s" meanwhile.
+    fn announce_start(&self, wait: Duration) {
+        let at = now_ms().saturating_add(i64::try_from(wait.as_millis()).unwrap_or(i64::MAX));
+        let (id, instance) = (self.io.id.clone(), self.io.instance);
+        self.engine.post(Box::new(move |ctx: &mut Ctx<'_>| {
+            if let Some(rt) = ctx.state.rt.sessions.get_mut(&id)
+                && rt.io.instance == instance
+                && rt.phase == Phase::Starting
+            {
+                rt.starts_at_ms = Some(at);
+                ctx.state.touch();
+            }
+        }));
+    }
+
     /// On a worker: resolve argv, wait for the Claude slot, spawn, wire the reader and exit.
     fn run(mut self) -> Result<Spawned, String> {
         // Seed first, so the argv below has `--remote-control` when it was on. Bounded
         // (`rc_seed::SEED_BUDGET`): undecided in time, the session starts without it.
+        // Inside the spawn gate: a start-up that seeds many sessions reads a few at a time.
         if let Some(seed) = self.seed.take() {
+            let spawns = self.spawns.clone();
+            let _permit = spawns.enter(self.gated, &self.io.urgent);
             let deadline = Instant::now() + crate::rc_seed::SEED_BUDGET;
             let roots = crate::usage_tail::resolve_roots(&seed.roots);
             let found = crate::rc_seed::seed(&roots, &seed.cid, &seed.folder, crate::rc_seed::MAX_SEED_BYTES, deadline);
@@ -779,21 +873,27 @@ impl SpawnJob {
             let slot = reserve_claude_slot(&self.gate, self.stagger);
             let wait = slot.saturating_duration_since(Instant::now());
             if !wait.is_zero() {
-                // The pane and the sidebar row say "Starting in N s" meanwhile.
-                let at = now_ms().saturating_add(i64::try_from(wait.as_millis()).unwrap_or(i64::MAX));
-                let (id, instance) = (self.io.id.clone(), self.io.instance);
-                self.engine.post(Box::new(move |ctx: &mut Ctx<'_>| {
-                    if let Some(rt) = ctx.state.rt.sessions.get_mut(&id)
-                        && rt.io.instance == instance
-                        && rt.phase == Phase::Starting
-                    {
-                        rt.starts_at_ms = Some(at);
-                        ctx.state.touch();
-                    }
-                }));
+                self.announce_start(wait);
                 thread::sleep(wait);
             }
         }
+        // Held to the end: the process start and its wiring. A Claude launch the gate held back
+        // keeps a stagger from the last one that started; it waits without holding its place.
+        let spawns = self.spawns.clone();
+        let _permit = loop {
+            let permit = spawns.enter(self.gated, &self.io.urgent);
+            if !plan.is_claude || self.stagger.is_zero() {
+                break permit;
+            }
+            let Some(wait) = claude_launch_clear(&self.gate, self.stagger, Instant::now()) else { break permit };
+            drop(permit);
+            // Its slot has passed: the pane says when it now starts, not a time gone by.
+            self.announce_start(wait);
+            thread::sleep(wait);
+            if self.io.closed.load(Ordering::Acquire) {
+                return Err("the session was closed before it started".into());
+            }
+        };
         if self.io.closed.load(Ordering::Acquire) {
             return Err("the session was closed before it started".into());
         }
@@ -846,17 +946,101 @@ pub(crate) struct Spawned {
     pub claude_session_id: Option<String>,
 }
 
+/// How many spawn workers may read a transcript or start a process at once. At start-up every
+/// session nobody looks at reaches its fallback deadline in the same tick; without a cap each
+/// worker would seed (up to 4 MB read) and start its process all at the same moment.
+pub(crate) const SPAWNS_AT_ONCE: usize = 4;
+
+/// A counting gate: at most `limit` holders of a [`SpawnPermit`] at once; the rest wait. The
+/// Claude stagger's sleep is not done holding one, so a queue of staggered Claude launches never
+/// holds up the shells behind it.
+pub(crate) struct SpawnGate {
+    limit: usize,
+    busy: Mutex<usize>,
+    freed: std::sync::Condvar,
+}
+
+impl Default for SpawnGate {
+    fn default() -> Self {
+        SpawnGate::new(SPAWNS_AT_ONCE)
+    }
+}
+
+impl SpawnGate {
+    pub(crate) fn new(limit: usize) -> SpawnGate {
+        SpawnGate { limit: limit.max(1), busy: Mutex::new(0), freed: std::sync::Condvar::new() }
+    }
+
+    /// Holds a place until the permit is dropped. `wait`: for a free one (a background start),
+    /// unless or until `urgent` is set ([`SpawnGate::promote`]); otherwise taken at once even when
+    /// all are busy (what the person started or looks at), and counted, so the background starts
+    /// behind wait for it too.
+    pub(crate) fn enter(&self, wait: bool, urgent: &AtomicBool) -> SpawnPermit<'_> {
+        let mut busy = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
+        while wait && !urgent.load(Ordering::Acquire) && *busy >= self.limit {
+            busy = self.freed.wait(busy).unwrap_or_else(PoisonError::into_inner);
+        }
+        *busy += 1;
+        SpawnPermit(self)
+    }
+
+    /// Sets a waiter's `urgent` flag and wakes the waiters: that one takes a place at once.
+    pub(crate) fn promote(&self, urgent: &AtomicBool) {
+        urgent.store(true, Ordering::Release);
+        // Under the lock: the waiter is either before its check (and sees the flag) or waiting.
+        let _busy = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
+        self.freed.notify_all();
+    }
+}
+
+pub(crate) struct SpawnPermit<'a>(&'a SpawnGate);
+
+impl Drop for SpawnPermit<'_> {
+    fn drop(&mut self) {
+        let mut busy = self.0.busy.lock().unwrap_or_else(PoisonError::into_inner);
+        *busy = busy.saturating_sub(1);
+        self.0.freed.notify_one();
+    }
+}
+
+/// The flat stagger between Claude launches: the next slot to hand out, and when a Claude process
+/// was last really started.
+#[derive(Debug, Default)]
+pub(crate) struct ClaudeGate {
+    next: Option<Instant>,
+    last_launch: Option<Instant>,
+}
+
 /// Flat stagger between Claude launches: reserves the next slot and returns when it is (the caller
-/// sleeps until then). Never adaptive.
-fn reserve_claude_slot(gate: &Mutex<Option<Instant>>, stagger: Duration) -> Instant {
-    let mut next = gate.lock().unwrap_or_else(PoisonError::into_inner);
+/// sleeps until then, and says so). Never adaptive.
+fn reserve_claude_slot(gate: &Mutex<ClaudeGate>, stagger: Duration) -> Instant {
+    let mut g = gate.lock().unwrap_or_else(PoisonError::into_inner);
     let now = Instant::now();
-    let slot = match *next {
+    let slot = match g.next {
         Some(n) if n > now => n,
         _ => now,
     };
-    *next = Some(slot + stagger);
+    g.next = Some(slot + stagger);
     slot
+}
+
+/// Called holding a spawn-gate place, just before the process starts: `None` when a stagger has
+/// passed since the last Claude launch (this one is recorded as the last), else how long to wait.
+/// Slots are handed out before the gate wait, so launches the gate held back past their slots
+/// would otherwise all start together when it lets them through.
+fn claude_launch_clear(gate: &Mutex<ClaudeGate>, stagger: Duration, now: Instant) -> Option<Duration> {
+    let mut g = gate.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(l) = g.last_launch
+        && now < l + stagger
+    {
+        return Some(l + stagger - now);
+    }
+    g.last_launch = Some(now);
+    // A slot handed out from now on is a stagger after this launch.
+    if g.next.is_none_or(|n| n < now + stagger) {
+        g.next = Some(now + stagger);
+    }
+    None
 }
 
 pub(crate) fn on_spawned(ctx: &mut Ctx<'_>, id: &str, instance: u64, result: Result<Spawned, String>) {
@@ -1000,6 +1184,9 @@ pub(crate) fn apply_term_events(ctx: &mut Ctx<'_>, id: &str, instance: u64, even
         return;
     }
     let mut persist = false;
+    // Only a real change rebuilds the snapshot: a program repeating its title (a spinner that
+    // settles, a prompt redraw) must not cost a snapshot of every session each time.
+    let mut changed = false;
     for ev in events {
         match ev {
             // Trust model (SEC-32): OSC 9001/7501/133 come from whatever writes to the pane, so a
@@ -1019,11 +1206,15 @@ pub(crate) fn apply_term_events(ctx: &mut Ctx<'_>, id: &str, instance: u64, even
                             }
                         }
                         "git-branch" => {
-                            rt.git_branch = si::sanitize_branch(&v);
+                            let branch = si::sanitize_branch(&v);
+                            changed |= rt.git_branch != branch || !rt.git_osc;
+                            rt.git_branch = branch;
                             rt.git_osc = true;
                         }
                         "git-dirty" => {
-                            rt.git_dirty = si::parse_dirty(&v);
+                            let dirty = si::parse_dirty(&v);
+                            changed |= rt.git_dirty != dirty || !rt.git_osc;
+                            rt.git_dirty = dirty;
                             rt.git_osc = true;
                         }
                         "title" => {
@@ -1046,6 +1237,9 @@ pub(crate) fn apply_term_events(ctx: &mut Ctx<'_>, id: &str, instance: u64, even
                 if exited && matches!(report.state, ProgramState::Working | ProgramState::Blocked | ProgramState::Idle) {
                     continue;
                 }
+                // A status report (rare) always republishes: its message or progress may differ
+                // even when the records call it the same state.
+                changed = true;
                 let is_clear = report.state == ProgramState::Clear;
                 let (changed, _entered) = rt.records.apply_noting_attention(report);
                 if !rt.has_program_status && !is_clear {
@@ -1056,14 +1250,27 @@ pub(crate) fn apply_term_events(ctx: &mut Ctx<'_>, id: &str, instance: u64, even
                 }
             }
             TermEvent::Tap(TapEvent::Prompt(PromptMark::PromptStart)) => {
-                if rt.records.drop_transient() && rt.records.count() == 0 && rt.has_program_status {
-                    rt.rearm();
+                if rt.records.drop_transient() {
+                    changed = true;
+                    if rt.records.count() == 0 && rt.has_program_status {
+                        rt.rearm();
+                    }
                 }
             }
             TermEvent::Tap(TapEvent::Cwd(uri)) => {
-                rt.cwd = Some(uri.chars().filter(|c| !c.is_control()).take(1024).collect());
+                let cwd: String = uri.chars().filter(|c| !c.is_control()).take(1024).collect();
+                if rt.cwd.as_deref() != Some(cwd.as_str()) {
+                    rt.cwd = Some(cwd);
+                    changed = true;
+                }
             }
-            TermEvent::Title(t) => rt.title = si::sanitize_title(&t),
+            TermEvent::Title(t) => {
+                let title = si::sanitize_title(&t);
+                if rt.title != title {
+                    rt.title = title;
+                    changed = true;
+                }
+            }
             // OSC 52 copy (#156). The UI sets the clipboard on its own thread; the text never
             // rides an event. Only the
             // focused session may do it, and the person is told which one did. Queries (reads) are never answered (`csm_term`).
@@ -1077,7 +1284,12 @@ pub(crate) fn apply_term_events(ctx: &mut Ctx<'_>, id: &str, instance: u64, even
                 } else if text.len() <= csm_term::MAX_CLIPBOARD_STORE_BYTES {
                     ctx.engine.offer_clipboard(text);
                     ctx.events.emit(Event::ClipboardOffered { session_id: id.to_owned() });
-                    let name = state.app.sessions.get(i).map(|s| s.name.chars().filter(|c| !c.is_control()).take(40).collect::<String>()).unwrap_or_default();
+                    let name = state
+                        .app
+                        .sessions
+                        .get(i)
+                        .map(|s| s.name.chars().filter(|c| !c.is_control()).take(40).collect::<String>())
+                        .unwrap_or_default();
                     ctx.events.emit(Event::Toast { message: format!("Copied to the clipboard by {name}") });
                 }
             }
@@ -1086,7 +1298,7 @@ pub(crate) fn apply_term_events(ctx: &mut Ctx<'_>, id: &str, instance: u64, even
     }
     if persist {
         state.persist();
-    } else {
+    } else if changed {
         state.touch();
     }
 }
@@ -1303,6 +1515,12 @@ pub(crate) fn focus(ctx: &mut Ctx<'_>, id: &str) -> Result<ToolOutput, ToolError
         woke = true;
     }
     ctx.state.rt.focused = Some(id.to_owned());
+    // Waiting its turn in the spawn gate (a restore, a reconnect): it starts now.
+    if let Some(rt) = ctx.state.rt.sessions.get(id)
+        && rt.phase == Phase::Starting
+    {
+        ctx.state.rt.spawn_gate.promote(&rt.io.urgent);
+    }
     let restoring = ctx.state.rt.restore.is_some();
     let group = ctx.state.app.sessions.get(i).map(|s| s.group_id.clone()).unwrap_or_default();
     // Issue #137: the group's rail tab brings this session back.
@@ -1652,7 +1870,11 @@ pub(crate) fn quit(ctx: &mut Ctx<'_>, force: bool, reply: Option<ParkedReply>) {
     let total = targets.len();
     // Claude sessions close `slots` at a time (`QuitClaudeConcurrency`), each with its own wait
     // (`shutdown_budget`); the budget the board shows is the waves of those waits plus the pauses.
-    let pool = PoolOptions { slots: ctx.state.app.settings.quit_slots(), per_session: ctx.state.options.shutdown_budget, settle: Duration::from_millis(u64::try_from(ctx.state.app.settings.claude_launch_stagger_ms).unwrap_or(0)) };
+    let pool = PoolOptions {
+        slots: ctx.state.app.settings.quit_slots(),
+        per_session: ctx.state.options.shutdown_budget,
+        settle: Duration::from_millis(u64::try_from(ctx.state.app.settings.claude_launch_stagger_ms).unwrap_or(0)),
+    };
     let claudes = targets.iter().filter(|(_, _, c)| *c).count();
     let budget = pool.budget(claudes);
     ctx.state.rt.quit = Some(Progress { done: 0, total });
@@ -1667,7 +1889,9 @@ pub(crate) fn quit(ctx: &mut Ctx<'_>, force: bool, reply: Option<ParkedReply>) {
     let configs = if ctx.state.options.saves() { ctx.state.options.claude_configs.clone() } else { crate::claude_config::ClaudeConfigs::None };
     let backup_dir = ctx.state.options.save_path.as_deref().and_then(crate::claude_config::backup_dir_for);
     let restart_workers = ctx.state.rt.restart_workers.clone();
-    let restart_wait = ctx.state.options.exit_wait + Duration::from_millis(u64::try_from(ctx.state.app.settings.claude_launch_stagger_ms).unwrap_or(0)) + Duration::from_secs(2);
+    let restart_wait = ctx.state.options.exit_wait
+        + Duration::from_millis(u64::try_from(ctx.state.app.settings.claude_launch_stagger_ms).unwrap_or(0))
+        + Duration::from_secs(2);
     let worker = move || {
         let forced_now = || forced.load(std::sync::atomic::Ordering::Acquire);
         let done = |engine: &Engine| {
@@ -1682,7 +1906,11 @@ pub(crate) fn quit(ctx: &mut Ctx<'_>, force: bool, reply: Option<ParkedReply>) {
         for (id, pty, _) in others {
             let t0 = Instant::now();
             pty.kill();
-            events.emit(Event::QuitProgress { session_id: id, phase: "clean".into(), elapsed_ms: u64::try_from(t0.elapsed().as_millis()).unwrap_or(u64::MAX) });
+            events.emit(Event::QuitProgress {
+                session_id: id,
+                phase: "clean".into(),
+                elapsed_ms: u64::try_from(t0.elapsed().as_millis()).unwrap_or(u64::MAX),
+            });
             done(&engine);
         }
         let guard = match (&backup_dir, claude_targets.is_empty()) {
@@ -1759,5 +1987,25 @@ mod tests {
         thread::sleep(Duration::from_millis(30));
         drop(ticket);
         assert!(waiter.join().unwrap(), "the end of the worker wakes the waiter");
+    }
+
+    /// Claude launches the spawn gate held past their slots do not start together: each that gets
+    /// its place keeps a stagger from the last that started.
+    #[test]
+    fn launches_held_at_the_gate_keep_the_stagger() {
+        let gate = Mutex::new(ClaudeGate::default());
+        let stagger = Duration::from_secs(2);
+        let t0 = Instant::now();
+        // Two slots handed out, both long past when the gate lets them through at t0 + 10 s.
+        reserve_claude_slot(&gate, stagger);
+        reserve_claude_slot(&gate, stagger);
+        let through = t0 + Duration::from_secs(10);
+        assert_eq!(claude_launch_clear(&gate, stagger, through), None, "the first starts");
+        assert_eq!(claude_launch_clear(&gate, stagger, through), Some(stagger), "the second waits a stagger");
+        assert_eq!(claude_launch_clear(&gate, stagger, through + Duration::from_millis(500)), Some(Duration::from_millis(1500)));
+        assert_eq!(claude_launch_clear(&gate, stagger, through + stagger), None);
+        // A slot handed out after that is a stagger after the last launch.
+        let slot = reserve_claude_slot(&gate, stagger);
+        assert!(slot >= through + stagger + stagger, "{:?}", slot.saturating_duration_since(through));
     }
 }

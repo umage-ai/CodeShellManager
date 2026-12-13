@@ -10,7 +10,8 @@
 //!   change, keystrokes go through `send_key` (which acknowledges unseen results), mouse reports
 //!   through `send_mouse`, clipboard text through `paste`.
 //! - A waker thread turns engine events, snapshot republishes and terminal output into repaints,
-//!   so nothing polls on the UI thread and an idle window doesn't redraw.
+//!   so nothing polls on the UI thread and an idle window doesn't redraw. A frame drawn while it
+//!   is slow (input into a pane) brings it back to its fast pace at once.
 //!
 //! Status: the engine's nine states map to the UI's vocabulary one to one, except `exited`, which
 //! is shown as Idle with "Exited · code N" as its word (`SessionView::exited`), everywhere the
@@ -82,6 +83,8 @@ pub struct EngineBackend {
     quit: Option<Quit>,
     quit_ready: bool,
     waker: Option<Arc<AtomicBool>>,
+    /// What the waker watches for output (`Backend::watch_output`).
+    watch: Arc<Mutex<Watch>>,
     /// The Git tab's details, from git tool replies.
     git: crate::git_model::GitDetails,
     /// The usage numbers, from the usage tools' replies.
@@ -104,6 +107,7 @@ impl EngineBackend {
             quit: None,
             quit_ready: false,
             waker: None,
+            watch: Arc::default(),
             git: crate::git_model::GitDetails::default(),
             usage: crate::usage_model::UsageDetails { live: true, ..Default::default() },
             docs: crate::docs_model::DocsDetails { live: true, ..Default::default() },
@@ -172,6 +176,38 @@ impl EngineBackend {
         self.snap = Arc::new(m);
     }
 
+    /// After a git, usage or docs reply: puts what it changed into the published model, without
+    /// mapping the snapshot again. A reply that changed nothing (most polls) publishes nothing.
+    /// Returns whether anything changed.
+    fn publish_details(&mut self) -> bool {
+        let cur = &self.snap;
+        let git = cur.git != self.git.map;
+        let worktrees = cur.folder_worktrees != self.git.folders;
+        let probes = cur.folder_probes != self.git.probes;
+        let usage = cur.usage != self.usage;
+        let docs = cur.docs != self.docs;
+        if !(git || worktrees || probes || usage || docs) {
+            return false;
+        }
+        let m = Arc::make_mut(&mut self.snap);
+        if git {
+            m.git = self.git.map.clone();
+        }
+        if worktrees {
+            m.folder_worktrees = self.git.folders.clone();
+        }
+        if probes {
+            m.folder_probes = self.git.probes.clone();
+        }
+        if usage {
+            m.usage = self.usage.clone();
+        }
+        if docs {
+            m.docs = self.docs.clone();
+        }
+        true
+    }
+
     fn start_waker(&mut self, ctx: &egui::Context) {
         if self.waker.is_some() {
             return;
@@ -180,7 +216,20 @@ impl EngineBackend {
         self.waker = Some(stop.clone());
         let engine = self.engine.clone();
         let ctx = ctx.clone();
-        let spawned = std::thread::Builder::new().name("csm-ui-waker".into()).spawn(move || waker(engine, ctx, stop));
+        let watch = self.watch.clone();
+        // One channel the waker blocks on: engine events (forwarded by a thread that blocks on
+        // the engine's channel) and nudges from frames the UI draws (input into a pane), so
+        // either ends its wait at once.
+        let (tx, rx) = std::sync::mpsc::channel::<Wake>();
+        lock(&watch).nudge = Some(tx.clone());
+        let events = engine.subscribe();
+        let forwarded = std::thread::Builder::new().name("csm-ui-waker-events".into()).spawn(move || forward_events(&events, &tx));
+        if let Err(e) = forwarded {
+            log::error!("ui: no waker event thread ({e}); engine events repaint at the waker's pace");
+        }
+        let spawned = std::thread::Builder::new()
+            .name("csm-ui-waker".into())
+            .spawn(move || waker(rx, || engine.view().version, || ctx.request_repaint(), stop, watch, WAKER_PACE));
         if let Err(e) = spawned {
             log::error!("ui: no waker thread ({e}); the window repaints only on input");
         }
@@ -192,34 +241,139 @@ impl Drop for EngineBackend {
         if let Some(s) = &self.waker {
             s.store(true, Ordering::Release);
         }
+        // Wakes nothing any more: the waker ends at its next check.
+        lock(&self.watch).nudge = None;
     }
 }
 
-/// Repaints when anything the window shows may have changed: an engine event, a new snapshot,
-/// or output in any live terminal (a lock-free generation counter). Checks at most every 16 ms.
-fn waker(engine: Engine, ctx: egui::Context, stop: Arc<AtomicBool>) {
-    let events = engine.subscribe();
-    let mut last = 0u64;
-    while !stop.load(Ordering::Acquire) {
-        let mut wake = match events.recv_timeout(Duration::from_millis(16)) {
-            Ok(_) => true,
-            Err(RecvTimeoutError::Timeout) => false,
-            Err(RecvTimeoutError::Disconnected) => break,
-        };
-        while events.try_recv().is_ok() {
-            wake = true;
-        }
-        let view = engine.view();
-        let sum = view.sessions.iter().filter_map(|s| view.terminal(&s.id)).fold(view.version, |a, t| a.wrapping_add(t.generation()));
-        let sum = view.run_outputs().fold(sum, |a, r| a.wrapping_add(r.generation()));
-        if sum != last {
-            last = sum;
-            wake = true;
-        }
-        if wake {
-            ctx.request_repaint();
+/// Passes engine events on to the waker. Ends when the waker is gone (its receiver dropped), or
+/// when the engine's channel closes (it shut down): then it tells the waker to end too, which
+/// would otherwise keep reading a dead engine's snapshot (the nudge keeps its channel open).
+fn forward_events(events: &std::sync::mpsc::Receiver<Event>, tx: &std::sync::mpsc::Sender<Wake>) {
+    while events.recv().is_ok() {
+        if tx.send(Wake::Event).is_err() {
+            return;
         }
     }
+    let _ = tx.send(Wake::Closed);
+}
+
+/// What the waker watches for output: the terminals and run outputs the last frame read
+/// ([`Backend::watch_output`]), and when that frame ran.
+#[derive(Default)]
+struct Watch {
+    terms: Vec<TerminalHandle>,
+    runs: Vec<csm_engine::RunOutputHandle>,
+    frame_at: Option<Instant>,
+    /// Ends the waker's wait (see [`Watch::frame_drawn`]).
+    nudge: Option<std::sync::mpsc::Sender<Wake>>,
+    /// The waker is in its slow wait ([`WAKER_IDLE`]).
+    idle: bool,
+}
+
+/// Why the waker's wait ended early.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wake {
+    /// An engine event: repaint.
+    Event,
+    /// A frame drew watched output while the waker was slow (input into a pane): go back to the
+    /// fast pace. The frame is already drawn, so this alone repaints nothing.
+    Frame,
+    /// The engine shut down (its event channel closed): the waker ends.
+    Closed,
+}
+
+impl Watch {
+    /// Changes when the snapshot or anything watched changes (lock-free generation counters).
+    fn sum(&self, version: u64) -> u64 {
+        let sum = self.terms.iter().fold(version, |a, t| a.wrapping_add(t.generation()));
+        self.runs.iter().fold(sum, |a, r| a.wrapping_add(r.generation()))
+    }
+
+    /// A frame drew watched output (input into a pane draws one at once). A waker in its slow
+    /// wait is woken now and goes back to the fast pace, so the echo of a key pressed after a
+    /// quiet second shows within one fast check, not up to [`WAKER_IDLE`] late. One nudge per
+    /// slow wait: frames drawn while it is fast send nothing.
+    fn frame_drawn(&mut self, at: Instant) {
+        self.frame_at = Some(at);
+        if std::mem::take(&mut self.idle)
+            && let Some(n) = &self.nudge
+        {
+            let _ = n.send(Wake::Frame);
+        }
+    }
+}
+
+/// How often the waker checks while things move (a change or a frame in the last [`WAKER_HOT`]).
+const WAKER_FAST: Duration = Duration::from_millis(16);
+/// How often it checks after that. Engine events and frames drawn (input) still wake it at once.
+const WAKER_IDLE: Duration = Duration::from_millis(100);
+const WAKER_HOT: Duration = Duration::from_secs(1);
+
+/// The waker's paces ([`WAKER_PACE`]; tests stretch them).
+#[derive(Debug, Clone, Copy)]
+struct Pace {
+    fast: Duration,
+    idle: Duration,
+    hot: Duration,
+}
+
+const WAKER_PACE: Pace = Pace { fast: WAKER_FAST, idle: WAKER_IDLE, hot: WAKER_HOT };
+
+/// The waker's pace: fast for a while after a change it saw or a frame the UI drew (typing,
+/// scrolling, output), slow once everything has been still.
+fn waker_pace(p: Pace, changed_at: Instant, frame_at: Option<Instant>, now: Instant) -> Duration {
+    let recent = |t: Instant| now.saturating_duration_since(t) < p.hot;
+    if recent(changed_at) || frame_at.is_some_and(recent) { p.fast } else { p.idle }
+}
+
+/// Repaints when anything the window shows may have changed: an engine event, a new snapshot,
+/// or output in a terminal or run output the window drew last (lock-free generation counters).
+/// Output in a session nobody sees (a hidden pane, the window hidden to the tray) wakes nothing:
+/// its status still arrives through the snapshot. Checks every 16 ms while things move, every
+/// 100 ms once they have been still for a second. `wake` ends a wait at once: engine events
+/// (which repaint) and a frame drawn while it is slow ([`Watch::frame_drawn`], which only
+/// restores the fast pace). `version` reads the snapshot's version; `repaint` asks for a frame.
+fn waker(
+    wake: std::sync::mpsc::Receiver<Wake>,
+    version: impl Fn() -> u64,
+    repaint: impl Fn(),
+    stop: Arc<AtomicBool>,
+    watch: Arc<Mutex<Watch>>,
+    p: Pace,
+) {
+    let mut last = 0u64;
+    let mut changed_at = Instant::now();
+    while !stop.load(Ordering::Acquire) {
+        let pace = {
+            let mut w = lock(&watch);
+            let pace = waker_pace(p, changed_at, w.frame_at, Instant::now());
+            w.idle = pace == p.idle;
+            pace
+        };
+        let first = match wake.recv_timeout(pace) {
+            Ok(w) => Some(w),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
+        let (mut event, mut closed) = (false, false);
+        for w in first.into_iter().chain(wake.try_iter()) {
+            event |= w == Wake::Event;
+            closed |= w == Wake::Closed;
+        }
+        if closed {
+            break;
+        }
+        let sum = lock(&watch).sum(version());
+        let moved = sum != last;
+        last = sum;
+        if event || moved {
+            changed_at = Instant::now();
+            repaint();
+        }
+    }
+    // Frames drawn from now on nudge nothing.
+    lock(&watch).nudge = None;
 }
 
 impl Backend for EngineBackend {
@@ -235,17 +389,17 @@ impl Backend for EngineBackend {
     /// calls that start, stop or import something (UI-state calls stay quiet).
     fn on_reply(&mut self, call: &Call, reply: &Reply, port: &dyn ToolPort) -> Vec<Notice> {
         if let Some(notices) = self.git.on_reply(call, reply) {
-            self.refresh(true);
+            self.publish_details();
             return notices;
         }
         // Usage replies (often a periodic poll) never toast: the screens show their errors.
         if self.usage.on_reply(call, reply).is_some() {
-            self.refresh(true);
+            self.publish_details();
             return Vec::new();
         }
         // The Docs tab polls: its errors are shown in the tab, never toasted.
         if self.docs.on_reply(call, reply).is_some() {
-            self.refresh(true);
+            self.publish_details();
             return Vec::new();
         }
         match reply {
@@ -368,6 +522,25 @@ impl Backend for EngineBackend {
 
     fn run_output(&self, session: &str, run: &str) -> Option<csm_engine::RunOutputHandle> {
         self.engine.view().run_output(session, run).cloned()
+    }
+
+    /// The waker follows the output of these only (see [`waker`]).
+    fn watch_output(&mut self, terminals: &[String], runs: &[(String, String)]) {
+        let terms: Vec<TerminalHandle> = terminals.iter().filter_map(|id| self.terms.get(id)).map(|t| t.handle.clone()).collect();
+        let runs: Vec<csm_engine::RunOutputHandle> = if runs.is_empty() {
+            Vec::new()
+        } else {
+            let view = self.engine.view();
+            runs.iter().filter_map(|(s, r)| view.run_output(s, r).cloned()).collect()
+        };
+        let drawn = !terms.is_empty() || !runs.is_empty();
+        let mut w = lock(&self.watch);
+        w.terms = terms;
+        w.runs = runs;
+        // A hidden window (nothing watched) never speeds the waker up.
+        if drawn {
+            w.frame_drawn(Instant::now());
+        }
     }
 
     fn tick(&mut self, ctx: &egui::Context) -> Vec<Notice> {
@@ -538,17 +711,18 @@ fn session_from_engine(s: &csm_engine::SessionView) -> SessionView {
 
 /// A linked worktree's session nests under a session in its repo's main checkout (same repo
 /// root, not itself a worktree), as the sidebar shows worktree clusters.
-fn worktree_parents(sessions: &mut [SessionView], view: &Snapshot) {
-    let root = |id: &str| view.session(id).and_then(|s| s.repo_root.as_deref()).map(str::to_lowercase);
-    let mains: Vec<(String, String)> = view
-        .sessions
-        .iter()
-        .filter(|s| s.worktree_of.is_none())
-        .filter_map(|s| s.repo_root.as_deref().map(|r| (r.to_lowercase(), s.id.clone())))
-        .collect();
+fn worktree_parents(sessions: &mut [SessionView]) {
+    // The first session of each repository's main checkout, by lower-cased root: one pass, not a
+    // scan per worktree session.
+    let mut mains: HashMap<String, SessionId> = HashMap::new();
+    for s in sessions.iter().filter(|s| s.worktree_of.is_none()) {
+        if let Some(r) = s.repo_root.as_deref() {
+            mains.entry(r.to_lowercase()).or_insert_with(|| s.id.clone());
+        }
+    }
     for s in sessions.iter_mut().filter(|s| s.worktree_of.is_some()) {
-        if let Some(r) = root(&s.id) {
-            s.parent = mains.iter().find(|(mr, id)| *mr == r && *id != s.id).map(|(_, id)| id.clone());
+        if let Some(r) = s.repo_root.as_deref() {
+            s.parent = mains.get(&r.to_lowercase()).filter(|id| **id != s.id).cloned();
         }
     }
 }
@@ -636,7 +810,7 @@ fn folders(sessions: &[SessionView], extra: &[String]) -> Vec<FolderSuggestion> 
 /// The whole mapping, pure (tested without an engine thread).
 pub fn map_snapshot(view: &Snapshot, opts: &EngineOptions, theme: ThemeKind) -> UiModel {
     let mut sessions: Vec<SessionView> = view.sessions.iter().map(session_from_engine).collect();
-    worktree_parents(&mut sessions, view);
+    worktree_parents(&mut sessions);
     let groups =
         view.groups.iter().map(|g| GroupView { id: g.id.clone(), name: g.name.clone(), torn_off: g.torn_off, collapsed: !g.expanded }).collect();
     let layouts = view.layouts.iter().map(|(k, l)| (scope_key_from_engine(k), layout_from_core(l))).collect();
@@ -770,6 +944,10 @@ impl TerminalSource for EngineTerminal {
         self.handle.mode()
     }
 
+    fn generation(&self) -> Option<u64> {
+        Some(self.handle.generation())
+    }
+
     fn set_grid(&self, grid: GridSize) {
         let mut last = lock(&self.grid);
         if *last == Some(grid) {
@@ -861,6 +1039,237 @@ mod tests {
         // An unreadable blob (an old or hand-edited file) is an empty Free layout, not an error.
         core.free_tree = Some(serde_json::json!({"tree": 5}));
         assert_eq!(layout_from_core(&core).tree, None);
+    }
+
+    #[test]
+    fn the_waker_checks_fast_while_things_move_and_slowly_once_still() {
+        let now = Instant::now();
+        let long_ago = now.checked_sub(Duration::from_secs(5)).unwrap_or(now);
+        assert_eq!(waker_pace(WAKER_PACE, now, None, now), WAKER_FAST, "a change it just saw");
+        assert_eq!(waker_pace(WAKER_PACE, long_ago, Some(now), now), WAKER_FAST, "a frame just drawn (typing, scrolling)");
+        if long_ago < now {
+            assert_eq!(waker_pace(WAKER_PACE, long_ago, None, now), WAKER_IDLE);
+            assert_eq!(waker_pace(WAKER_PACE, long_ago, Some(long_ago), now), WAKER_IDLE);
+        }
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used, clippy::expect_used)]
+    fn input_after_a_quiet_second_wakes_the_waker_at_once() {
+        use std::sync::atomic::AtomicU64;
+        let watch: Arc<Mutex<Watch>> = Arc::default();
+        let (tx, rx) = std::sync::mpsc::channel::<Wake>();
+        lock(&watch).nudge = Some(tx.clone());
+        let version = Arc::new(AtomicU64::new(1));
+        let (paint_tx, paint_rx) = std::sync::mpsc::channel::<Instant>();
+        let stop = Arc::new(AtomicBool::new(false));
+        // The slow wait is stretched far past the bound below, so only a nudge can meet it.
+        let pace = Pace { fast: WAKER_FAST, idle: Duration::from_secs(10), hot: Duration::from_millis(300) };
+        let thread = {
+            let (watch, version, stop) = (watch.clone(), version.clone(), stop.clone());
+            let paint_tx = Mutex::new(paint_tx);
+            std::thread::spawn(move || {
+                let paint = move || {
+                    let _ = lock(&paint_tx).send(Instant::now());
+                };
+                waker(rx, move || version.load(Ordering::Acquire), paint, stop, watch, pace)
+            })
+        };
+        // The first check sees the version: one repaint. Then a while with nothing moving.
+        paint_rx.recv_timeout(Duration::from_secs(2)).expect("the first check repaints");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !lock(&watch).idle {
+            assert!(Instant::now() < deadline, "the waker slows down once still");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(paint_rx.try_recv().is_err(), "nothing moved, nothing repainted");
+        // A key pressed into a pane: the UI draws a frame at once; the program's echo lands 5 ms
+        // later. The waker is in its slow wait (stretched to 10 s here), and the echo shows within
+        // a fast check of the nudge; the bound is far from both (a lost nudge waits out the 10 s).
+        lock(&watch).frame_drawn(Instant::now());
+        std::thread::sleep(Duration::from_millis(5));
+        let echoed = Instant::now();
+        version.fetch_add(1, Ordering::AcqRel);
+        let painted = paint_rx.recv_timeout(Duration::from_secs(20)).expect("the echo repaints");
+        let late = painted.saturating_duration_since(echoed);
+        assert!(late < Duration::from_secs(3), "the echo repainted {late:?} after it landed: the slow wait was not ended");
+        // An engine event still repaints by itself.
+        tx.send(Wake::Event).unwrap();
+        paint_rx.recv_timeout(Duration::from_secs(5)).expect("an engine event repaints");
+        stop.store(true, Ordering::Release);
+        drop(tx);
+        lock(&watch).nudge = None;
+        thread.join().unwrap();
+    }
+
+    /// After the engine shut down its event channel closes: the forwarder tells the waker, which
+    /// ends although the nudge still holds its channel open (the backend is not dropped yet).
+    #[test]
+    #[allow(clippy::unwrap_used, clippy::expect_used)]
+    fn the_waker_ends_when_the_engine_shuts_down() {
+        let watch: Arc<Mutex<Watch>> = Arc::default();
+        let (tx, rx) = std::sync::mpsc::channel::<Wake>();
+        lock(&watch).nudge = Some(tx.clone());
+        let (events_tx, events) = std::sync::mpsc::channel::<Event>();
+        let forwarder = std::thread::spawn(move || forward_events(&events, &tx));
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        {
+            let watch = watch.clone();
+            std::thread::spawn(move || {
+                waker(rx, || 1, || {}, Arc::new(AtomicBool::new(false)), watch, WAKER_PACE);
+                let _ = done_tx.send(());
+            });
+        }
+        drop(events_tx);
+        forwarder.join().unwrap();
+        done_rx.recv_timeout(Duration::from_secs(10)).expect("the waker ended with the engine");
+        assert!(lock(&watch).nudge.is_none(), "frames drawn after it nudge nothing");
+    }
+
+    /// A PTY whose output the test writes (through the sink the engine installs).
+    #[derive(Default)]
+    struct FeedPty {
+        sink: Mutex<Option<csm_pty::OutputSink>>,
+    }
+
+    impl FeedPty {
+        fn feed(&self, bytes: &[u8]) {
+            if let Some(s) = lock(&self.sink).as_mut() {
+                s(bytes);
+            }
+        }
+    }
+
+    impl csm_pty::Pty for FeedPty {
+        fn subscribe(&self, sink: csm_pty::OutputSink) {
+            *lock(&self.sink) = Some(sink);
+        }
+        fn on_exit(&self, _: csm_pty::ExitCallback) {}
+        fn write(&self, _: &[u8]) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn resize(&self, _: csm_pty::PtySize) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn has_exited(&self) -> bool {
+            false
+        }
+        fn exit_code(&self) -> Option<i32> {
+            None
+        }
+        fn kill(&self) {}
+        fn backend(&self) -> csm_pty::Backend {
+            csm_pty::Backend::BundledConPty
+        }
+        fn pid(&self) -> Option<u32> {
+            Some(1)
+        }
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used, clippy::expect_used)]
+    fn the_waker_follows_the_output_of_drawn_terminals_only() {
+        use csm_engine::{Caller, State, StateOptions};
+        let ptys: Arc<Mutex<Vec<Arc<FeedPty>>>> = Arc::default();
+        let list = ptys.clone();
+        let options = StateOptions {
+            pty: Arc::new(move |_| {
+                let p = Arc::new(FeedPty::default());
+                lock(&list).push(p.clone());
+                Ok(p as Arc<dyn csm_pty::Pty>)
+            }),
+            first_size_timeout: Duration::from_millis(10),
+            restore_on_start: false,
+            ..StateOptions::default()
+        };
+        let engine = Engine::start(State::new(csm_core::models::AppState::default(), options), crate::app_tools()).unwrap();
+        let dir = std::env::temp_dir();
+        let folder = dir.display().to_string();
+        let new = |name: &str| {
+            let out = engine.call(Caller::Ui, "session_new", serde_json::json!({"folder": folder, "command": "pwsh", "name": name})).unwrap();
+            out.data["id"].as_str().unwrap().to_owned()
+        };
+        let (shown, hidden) = (new("Shown"), new("Hidden"));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while lock(&ptys).len() < 2 {
+            assert!(Instant::now() < deadline, "both sessions start");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut b = EngineBackend::new(engine.clone(), EngineOptions::default());
+        b.refresh(true);
+        // The frame drew `shown` only.
+        b.watch_output(std::slice::from_ref(&shown), &[]);
+        assert_eq!(lock(&b.watch).terms.len(), 1);
+        let (sh, hh) = (engine.terminal(&shown).unwrap(), engine.terminal(&hidden).unwrap());
+        // Which PTY is whose: feed the first and see whose screen moves.
+        let p0 = lock(&ptys)[0].clone();
+        let p1 = lock(&ptys)[1].clone();
+        let (s0, h0) = (sh.generation(), hh.generation());
+        p0.feed(b"a");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while sh.generation() == s0 && hh.generation() == h0 {
+            assert!(Instant::now() < deadline, "the output reaches a terminal");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let (shown_pty, hidden_pty) = if sh.generation() != s0 { (p0, p1) } else { (p1, p0) };
+        let moved = |h: &TerminalHandle, before: u64| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while h.generation() == before {
+                assert!(Instant::now() < deadline, "the output reaches the terminal");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        // Output in the session nobody sees: its screen changes, what the waker watches does not.
+        let watched = lock(&b.watch).sum(0);
+        let before = hh.generation();
+        hidden_pty.feed(b"busy in the background\r\n");
+        moved(&hh, before);
+        assert_eq!(lock(&b.watch).sum(0), watched, "a hidden pane's output wakes nothing");
+        // Output in the drawn pane does.
+        let before = sh.generation();
+        shown_pty.feed(b"on screen\r\n");
+        moved(&sh, before);
+        assert_ne!(lock(&b.watch).sum(0), watched, "the drawn pane's output wakes the window");
+        // Hidden to the tray: nothing is watched.
+        b.watch_output(&[], &[]);
+        assert!(lock(&b.watch).terms.is_empty());
+        engine.shutdown();
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used, clippy::expect_used)]
+    fn a_details_reply_that_changes_nothing_publishes_nothing() {
+        let engine = crate::demo_engine().expect("the demo engine starts");
+        let port = crate::EnginePort::new(engine.clone());
+        let mut b = EngineBackend::new(engine.clone(), EngineOptions::default());
+        let probe = Call { id: "folder_probe".into(), params: serde_json::json!({"path": "C:/nowhere"}) };
+        let failed: Reply = Err(csm_engine::ToolError::Failed("no".into()));
+        let before = b.model();
+        b.on_reply(&probe, &failed, &port);
+        let after = b.model();
+        assert!(!Arc::ptr_eq(&before, &after), "the first answer is news");
+        assert_eq!(after.folder_probes.len(), before.folder_probes.len() + 1);
+        assert_eq!(after.sessions, before.sessions, "only the details changed");
+        // The same answer again (a poll): the model the screens hold stays the very same.
+        b.on_reply(&probe, &failed, &port);
+        assert!(Arc::ptr_eq(&after, &b.model()), "an unchanged reply publishes nothing");
+        engine.shutdown();
+    }
+
+    #[test]
+    fn worktree_sessions_nest_under_the_first_session_of_their_main_checkout() {
+        let s = |id: &str, root: &str, wt: bool| SessionView {
+            id: id.into(),
+            repo_root: Some(root.into()),
+            worktree_of: wt.then(|| "repo".into()),
+            ..SessionView::default()
+        };
+        let mut list = vec![s("a", "C:/Repo", false), s("b", "c:/repo", false), s("w", "C:/REPO", true), s("x", "C:/other", true)];
+        worktree_parents(&mut list);
+        let parent = |id: &str| list.iter().find(|s| s.id == id).and_then(|s| s.parent.clone());
+        assert_eq!(parent("w").as_deref(), Some("a"));
+        assert_eq!(parent("x"), None, "no main checkout of that repository");
+        assert_eq!(parent("a"), None);
     }
 
     #[test]

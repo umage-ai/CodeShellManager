@@ -173,9 +173,12 @@ pub fn shown<'a>(infos: &'a [ScreenInfo], ui: &ScreenUi) -> Option<&'a ScreenInf
 
 /// Once per frame: fetches the open screens and drops state of the ones that are gone.
 pub fn tick(app: &mut CsmApp) {
-    app.ui.screen_infos = app.backend.screens();
-    let infos = app.ui.screen_infos.clone();
-    lock(&app.ui.screens).sync(&infos);
+    let infos = app.backend.screens();
+    // Unchanged (most frames): the list stays as it is, not copied again.
+    if infos != app.ui.screen_infos {
+        app.ui.screen_infos = infos;
+    }
+    lock(&app.ui.screens).sync(&app.ui.screen_infos);
 }
 
 fn tab_title(i: &ScreenInfo) -> String {

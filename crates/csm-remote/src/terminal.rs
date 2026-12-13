@@ -93,13 +93,35 @@ impl RemoteTerminal {
         self.state.load(Ordering::Acquire) == ENDED
     }
 
-    pub(crate) fn subscribe_cmd(&self) -> Cmd {
+    /// Whether its emulator shows a screen the host sent (a hidden pane shown again can resume it).
+    pub(crate) fn has_screen(&self) -> bool {
+        matches!(self.state.load(Ordering::Acquire), RUNNING | STALE)
+    }
+
+    /// The same emulator on a new stream (a hidden pane shown again): what it showed stays until
+    /// the host's resume or attach arrives.
+    pub(crate) fn reopened(&self, stream: u32) -> Self {
+        Self {
+            session: self.session.clone(),
+            stream,
+            term: self.term.clone(),
+            mode: self.mode.clone(),
+            state: self.state.clone(),
+            cmds: self.cmds.clone(),
+            requested: Mutex::new(None),
+            driver: AtomicBool::new(false),
+        }
+    }
+
+    /// `resume_from`: the stream this emulator showed before (see [`Cmd::Subscribe`]).
+    pub(crate) fn subscribe_cmd(&self, resume_from: Option<u32>) -> Cmd {
         Cmd::Subscribe {
             stream: self.stream,
             session: self.session.clone(),
             term: self.term.clone(),
             mode: self.mode.clone(),
             state: self.state.clone(),
+            resume_from,
         }
     }
 
