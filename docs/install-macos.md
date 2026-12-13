@@ -38,6 +38,9 @@ releases only (no betas or release candidates).
 
 ## npm
 
+> **Not published yet.** npm packages follow in a later release. Until then, use Homebrew or the
+> disk image.
+
 ```sh
 npm install -g codeshellmanager
 ```

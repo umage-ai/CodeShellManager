@@ -127,7 +127,7 @@ Windows. Check these on the first real run:
 | Chocolatey `codeshellmanager` | Windows | `chocolatey.yml` (dispatched) | final | ready (`CHOCO_API_KEY`) |
 | Homebrew cask `umage-ai/tap/codeshellmanager` | macOS | `publish-packages.yml` | final | needs the repository `umage-ai/homebrew-tap` and `HOMEBREW_TAP_TOKEN` |
 | AUR `codeshellmanager-bin` | Linux | `publish-packages.yml` | final | needs an AUR account, the package created once, and `AUR_SSH_PRIVATE_KEY` |
-| npm `codeshellmanager` (+ 4 platform packages) | all three | `publish-packages.yml` | final | needs the npm org `umage-ai` and `NPM_TOKEN` |
+| npm `codeshellmanager` (+ 4 platform packages) | all three | `publish-packages.yml` | final | paused: left out of 2.0.0 while the npm organisation is decided; switched on by the repository variable `NPM_PUBLISH=true` (plus `NPM_TOKEN`) |
 | Scoop `umage-ai/codeshellmanager` | Windows | the bucket's own Excavator workflow | final | needs the repository `umage-ai/scoop-bucket`; set up after 2.0.0 (packaging/scoop/README.md) |
 | apt repository `umage-ai.github.io/CodeShellManager/apt` | Linux | `apt-repo.yml` (called by `release-v2-unix.yml`) | final | needs GitHub Pages (source: GitHub Actions) and `LINUX_REPO_GPG_KEY` |
 | dnf repository | Linux | not yet | | later: the same key and hosting (section 4) |

@@ -4,12 +4,31 @@ All notable changes to CodeShellManager. Versions follow [Semantic Versioning](h
 Release notes for 0.x (the WPF app, up to 0.11) are on the
 [Releases page](https://github.com/umage-ai/CodeShellManager/releases).
 
-## 2.0.0 (unreleased)
+## 2.0.0 (2026-12-13)
 
 CodeShellManager 2.0.0 is a ground-up rewrite of the WPF app (0.x, the last being 0.11) in Rust,
 with a native, GPU-rendered terminal (egui + wgpu over Windows ConPTY) in place of WebView2 and
 xterm.js, and a redesigned UI. Version numbers jump from 0.11 to 2.0 to mark the new app. It
 replaces 0.x: winget and Chocolatey upgrade it like any other release.
+
+### Lighter when idle, quicker to start
+
+- **Output nobody can see no longer redraws the window.** The window wakes only for output in a
+  pane it draws, and backs off when nothing changes; a keystroke wakes it at once. With 8 sessions
+  redrawing a status line ten times a second, the app's own CPU use fell to about a quarter.
+- **Background work stops when nothing changed.** The usage reader no longer re-reads unchanged
+  Claude files (even with the Claude usage add-on off it read them every 2 seconds), add-on status
+  checks use one worker instead of a thread per session, identical state saves are skipped, and
+  the alert detector reads only Claude sessions.
+- **Startup**: the emoji, symbol and CJK fonts load after the first frame (characters that need
+  them can show as boxes for a moment), remote access resumes once the window is up, and restored
+  sessions start at most four at a time. A session you start, focus or show goes first.
+- **Remote windows**: a hidden pane picks up where it was when shown again instead of fetching
+  its whole screen, devices share one snapshot, and an idle office sends nothing.
+- **The output index** writes a flush in one transaction (about 5 times faster) and reads live
+  usage totals about twice as fast.
+- The Overview's previews refresh up to five times a second, and with the Remote page closed the
+  title bar's remote indicator updates every 5 seconds.
 
 ### Security: installer log, remote limits, private data folder
 
@@ -86,10 +105,9 @@ replaces 0.x: winget and Chocolatey upgrade it like any other release.
   signed and notarized for macOS, and their AppImages can update themselves (AppImageUpdate,
   AppImageLauncher, Gear Lever).
 - **New install routes for final releases:** Homebrew (`brew install --cask
-  umage-ai/tap/codeshellmanager`, with `csm` on PATH), the AUR (`codeshellmanager-bin`), npm
-  (`npm install -g codeshellmanager`: `csm` and the app on all three platforms), a Scoop bucket,
-  and a signed **apt repository** for Debian and Ubuntu (amd64 and arm64), so `apt upgrade` keeps
-  the app current. Install guides: [Linux](docs/install-linux.md), [macOS](docs/install-macos.md).
+  umage-ai/tap/codeshellmanager`, with `csm` on PATH) and a signed **apt repository** for Debian
+  and Ubuntu (amd64 and arm64), so `apt upgrade` keeps the app current. npm and the AUR follow in
+  a later release. Install guides: [Linux](docs/install-linux.md), [macOS](docs/install-macos.md).
 - **Linux packages integrate with the desktop:** icons at every size (16 to 512 px, and SVG),
   AppStream metadata for software centres, and the `.deb` now names a maintainer address.
 - **The macOS app ships the `theme-fun` fonts** with its sample add-ons, as Windows and Linux
