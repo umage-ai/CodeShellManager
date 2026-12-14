@@ -62,8 +62,8 @@ cargo xtask ci --skip-cargo                      # layers, source policy, tool c
 - **Layering:** `csm-core` (pure) → `csm-pty`, `csm-term` → `csm-services` → `csm-engine` →
   `csm-ui` → `apps/*`. Lower crates never depend on higher ones; only `csm-ui` and apps use egui.
 - **`unsafe`:** workspace lint is `deny`; every crate root has `#![forbid(unsafe_code)]` except
-  `csm-pty`, whose Windows ConPTY module alone may `#[allow(unsafe_code)]`, each block with a
-  `// SAFETY:` comment.
+  `csm-pty`, whose Windows ConPTY module and one-call AppUserModelID module (`app_id.rs`) alone
+  may `#[allow(unsafe_code)]`, each block with a `// SAFETY:` comment.
 - **Never crash on input.** No `unwrap`/`expect`/`panic!`/indexing on values derived from PTY
   output, state files, imports, OSC payloads or git output. Tests may unwrap.
 - **Never block the UI thread.** No process spawn, file or network I/O, or lock waits in egui

@@ -330,7 +330,8 @@ the stack holds.
    `CreatePseudoConsole`, `ResizePseudoConsole`, `ClosePseudoConsole`, process attributes). That is
    unavoidable FFI, and portable-pty cannot be used for it (bare-name DLL load). Every unsafe
    block carries a `// SAFETY:` comment, and the module is kept small enough to review in one
-   sitting. Rationale: one auditable FFI surface instead of forking portable-pty, while Craft's
+   sitting. A second, one-call exception sits beside it: `app_id.rs`, which sets the process's
+   AppUserModelID so the running window joins its taskbar pin (no safe API exists). Rationale: one auditable FFI surface instead of forking portable-pty, while Craft's
    safe-only rule holds everywhere else.
 5. **Redesign review:** The maintainers go through the mock-ups before Phase 3. Mock-ups are
    published as a private page.

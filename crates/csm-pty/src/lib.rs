@@ -11,8 +11,8 @@
 //! Output read before the first subscriber is kept and flushed in order ([`early`]). The whole
 //! process tree is killed on drop (Job Object on Windows, the session's process group on Unix).
 //!
-//! `unsafe` is denied crate-wide; only the Windows FFI module opts back in, and every block
-//! there carries a `// SAFETY:` comment.
+//! `unsafe` is denied crate-wide; only the Windows FFI modules opt back in (`conpty`, and
+//! `app_id` for the process's AppUserModelID), and every block there carries a `// SAFETY:` comment.
 
 #![deny(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
@@ -22,6 +22,9 @@ pub mod cmdline;
 pub mod early;
 pub mod policy;
 
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod app_id;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod conpty;
@@ -38,6 +41,8 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 
 pub use early::{EarlyOutputBuffer, OutputSink};
+#[cfg(windows)]
+pub use app_id::set_process_app_id;
 
 /// A PTY size in character cells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

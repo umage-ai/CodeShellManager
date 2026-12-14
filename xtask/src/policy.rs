@@ -5,7 +5,7 @@
 //!    and the doctor's self-test) and this crate.
 //! 2. No `std::fs`, `std::process`, `std::net`, `thread::sleep` or blocking `.recv()` in UI frame
 //!    code (`csm-ui`'s screens and widgets): send the work to a background thread.
-//! 3. `unsafe` only in `csm-pty`'s ConPTY module; every other crate root says
+//! 3. `unsafe` only in `csm-pty`'s ConPTY and AppUserModelID modules; every other crate root says
 //!    `#![forbid(unsafe_code)]`; no `#[allow(unsafe_code)]` elsewhere.
 //! 4. Crate roots of production crates deny `unwrap`/`expect`/`panic!`/`todo!`/`unimplemented!`/
 //!    `unreachable!` (`DENY_ROOTS`).
@@ -32,7 +32,7 @@ use crate::Findings;
 const PROCESS_ALLOWED: &[&str] =
     &["crates/csm-engine/src/proc.rs", "crates/csm-pty/", "crates/csm-setup/src/", "crates/csm-services/src/git/run.rs", "xtask/"];
 /// Where `unsafe` may appear.
-const UNSAFE_ALLOWED: &[&str] = &["crates/csm-pty/src/conpty.rs", "crates/csm-pty/src/conpty/"];
+const UNSAFE_ALLOWED: &[&str] = &["crates/csm-pty/src/conpty.rs", "crates/csm-pty/src/conpty/", "crates/csm-pty/src/app_id.rs"];
 /// UI frame code: nothing here may touch the disk, spawn, or wait.
 const UI_FRAME: &[&str] =
     &["crates/csm-ui/src/screens/", "crates/csm-ui/src/widgets.rs", "crates/csm-ui/src/terminal/view.rs", "crates/csm-ui/src/terminal/render.rs"];
