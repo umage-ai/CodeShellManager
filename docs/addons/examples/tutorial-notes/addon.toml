@@ -1,0 +1,25 @@
+# Tutorial add-on: a process add-on in plain Node.js (docs/build-an-addon.md, steps 5 and 6).
+#
+# Copy this folder (addon.toml and plugin.js) to <config dir>/addons/tutorial-notes/, press Reload
+# in Settings > Add-ons, then Enable. Needs Node.js 18 or newer on PATH (`node --version`).
+#
+# CodeShellManager starts `node plugin.js` with the add-on folder as its working folder and talks
+# to it over stdin and stdout. It adds the tools tutorial-notes.add, .list, .remove and .grab, and
+# a screen, Notes.
+
+[addon]
+id = "tutorial-notes"
+name = "Notes (tutorial)"
+version = "0.1.0"
+description = "Keeps short notes: add them from the palette, the CLI, an agent or its own screen, and grab the last line of a session's screen."
+api = 1
+kind = "process"
+author = "CodeShellManager tutorial"
+
+[process]
+argv = ["node", "plugin.js"]
+# The most its tools may use. stores_data: it writes only in the folder CSM gives it.
+# reads_session_content: `grab` returns text from a session's screen.
+effects = ["stores_data", "reads_session_content"]
+# Core tools it may run through csm/call without a consent card each time.
+calls = ["session_read_screen"]

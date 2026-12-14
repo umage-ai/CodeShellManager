@@ -581,12 +581,12 @@ pub fn action_policy(addon: &str, tool: &str, params: &Value) -> ActionPolicy {
     match tool {
         // A button opens only its own add-on's screens (SEC-22): another add-on's screen would get
         // a context this add-on chose. Screen instances are opaque ids it cannot prove it owns, so
-        // closing is left to the add-on itself (`screen/close`).
+        // closing is left to the person.
         "screen_open" => match params.get("screen").and_then(Value::as_str).and_then(split_tool_id) {
             Some((owner, _)) if owner == addon => ActionPolicy::Direct,
             _ => ActionPolicy::Refused(format!("a screen button may only open screens of its own add-on (`{addon}.<name>`)")),
         },
-        "screen_close" => ActionPolicy::Refused("a screen button cannot close screens; an add-on closes its own with `screen/close`".into()),
+        "screen_close" => ActionPolicy::Refused("a screen button cannot close screens; the person closes them".into()),
         // Opening one of its own remotes (an agent the add-on runs) is what a click on that remote
         // under "Remote…" does, so it runs as the person's click. Another add-on's remote is
         // refused: its tool would run on this add-on's say-so.

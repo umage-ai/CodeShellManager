@@ -240,7 +240,8 @@ Themes come from add-on packs too: a pack lists colours (no code) and Settings â
 the dark and the light theme. A theme can also style the window (`[theme.style]`: corners, bevelled
 borders, title bar colours, and UI and terminal fonts the pack ships); **Fun themes** has Emacs,
 Windows 98 and Blossom.
-Write your own: [docs/addons.md](docs/addons.md).
+Write your own: [docs/build-an-addon.md](docs/build-an-addon.md) is a step-by-step guide, and
+[docs/addons.md](docs/addons.md) the reference.
 
 ### Remote access
 
