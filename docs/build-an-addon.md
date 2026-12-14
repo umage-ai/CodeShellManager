@@ -74,8 +74,9 @@ Open **Settings > Add-ons** and press **Reload**. The row reads `Hello 0.1.0`, `
 ### The loop
 
 1. Edit `addon.toml`.
-2. Press **Reload** in Settings > Add-ons. The folder is not watched: a change is read when you
-   reload (or when the app starts).
+2. Press **Reload** in Settings > Add-ons. A change is read when you reload (or when the app
+   starts). One exception: while an add-on with themes is enabled, its `addon.toml` is checked
+   every second, so saving an edit there turns it off at once, without Reload.
 3. The add-on is off again, with the message `the file changed since you enabled it; review it
    and enable it again`. Enabling stores a digest of the exact file you approved, so any change
    needs a new approval. Press **Enable…** again.
@@ -92,8 +93,8 @@ picked up within about a second and it stays enabled (step 3).
 - **One entry is skipped** when it is malformed: a bad argv token, a bad regex, an unknown
   status. The rest still loads, and the row lists each one as `Skipped: <where>: <why>`, for
   example `Skipped: [[profile]] #1: ...`.
-- **An unknown key inside a table is not reported.** `agrs = [...]` instead of `args` is simply
-  ignored. If something you wrote has no effect, check the spelling.
+- **An unknown key inside most tables is not reported.** `agrs = [...]` instead of `args` is
+  simply ignored. (Unknown tables, and unknown keys in a `[[theme]]`, are reported.) If something you wrote has no effect, check the spelling.
 
 See [Errors: whole add-on or one entry](addons.md#errors-whole-add-on-or-one-entry).
 
@@ -201,6 +202,9 @@ the last line. The rules above read:
 | `\(Y\)es/\(N\)o[^\n]*$` | The last line holds Aider's question, `... (Y)es/(N)o [Yes]:` |
 | `Waiting for [^\n]*$` | The last line is Aider's `Waiting for <model>` spinner |
 | `(^\|\n)[\w-]*> ?$` | The last line is the prompt, `> ` (or `architect> ` and the like) |
+
+Trailing spaces are trimmed from each line before the rules see it, so the prompt `> ` arrives as
+`>`. Never require a space before `$`: write ` ?$` or `\s*$`, as the idle rule does.
 
 Use `(?m)` at the start of a pattern if you want `^` and `$` to match at every line.
 
@@ -398,7 +402,8 @@ calls = ["session_read_screen"]
 - `calls` lists app tools the add-on may run without a consent card each time (below).
 
 A process add-on contributes tools (and screens and New session forms). A `[[profile]]`,
-`[[command]]` or `[[theme]]` in it is ignored and reported; put those in a pack.
+`[[run_template]]`, `[[slash]]`, `[[command]]` or `[[theme]]` in it is ignored and reported; put
+those in a pack.
 
 Put [plugin.js](addons/examples/tutorial-notes/plugin.js) beside it. The rest of this step goes
 through what it does.
@@ -514,8 +519,8 @@ input.on('line', (line) => {
     else resolve(msg.result || {});
   }
 });
-// Our stdin closed: nothing more will come. (To stop us, CodeShellManager ends the process.)
-input.on('close', () => process.exit(0));
+// When stdin closes, nothing more will come. (To stop us, CodeShellManager ends the process.)
+// Nothing else keeps Node running, so the process then ends on its own once its output is written.
 ```
 
 Tool calls are handled without blocking: `grab` waits for its `csm/call` answer while other
@@ -603,7 +608,7 @@ Install the folder (`addon.toml` and `plugin.js`), Reload, Enable. The row reads
 - The process is stopped when it exits, writes a line that is not a JSON-RPC message, writes a
   line over 1 MiB, or does not answer `initialize` within 10 seconds. Calls waiting on it fail
   with "the add-on stopped before it answered".
-- It is started again after 1, 2, 4, 8 and 16 seconds. After 5 failures in a row it is left alone
+- It is started again after 1, 2, 4, 8 and 16 seconds. After 5 restarts (6 failures in a row) it is left alone
   (`gave up after repeated crashes`) until you press **Restart** in Settings > Add-ons
   (`plugin_restart`). A run that lasted 60 seconds resets the count.
 - Disabling the add-on, a reload that finds its `addon.toml` changed, or quitting the app stops
@@ -671,6 +676,7 @@ Opening sends a request. Answer within 10 seconds with revision 1 and the tree:
 <- {"jsonrpc":"2.0","id":9,"result":{"rev":1,"root":{"type":"column","gap":"md","children":[...]}}}
 ```
 
+`theme` is there only when whoever opened the screen passed one; Settings > Add-ons does not.
 `instance` names this open screen in every later message. The example remembers each open
 instance and the last revision it sent:
 
@@ -804,7 +810,7 @@ example's own `csm/log`. Set `CSM_LOG=debug` before starting the app for more.
 | The add-on is not listed | The folder name and that it holds `addon.toml`; press Reload. A `--clean` run reads no add-ons. |
 | `error` on the row | The message: TOML syntax, a missing `[addon]` field, folder name and id differ |
 | An entry is missing | `Skipped:` lines on the row, or `problems` in `csm addon-list --json` |
-| A setting has no effect | The key's spelling: unknown keys inside a table are ignored silently |
+| A setting has no effect | The key's spelling: unknown keys inside most tables are ignored silently |
 | `Process: crashed` | `Last error` on the row; `csm plugin-status --json` for the stderr tail |
 | A tool is missing | `problems` in `csm plugin-status --json` (a bad id, an undeclared effect) |
 | A status rule never fires | Read the screen (`session-read-screen`); remember `^` and `$` are the start and end of all 12 lines |

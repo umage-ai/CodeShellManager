@@ -23,6 +23,8 @@ fn the_generic_agent_example_parses_clean() {
     assert_eq!(st("working on it\n? Which file should I change"), Some(ProfileStatus::NeedsYouQuestion));
     assert_eq!(st("> fix the build\nthinking..."), Some(ProfileStatus::Working));
     assert_eq!(st("thinking...\ndone: 3 files changed\n> "), Some(ProfileStatus::Idle));
+    // The engine trims trailing spaces from each screen line, so the prompt arrives as `>`.
+    assert_eq!(st("thinking...\ndone: 3 files changed\n>"), Some(ProfileStatus::Idle));
     assert_eq!(p.run_templates[0].argv, vec!["npm", "test"]);
     assert_eq!(p.run_templates[0].cwd.as_deref(), Some("{folder}"));
     assert_eq!(p.slash[0].command, "/review");

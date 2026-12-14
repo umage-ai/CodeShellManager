@@ -130,7 +130,8 @@ A profile is an agent launch profile. `addon-id.name` is its id.
   `working`, `idle` or `done` (done shows as "done, unseen"). No match leaves the status to the
   usual rules. The lines are matched as one text joined with line breaks, so `^` and `$` are the
   start and end of those lines, not of each line: `[^\n]*$` matches only on the last line, and
-  `(?m)` makes `^` and `$` match at every line.
+  `(?m)` makes `^` and `$` match at every line. Trailing spaces are trimmed from each line first, so a
+  rule never requires one before `$` (write `> ?$`, not `> $`).
 - **Resume.** Restore starts a session again unless its profile says otherwise:
   - `"re-run"` relaunches the same argv.
   - `"none"`, and a profile without `resume` (the default), brings the session back **asleep**;
@@ -613,7 +614,7 @@ A `csm/call` from a plugin runs as `add-on <id>`. An MCP client may not claim a 
   line **over 1 MiB**, or does **not answer `initialize` within 10 seconds** is stopped. Its tools
   are removed, and any call waiting on it fails with "stopped before it answered".
 - A stopped process starts again after a backoff of 1, 2, 4, 8 and 16 seconds (capped at 30). After
-  **5 failures in a row** it is left alone (state `gave_up`) until `plugin_restart`. A run that lasted
+  **5 restarts (6 failures in a row)** it is left alone (state `gave_up`) until `plugin_restart`. A run that lasted
   60 seconds before it failed starts the count again.
 - `plugin_status` shows, per enabled process add-on: `state` (`starting`, `running`, `crashed`,
   `gave_up`, `stopped`), `pid`, `restarts`, `last_error`, its `tools`, the handshake `problems`, and

@@ -59,11 +59,20 @@ function load() {
   }
 }
 
+// A failed write (disk full, folder removed) must not end the process: keep the notes in memory,
+// say so in the status line and on stderr (CodeShellManager's log), and try again next time.
+let saveError = null;
 function save() {
   if (!dataFile) return;
   const tmp = dataFile + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify({ notes }, null, 2));
-  fs.renameSync(tmp, dataFile);
+  try {
+    fs.writeFileSync(tmp, JSON.stringify({ notes }, null, 2));
+    fs.renameSync(tmp, dataFile);
+    saveError = null;
+  } catch (e) {
+    saveError = e.message;
+    console.error(`could not save the notes: ${e.message}`);
+  }
 }
 
 function addNote(text, by) {
@@ -76,6 +85,7 @@ function addNote(text, by) {
 
 // The one-line status CodeShellManager shows for the add-on.
 function showStatus() {
+  if (saveError) return notify('csm/status', { text: 'Notes not saved', tone: 'error' });
   notify('csm/status', notes.length
     ? { text: `${notes.length} note${notes.length === 1 ? '' : 's'}`, tone: 'ok' }
     : { text: 'No notes', tone: 'idle' });
@@ -283,5 +293,5 @@ input.on('line', (line) => {
     else resolve(msg.result || {});
   }
 });
-// Our stdin closed: nothing more will come. (To stop us, CodeShellManager ends the process.)
-input.on('close', () => process.exit(0));
+// When stdin closes, nothing more will come. (To stop us, CodeShellManager ends the process.)
+// Nothing else keeps Node running, so the process then ends on its own once its output is written.
