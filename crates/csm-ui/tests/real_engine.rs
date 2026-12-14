@@ -104,9 +104,14 @@ fn rig(exit_on_close: bool) -> Rig {
 }
 
 fn rig_with(exit_on_close: bool, shutdown_budget: Duration) -> Rig {
+    rig_tweaked(exit_on_close, shutdown_budget, |_, _| {})
+}
+
+/// A rig whose engine options and starting state `tweak` adjusts.
+fn rig_tweaked(exit_on_close: bool, shutdown_budget: Duration, tweak: impl FnOnce(&mut StateOptions, &mut csm_core::models::AppState)) -> Rig {
     let ptys: Ptys = Arc::new(Mutex::new(Vec::new()));
     let list = ptys.clone();
-    let options = StateOptions {
+    let mut options = StateOptions {
         pty: Arc::new(move |o: SpawnOptions| {
             let p = Arc::new(FakePty {
                 argv: o.argv.iter().map(|a| a.to_string_lossy().into_owned()).collect(),
@@ -130,6 +135,7 @@ fn rig_with(exit_on_close: bool, shutdown_budget: Duration) -> Rig {
     let mut app = csm_core::models::AppState::default();
     app.settings.claude_launch_stagger_ms = 0;
     app.settings.auto_resume_claude = false;
+    tweak(&mut options, &mut app);
     let engine = Engine::start(State::new(app, options), csm_ui::app_tools()).unwrap();
     let folder = std::env::temp_dir().display().to_string();
     let opts = EngineOptions {
@@ -757,4 +763,33 @@ fn a_family_that_is_not_installed_falls_back_with_a_notice() {
     r.until("the notice", |r| r.toast_contains("“No Such Font Family 7f3a” could not be used"));
     assert!(r.toast_contains("using the built-in font"));
     assert!(drawn_face(&r).1, "the built-in font is drawn");
+}
+
+/// The one-time "Star on GitHub" card: shown by the engine after a week of use (a saving run),
+/// answered on the card; Star opens the repository through `open_url`'s opener.
+#[test]
+fn the_star_card_shows_after_a_week_and_star_opens_the_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state.json");
+    let opened: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let log = opened.clone();
+    let today = csm_core::star_nudge::day_of(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64);
+    let mut r = rig_tweaked(true, Duration::from_millis(1200), move |o, app| {
+        o.save_path = Some(state);
+        o.url_opener = Arc::new(move |u| log.lock().unwrap().push(u));
+        app.star_nudge = csm_core::star_nudge::StarNudge { days_used: 6, last_day: Some(today - 1), ..Default::default() };
+    });
+    r.until("the star card", |r| r.has(csm_ui::screens::overlays::STAR_NUDGE_TITLE));
+    r.h.get_by_label("Star on GitHub").click();
+    r.until("the card gone", |r| !r.has(csm_ui::screens::overlays::STAR_NUDGE_TITLE));
+    assert_eq!(*opened.lock().unwrap(), vec![csm_core::star_nudge::REPO_URL.to_owned()]);
+}
+
+#[test]
+fn the_star_card_never_shows_in_a_run_that_does_not_save() {
+    let mut r = rig_tweaked(true, Duration::from_millis(1200), |_, app| {
+        app.star_nudge = csm_core::star_nudge::StarNudge { days_used: 30, ..Default::default() };
+    });
+    r.until("the first frames", |r| r.has("No sessions yet"));
+    assert!(!r.has(csm_ui::screens::overlays::STAR_NUDGE_TITLE));
 }

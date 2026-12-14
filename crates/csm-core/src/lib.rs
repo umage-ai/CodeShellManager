@@ -45,6 +45,7 @@ pub mod subagents;
 pub mod shell_integration;
 pub mod sidebar_drop;
 pub mod sidebar_selection;
+pub mod star_nudge;
 pub mod state;
 pub mod tasks;
 pub mod terminal_font;

@@ -29,6 +29,7 @@ pub(crate) mod new_session;
 mod new_session_dialog;
 mod sessions;
 mod slash;
+pub(crate) mod star;
 mod snapshots;
 pub(crate) mod tasks;
 mod themes;
@@ -53,6 +54,7 @@ pub(crate) fn specs() -> Vec<ToolSpec> {
     v.extend(keymap::specs());
     v.extend(storage::specs());
     v.extend(update::specs());
+    v.extend(star::specs());
     v.extend(autostart::specs());
     v.extend(explorer_menu::specs());
     v.extend(git::specs());
@@ -103,7 +105,7 @@ pub(crate) fn precheck(id: &str, caller: &Caller, params: &Value, state: &State)
     if let Some(e) = peer::precheck(id, caller, state.options.peer_host.as_ref()).or_else(|| peer_client::precheck(id, caller)) {
         return Some(e);
     }
-    if let Some(e) = backup::precheck(id, caller).or_else(|| app::precheck(id, caller)).or_else(|| open::precheck(id, caller)) {
+    if let Some(e) = backup::precheck(id, caller).or_else(|| app::precheck(id, caller)).or_else(|| open::precheck(id, caller)).or_else(|| star::precheck(id, caller)) {
         return Some(e);
     }
     if id.starts_with("task_")
