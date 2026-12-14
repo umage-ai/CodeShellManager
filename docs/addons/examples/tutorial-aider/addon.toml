@@ -1,0 +1,56 @@
+# Tutorial add-on: a launch profile for Aider (docs/build-an-addon.md, steps 2 and 4).
+#
+# Copy this folder to <config dir>/addons/tutorial-aider/, press Reload in Settings > Add-ons,
+# then Enable. The id must equal the folder name. Needs `aider` on PATH
+# (python -m pip install aider-install && aider-install).
+#
+# The status patterns match Aider's prompts as they read when this was written: a question ending
+# in "(Y)es/(N)o ... [Yes]:", "Waiting for <model>" while it works, and the "> " input prompt.
+# If a status stops following Aider after an update, read the screen (csm session-read-screen)
+# and adjust the pattern. Patterns are TOML literal strings ('...'): a backslash is a regex one.
+
+[addon]
+id = "tutorial-aider"
+name = "Aider (tutorial)"
+version = "0.1.0"
+description = "Launch Aider with status detection, a pytest run command and two Aider slash commands."
+api = 1
+kind = "pack"
+author = "CodeShellManager tutorial"
+homepage = "https://aider.chat"
+
+# A session started from this profile runs `aider --no-auto-commits`.
+[[profile]]
+name = "aider"
+argv = ["aider"]
+args = ["--no-auto-commits"]
+resume = "re-run"
+# Checked against the last 12 non-empty screen lines; the first match wins. `$` without (?m) is the
+# end of those lines, so a rule ending in `$` only matches what is on the last line now.
+status = [
+  { match = '\(Y\)es/\(N\)o[^\n]*$', status = "needs_you_approval" },
+  { match = 'Waiting for [^\n]*$', status = "working" },
+  { match = '(^|\n)[\w-]*> ?$', status = "idle" },
+]
+
+# A run command the person can add to a session's Runs.
+[[run_template]]
+name = "pytest"
+argv = ["pytest", "-q"]
+cwd = "{folder}"
+
+# Slash presets for the slash menu (added only when the person does not have the same command).
+[[slash]]
+command = "/undo"
+description = "Undo the last commit Aider made"
+
+[[slash]]
+command = "/tokens"
+description = "Show what is in the context window"
+
+# Step 4: a palette command. It calls an existing tool with fixed params.
+[[command]]
+id = "new"
+title = "New Aider session"
+tool = "session_new"
+params = { profile = "tutorial-aider.aider", name = "Aider" }

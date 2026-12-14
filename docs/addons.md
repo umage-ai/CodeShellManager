@@ -5,6 +5,9 @@ Spec for the manifest format, the enable rules and the tools. The code is `csm-c
 (parsing, pure), `csm-services::addons` (the folder), `csm-engine::addons` and `tools/addons.rs`
 (state and tools), and `csm-ui/src/screens/addons.rs` (Settings > Add-ons).
 
+New to add-ons? [build-an-addon.md](build-an-addon.md) builds a pack, a theme, a process add-on
+and a screen step by step. This page is the reference it links to.
+
 ## Where add-ons live
 
 An add-on is a folder `<config dir>/addons/<id>/` containing `addon.toml`. The config dir is the
@@ -1100,6 +1103,12 @@ refuse the tree: the node draws a notice ("This file is too large to show here (
 with status rules, a run template, a slash preset and a palette command. Copy the folder into
 `<config dir>/addons/`, then enable it in Settings > Add-ons. `crates/csm-core/tests/example_pack.rs`
 parses it with no problems.
+
+The add-ons [build-an-addon.md](build-an-addon.md) builds are beside it: `tutorial-aider` (a
+profile with status rules, a run template, slash presets and a palette command), `tutorial-theme`
+(a theme) and `tutorial-notes` (a process add-on in Node.js with tools, a standing call and a
+screen). `example_pack.rs` parses them, and `crates/csm-engine/tests/tutorial_addons.rs` runs them
+through the engine (the Node.js one only where `node` is on PATH).
 
 ## Built-in add-ons
 
