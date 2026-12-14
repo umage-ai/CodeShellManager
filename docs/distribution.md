@@ -113,8 +113,8 @@ Windows. Check these on the first real run:
 - **The release race.** The wait and the create-or-update path have not run against a real tag.
 - **Signing steps.** Developer ID signing, notarization and stapling run only with real secrets on
   a tag.
-- **Dispatch from main.** Like `release-v2.yml`, a copy of a workflow must exist on `main` before
-  `gh workflow run <file> --ref v2` can dispatch it; that includes `publish-packages.yml`.
+- **Dispatch from main.** GitHub dispatches only a workflow that exists on `main` (the default
+  branch): `gh workflow run <file>` runs main's copy.
 
 ## 2. Channels and order
 

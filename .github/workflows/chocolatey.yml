@@ -13,10 +13,9 @@ name: Publish to Chocolatey
 # GITHUB_TOKEN do not trigger other workflows, and CI / Release creates the Release
 # with that token. **Dispatching this manually is the release process**:
 #
-#     gh workflow run chocolatey.yml --ref v2 -f tag=vX.Y.Z
+#     gh workflow run chocolatey.yml -f tag=vX.Y.Z
 #
-# (`--ref v2` runs v2's copy of this file rather than main's older one; drop it once main has
-# v2's workflows. Once the package-publish environment allows `v*` tags only, use `--ref vX.Y.Z`.)
+# (Once the package-publish environment allows `v*` tags only, add `--ref vX.Y.Z`.)
 #
 # See docs/release.md for the full post-tag checklist.
 #

@@ -1,6 +1,6 @@
 # Releasing CodeShellManager 2 on Windows, as a drop-in replacement for the WPF app
 
-When `v2` is merged into `main`, version 2 becomes **the** CodeShellManager. People who have the
+Since 2.0.0 (`v2` merged into `main`), version 2 is **the** CodeShellManager. People who have the
 WPF app (0.x, last release v0.11.0) installed by MSI, winget (`UmageAI.CodeShellManager`) or
 Chocolatey (`codeshellmanager`) must get version 2 through the upgrade they already use, keep
 their sessions, and never lose the WPF app's data.
@@ -142,11 +142,11 @@ Nothing here runs without the maintainer's say-so. Tags are created by hand.
 3. Final: tag `v2.0.0`. The release is a normal release, marked latest.
 4. Dispatch the package workflows with the tag (they never run on their own; see the comments
    in each file for why the `release` trigger does not fire):
-   - `gh workflow run winget.yml --ref v2 -f tag=v2.0.0`
-   - `gh workflow run chocolatey.yml --ref v2 -f tag=v2.0.0`
+   - `gh workflow run winget.yml --ref main -f tag=v2.0.0`
+   - `gh workflow run chocolatey.yml --ref main -f tag=v2.0.0`
 
-   `--ref v2` runs v2's hardened copies; without it GitHub runs `main`'s, which are the WPF line's
-   old files until #203 is merged. Drop `--ref v2` once `main` has v2's workflows. Once the
+   (For 2.0.0 these ran with `--ref v2`, before `main` had v2's workflows; that is no longer
+   needed: `--ref main` or no `--ref` runs the same files.) Once the
    `package-publish` environment allows `v*` tags only ("Manual hardening"), dispatch on the tag
    itself instead: `--ref v2.0.0`. Each run waits for a reviewer's approval of `package-publish`.
 5. After the winget PR is merged: `winget upgrade UmageAI.CodeShellManager` on a machine with
@@ -281,8 +281,8 @@ On every tag (beta, rc or final):
    - **Scoop** (from the first release after 2.0.0): the bucket's Excavator picks the release up
      within hours; or run `.\bin\checkver.ps1 -App codeshellmanager -Update` in the bucket.
    A job that was skipped (missing secret) or failed: fix the cause, then
-   `gh workflow run publish-packages.yml --ref v2 -f tag=v<ver>` (needs a copy of the file on `main`, like
-   `winget.yml`; `--ref v2` as there, or `--ref v<ver>` once `package-publish` allows tags only).
+   `gh workflow run publish-packages.yml --ref main -f tag=v<ver>` (or `--ref v<ver>` once
+   `package-publish` allows tags only).
    It checks that the tag still names the commit a release run built. Every job skips what is
    already published.
 6. winget and Chocolatey as in the Windows checklist (step 4 there).
@@ -727,10 +727,10 @@ environments protect nothing. Only a repository admin can do them, in this order
    before signing, and every package publish before it runs.
 3. **Deployment branches and tags:** *Selected branches and tags* > Add rule > **Tag** `v*`, on
    both. Consequences:
-   - A `release-v2.yml` dry run (dispatched on `v2` or `main`) uses no environment: it is signed
+   - A `release-v2.yml` dry run (dispatched on `main`) uses no environment: it is signed
      only while the `AZURE_*` repository secrets still exist, and **unsigned** after step 4.
      Recommended: let dry runs be unsigned (a signed stable dry-run MSI upgrades a real WPF install).
-     If dry runs must sign, add a **Branch** rule `v2` to `release-signing` and change the `sign`
+     If dry runs must sign, add a **Branch** rule `main` to `release-signing` and change the `sign`
      job's `environment:` expression to name the environment for that branch too.
    - A `release-macos/<tag>` branch (checking macOS signing without a new tag) asks for
      `release-signing`; it is refused under a tags-only rule. Add a **Branch** rule
