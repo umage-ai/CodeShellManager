@@ -152,7 +152,7 @@ Nothing here runs without the maintainer's say-so. Tags are created by hand.
 5. After the winget PR is merged: `winget upgrade UmageAI.CodeShellManager` on a machine with
    0.11.0 installed; and `choco upgrade codeshellmanager` likewise.
 
-Dry run at any time (artifact only, nothing published): `gh workflow run release-v2.yml --ref v2 -f channel=stable`. It uses no environment, so it is signed only while the `AZURE_*` secrets are also repository secrets, and unsigned once they live in `release-signing` alone (recommended; "Manual hardening").
+Dry run at any time (artifact only, nothing published): `gh workflow run release-v2.yml --ref main -f channel=stable`. It uses no environment, so it is signed only while the `AZURE_*` secrets are also repository secrets, and unsigned once they live in `release-signing` alone (recommended; "Manual hardening").
 
 ### Version numbers
 
@@ -288,6 +288,9 @@ On every tag (beta, rc or final):
 6. winget and Chocolatey as in the Windows checklist (step 4 there).
 
 ## Merging into main
+
+**Done.** `v2` was merged into `main` for 2.0.0 (#210, 2026-12-13), and `main` has been the
+working branch since #220 (2026-12-14); `v2` is frozen. The list below is kept as a record.
 
 `main` today holds the WPF app's `build.yml`, `winget.yml`, `chocolatey.yml`, `.chocolatey/`,
 `installer/CodeShellManager.wxs` and a copy of `release-v2.yml`. When `v2` is merged into it:
@@ -726,7 +729,8 @@ environments protect nothing. Only a repository admin can do them, in this order
    self-review* if there are two or more maintainers). Every tag run then waits for an approval
    before signing, and every package publish before it runs.
 3. **Deployment branches and tags:** *Selected branches and tags* > Add rule > **Tag** `v*`, on
-   both. Consequences:
+   both. (`package-publish`: done 2026-12-14, with Allan as required reviewer. `release-signing`:
+   not yet.) Consequences:
    - A `release-v2.yml` dry run (dispatched on `main`) uses no environment: it is signed
      only while the `AZURE_*` repository secrets still exist, and **unsigned** after step 4.
      Recommended: let dry runs be unsigned (a signed stable dry-run MSI upgrades a real WPF install).

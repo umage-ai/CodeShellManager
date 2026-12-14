@@ -34,7 +34,7 @@ cargo xtask ci --skip-cargo                      # layers, source policy, tool c
   and goes to winget (`UmageAI.CodeShellManager`) and Chocolatey (`codeshellmanager`) by
   dispatching `winget.yml` / `chocolatey.yml` with its tag, by hand, only when Allan says so.
 - A dry run (unsigned MSI and zip as a workflow artifact, no release):
-  `gh workflow run release-v2.yml --ref v2 -f channel=beta|stable`.
+  `gh workflow run release-v2.yml --ref main -f channel=beta|stable`.
 - MSI versions are numeric: `2.0.0-beta.N` -> `2.0.0.N`, `-rc.N` -> `2.0.0.(100+N)`, final -> `2.0.0`.
 - The channel is compiled in: `CSM_CHANNEL=beta` (set by `release-v2.yml` for beta builds;
   unset = stable, also for every local build) gives a beta its own data folders
