@@ -586,6 +586,11 @@ pub struct AppState {
     #[serde(deserialize_with = "lenient", skip_serializing_if = "UiState::is_default")]
     pub ui: UiState,
 
+    /// The one-time "Star on GitHub" card: days of use and the answer (`csm_core::star_nudge`).
+    /// Absent in WPF files and older ones; read leniently (a bad value is a fresh count).
+    #[serde(deserialize_with = "lenient_star", skip_serializing_if = "is_default_star")]
+    pub star_nudge: crate::star_nudge::StarNudge,
+
     /// Version of the Rust app's file format; absent in files the WPF app wrote. The Rust app
     /// stamps it on every save.
     #[serde(rename = "CsmRsVersion", skip_serializing_if = "Option::is_none")]
@@ -595,6 +600,14 @@ pub struct AppState {
 fn lenient_entries<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<OpenWithEntry>, D::Error> {
     let serde_json::Value::Array(items) = serde_json::Value::deserialize(d)? else { return Ok(Vec::new()) };
     Ok(items.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
+}
+
+fn lenient_star<'de, D: serde::Deserializer<'de>>(d: D) -> Result<crate::star_nudge::StarNudge, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or_default())
+}
+
+fn is_default_star(n: &crate::star_nudge::StarNudge) -> bool {
+    *n == crate::star_nudge::StarNudge::default()
 }
 
 fn nd_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<AppSettings, D::Error> {
@@ -617,6 +630,7 @@ impl Default for AppState {
             mcp_grants: Vec::new(),
             pending_open_with: Vec::new(),
             ui: UiState::default(),
+            star_nudge: Default::default(),
             csm_rs_version: None,
         }
     }

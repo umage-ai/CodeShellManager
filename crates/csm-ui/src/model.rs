@@ -1066,6 +1066,8 @@ pub struct UiModel {
     /// A newer release than this build (`update_check`): the title bar's "Update available"
     /// badge, which opens `url` (`open_url`) and can be dismissed (`update_dismiss`).
     pub update: Option<UpdateBadge>,
+    /// Show the one-time "Star CodeShellManager on GitHub" card (`star_nudge_answer`).
+    pub star_nudge: bool,
     /// Standing warnings, drawn as strips under the title bar until their cause is gone.
     pub warnings: Vec<WarningRow>,
     /// The running SSH port forwards (`session_port_forwards`): the Session tab's Ports list.

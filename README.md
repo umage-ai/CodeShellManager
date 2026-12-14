@@ -15,7 +15,13 @@ them needs you.
 Native and GPU-rendered (Rust, egui + wgpu), on Windows, macOS and Linux. Drive it from its own window, from the
 `csm` command line, or let your agents drive it over MCP.
 
-[![Watch the demo (1 min 23 s): CodeShellManager with several agent sessions side by side](docs/media/demo-thumbnail.png)](docs/media/codeshellmanager-2-demo.mp4)
+[![Watch the demo on YouTube (1 min 23 s): CodeShellManager with several agent sessions side by side](docs/media/demo-thumbnail.png)](https://youtu.be/ScdK6EKwQP8)
+
+[Watch the demo on YouTube](https://youtu.be/ScdK6EKwQP8) (or [download the MP4](docs/media/codeshellmanager-2-demo.mp4)).
+
+**Install:** Windows `winget install UmageAI.CodeShellManager` · macOS
+`brew install --cask umage-ai/tap/codeshellmanager` · Linux: [AppImage, .deb, .rpm and an apt
+repository](docs/install-linux.md) · [all options](#installation)
 
 > **New in 2.0:** a ground-up rewrite, now on Windows, macOS and Linux, with the Needs you inbox,
 > the Board, remote access from your laptop, the `csm` CLI and MCP server, and much more.
