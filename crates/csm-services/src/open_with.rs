@@ -29,6 +29,7 @@ use crate::winpath;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub mod detect;
+pub mod icon;
 
 /// Which platform's path and program rules apply. The Windows rules are the WPF app's, measured
 /// against real Windows programs; the POSIX rules (macOS, Linux) keep the same shape (absolute

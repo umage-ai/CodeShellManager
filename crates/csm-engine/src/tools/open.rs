@@ -167,6 +167,9 @@ pub struct OpenWithTarget {
     pub label: String,
     /// The program's file name.
     pub program: String,
+    /// The program's full path on this machine (the UI reads its icon). Not in tool output.
+    #[serde(skip_serializing)]
+    pub executable: String,
     pub is_default: bool,
     /// The exact command this session would run (or the program and why it can't).
     pub command: String,
@@ -184,6 +187,7 @@ pub(crate) fn targets(list: &[CoreEntry], s: &ShellSession) -> Vec<OpenWithTarge
             entry_id: e.id.clone(),
             label: e.label.clone(),
             program: program_name(&e.executable),
+            executable: e.executable.clone(),
             is_default: default_id.as_deref() == Some(e.id.as_str()),
             command: ow::describe_for(e, &ctx, Rules::native()),
         })

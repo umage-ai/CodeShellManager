@@ -412,6 +412,8 @@ fn demo_targets(kind: Kind, folder: &str) -> Vec<OpenWithItem> {
             entry_id: e.id,
             label: e.label,
             program: e.program,
+            // A made-up path: the icon read finds no file, so the demo shows `{ }`.
+            executable: e.executable.clone(),
             is_default: e.is_default,
         })
         .collect()
