@@ -22,7 +22,7 @@ name: Publish to npm
 #   - By hand, the same command, to publish (again) after a failure. Versions already on npm are
 #     skipped, so a re-run finishes what is missing.
 #   - A dry run, from any ref (e.g. `--ref v2`) and of any published final release:
-#     `gh workflow run npm.yml --ref v2 -f tag=v2.0.0 -f dry_run=true`. It builds and packs the
+#     `gh workflow run npm.yml --ref main -f tag=v2.0.0 -f dry_run=true`. It builds and packs the
 #     five packages and keeps them as a workflow artifact; it never reaches the publish job.
 # Like winget.yml, GitHub dispatches only a workflow that exists on the default branch (main).
 #
@@ -166,9 +166,19 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # NPM_PUBLISH unset or not `true`: npm publishing is switched off (a dry run still packs).
+  paused:
+    needs: build
+    if: ${{ !inputs.dry_run && vars.NPM_PUBLISH != 'true' }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Publishing is switched off
+        run: echo "::notice::The repository variable NPM_PUBLISH is not 'true'; nothing was published to npm."
+
   publish:
     needs: build
-    if: ${{ !inputs.dry_run }}
+    if: ${{ !inputs.dry_run && vars.NPM_PUBLISH == 'true' }}
     # npm's trusted publisher entries name this environment; it should allow `v*` tags only
     # (docs/release.md, "Manual hardening").
     environment: package-publish

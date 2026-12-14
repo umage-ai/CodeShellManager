@@ -809,7 +809,9 @@ jobs:
   # person starts it. It publishes from the files now on the release, and waits for the Windows zip.
   npm:
     needs: [version, github-release]
-    if: needs.version.outputs.final == 'true'
+    # The deliberate switch: npm is published only while the repository variable NPM_PUBLISH is
+    # `true` (Settings > Secrets and variables > Actions > Variables). Unset, this job is skipped.
+    if: needs.version.outputs.final == 'true' && vars.NPM_PUBLISH == 'true'
     runs-on: ubuntu-latest
     permissions:
       actions: write    # dispatch npm.yml (this job only)

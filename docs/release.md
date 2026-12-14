@@ -277,7 +277,8 @@ On every tag (beta, rc or final):
      then `which csm`.
    - **AUR:** a new commit on `aur.archlinux.org/codeshellmanager-bin`; on Arch,
      `yay -S codeshellmanager-bin`.
-   - **npm:** the *Publish to npm* run is green; `npm view codeshellmanager dist-tags` shows
+   - **npm** (only while the repository variable `NPM_PUBLISH` is `true`; set it before the tag):
+     the *Publish to npm* run is green; `npm view codeshellmanager dist-tags` shows
      `latest: <ver>`, and the package page shows the provenance badge;
      `npm install -g codeshellmanager && csm --help` on each platform you have. A failed run: fix
      the cause, then `gh workflow run npm.yml --ref v<ver> -f tag=v<ver>` (on the tag itself; it

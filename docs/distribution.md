@@ -128,7 +128,7 @@ Windows. Check these on the first real run:
 | Chocolatey `codeshellmanager` | Windows | `chocolatey.yml` (dispatched) | final | ready (`CHOCO_API_KEY`) |
 | Homebrew cask `umage-ai/tap/codeshellmanager` | macOS | `publish-packages.yml` | final | needs the repository `umage-ai/homebrew-tap` and `HOMEBREW_TAP_TOKEN` |
 | AUR `codeshellmanager-bin` | Linux | `publish-packages.yml` | final | needs an AUR account, the package created once, and `AUR_SSH_PRIVATE_KEY` |
-| npm `codeshellmanager` (+ 4 platform packages) | all three | `npm.yml` (dispatched by `release-v2-unix.yml`) | final | ready: trusted publishing, no secret; the five packages and their trusted publishers exist (2026-12-14). Left out of 2.0.0; first release 2.0.1 or later |
+| npm `codeshellmanager` (+ 4 platform packages) | all three | `npm.yml` (dispatched by `release-v2-unix.yml`) | final | ready: trusted publishing, no secret; the five packages and their trusted publishers exist (2026-12-14). Left out of 2.0.0; first release 2.0.1 or later, once `NPM_PUBLISH` is `true` |
 | Scoop `umage-ai/codeshellmanager` | Windows | the bucket's own Excavator workflow | final | needs the repository `umage-ai/scoop-bucket`; set up after 2.0.0 (packaging/scoop/README.md) |
 | apt repository `umage-ai.github.io/CodeShellManager/apt` | Linux | `apt-repo.yml` (called by `release-v2-unix.yml`) | final | needs GitHub Pages (source: GitHub Actions) and `LINUX_REPO_GPG_KEY` |
 | dnf repository | Linux | not yet | | later: the same key and hosting (section 4) |
@@ -182,7 +182,8 @@ which moves when the user switches Node versions (nvm): the guides say to re-run
 
 **Publishing: `npm.yml`, trusted publishing (decided 2026-12-14).** No npm token is stored: npm
 accepts a publish from `npm.yml` in this repository and the `package-publish` environment only, and
-records provenance itself. npm checks the workflow a run *starts* from, so `npm.yml` is never
+records provenance itself. Publishing is switched on by the repository variable `NPM_PUBLISH`
+(`true`); unset, the release skips npm and a dispatched `npm.yml` packs but publishes nothing. npm checks the workflow a run *starts* from, so `npm.yml` is never
 called from another workflow: on a final tag, `release-v2-unix.yml` dispatches it on the tag
 (`gh workflow run npm.yml --ref vX.Y.Z -f tag=vX.Y.Z`; GitHub lets a workflow's own token start a
 dispatch but no other event), and a person runs the same command to retry. Its `build` job (no
@@ -191,7 +192,7 @@ for the Windows zip, verifies the checksums and packs the five tarballs; its `pu
 (`package-publish`, `id-token: write`) checks out nothing and publishes them, platform packages
 first, skipping versions npm already has. The highest final version gets the npm tag `latest`; an
 older line's hotfix gets `release-<major>.<minor>`. A dry run packs without publishing:
-`gh workflow run npm.yml --ref v2 -f tag=v2.0.0 -f dry_run=true`.
+`gh workflow run npm.yml --ref main -f tag=v2.0.0 -f dry_run=true`.
 
 On npmjs.com, each of the five packages has the trusted publisher GitHub Actions, `umage-ai` /
 `CodeShellManager`, workflow `npm.yml`, environment `package-publish`, with **Allow npm publish**
