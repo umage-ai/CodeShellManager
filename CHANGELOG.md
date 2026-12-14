@@ -11,6 +11,11 @@ Release notes for 0.x (the WPF app, up to 0.11) are on the
   resource; Linux: the PNG its `.desktop` file names in the icon theme), never bundled.
   `{ }` stays while it is being read, and for a program without one (a `.cmd` or `.bat`, an
   unreadable file, macOS for now).
+- **Windows: the taskbar and Start-menu icon no longer turns into a blank page.** The shortcuts
+  now take their icon from `codeshell.exe`. Before, they pointed at an icon file without an
+  extension in the Windows Installer folder, which Windows sometimes failed to read (often after
+  resuming from hibernation) and which an upgrade deletes. A taskbar pin made before this version
+  keeps the old icon path: unpin and pin it again once.
 
 ## 2.0.0 (2026-12-13)
 

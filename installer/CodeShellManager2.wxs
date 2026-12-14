@@ -120,8 +120,13 @@
 
     <MediaTemplate EmbedCab="yes" />
 
-    <Icon Id="AppIcon" SourceFile="apps\codeshell\assets\codeshell.ico" />
-    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+    <!-- Apps and Features icon. Windows Installer stores an Icon under its Id in
+         %WINDIR%\Installer\{ProductCode}\, so the Id keeps the .ico extension: without one the
+         shell cannot always read the file. The shortcuts take their icon from codeshell.exe
+         instead (they name none): that path survives upgrades, which change the ProductCode and
+         delete the old folder, and a pinned copy of a shortcut keeps its icon. -->
+    <Icon Id="AppIcon.ico" SourceFile="apps\codeshell\assets\codeshell.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/umage-ai/CodeShellManager" />
 
     <!-- No folder page: the install folder is fixed (Program Files\umage.ai\...), because this
@@ -401,8 +406,7 @@
                   Name="$(var.ProductName)"
                   Description="Multi-terminal host for Claude Code"
                   Target="[INSTALLFOLDER]codeshell.exe"
-                  WorkingDirectory="INSTALLFOLDER"
-                  Icon="AppIcon">
+                  WorkingDirectory="INSTALLFOLDER">
           <ShortcutProperty Key="System.AppUserModel.ID" Value="$(var.AppUserModelId)" />
         </Shortcut>
         <Shortcut Id="UninstallShortcut"
@@ -417,12 +421,15 @@
       </Component>
 
       <Component Directory="DesktopFolder" Guid="*">
+        <!-- The same AppUserModelID as the Start-menu shortcut, so a pin made from the desktop icon
+             also takes the running window (the app sets it at start-up). -->
         <Shortcut Id="DesktopShortcutLink"
                   Name="$(var.ProductName)"
                   Description="Multi-terminal host for Claude Code"
                   Target="[INSTALLFOLDER]codeshell.exe"
-                  WorkingDirectory="INSTALLFOLDER"
-                  Icon="AppIcon" />
+                  WorkingDirectory="INSTALLFOLDER">
+          <ShortcutProperty Key="System.AppUserModel.ID" Value="$(var.AppUserModelId)" />
+        </Shortcut>
         <RegistryValue Root="HKCU"
                        Key="$(var.RegistryKey)"
                        Name="Desktop"
