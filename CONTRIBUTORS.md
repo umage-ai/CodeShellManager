@@ -9,8 +9,8 @@ Maintained by Allan Thraen ([@AThraen](https://github.com/AThraen)) at umage.ai.
 - **Morten Aslo-Østergaard** ([@mortenaslo](https://github.com/mortenaslo)): features and fixes
   since the first releases, reviews, and many of the ideas behind them, such as "Open with…"
   editors, session restore and group layouts.
-- **Mark** ([@Bitblade](https://github.com/Bitblade)): WSL fixes for paths, quoting and distro
-  discovery.
+- **Mark** ([@Bitblade](https://github.com/Bitblade)): first-class WSL sessions, with fixes for
+  paths, quoting and distro discovery.
 - **Martin Ottosen** ([@martin-ottosen](https://github.com/martin-ottosen)): the OSC 9001 shell
   integration and terminal fixes, plus early requests that shaped the app: copy and paste,
   drag and drop, terminal profiles, notifications and automatic upgrades.
