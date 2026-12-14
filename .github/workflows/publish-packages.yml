@@ -1,4 +1,4 @@
-name: Publish to Homebrew, AUR and npm
+name: Publish to Homebrew and AUR
 
 # Publishes a FINAL CodeShellManager release (vMAJOR.MINOR.PATCH, MAJOR >= 2) from the files on
 # its GitHub release; it builds nothing:
@@ -9,16 +9,13 @@ name: Publish to Homebrew, AUR and npm
 #   aur       pushes PKGBUILD and .SRCINFO to aur.archlinux.org/codeshellmanager-bin (packaging/aur/)
 #             secret AUR_SSH_PRIVATE_KEY: the private half of an SSH key registered on the AUR
 #             account that maintains the package (no passphrase)
-#   npm       publishes codeshellmanager and its four @umage-ai/codeshellmanager-<platform>
-#             packages with provenance (packaging/npm/)
-#             secret NPM_TOKEN: an npm granular access token that may publish codeshellmanager and
-#             the @umage-ai scope
-#             variable NPM_PUBLISH: must be `true` (Settings › Secrets and variables › Actions ›
-#             Variables) as well; npm was left out of 2.0.0 while the npm organisation is decided
+#
+# npm has its own workflow, npm.yml (trusted publishing, no token), which release-v2-unix.yml
+# dispatches on the same final tags.
 #
 # Each job is skipped with a notice when its secret is missing, and each is idempotent: a re-run
 # changes nothing that is already published. The Scoop bucket updates itself (packaging/scoop/).
-# The three publishing jobs run in the `package-publish` environment, which holds their secrets
+# The two publishing jobs run in the `package-publish` environment, which holds their secrets
 # (docs/release.md, "Manual hardening"). The packaging files are checked out at the commit the
 # release was built from, not at whatever the tag names now (SEC-93).
 #
@@ -37,8 +34,6 @@ on:
       HOMEBREW_TAP_TOKEN:
         required: false
       AUR_SSH_PRIVATE_KEY:
-        required: false
-      NPM_TOKEN:
         required: false
   workflow_dispatch:
     inputs:
@@ -233,101 +228,3 @@ jobs:
           # The AUR accepts pushes to master only.
           git push origin HEAD:master
           rm -rf "$ssh_dir"
-
-  # ── npm: codeshellmanager + @umage-ai/codeshellmanager-<platform> ─────────────────────────
-  npm:
-    needs: version
-    # The publishing secrets live here (docs/release.md, "Manual hardening"); until then the
-    # repository secrets are used.
-    environment: package-publish
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write   # npm provenance (a signed statement of which workflow built the package)
-    env:
-      # npm is switched on by the repository variable NPM_PUBLISH=true, so the token can stay in
-      # place while npm is paused (2.0.0 shipped without npm).
-      HAS_TOKEN: ${{ secrets.NPM_TOKEN != '' && vars.NPM_PUBLISH == 'true' }}
-      TAG: ${{ needs.version.outputs.tag }}
-      VERSION: ${{ needs.version.outputs.version }}
-    steps:
-      - name: Skip without NPM_TOKEN or NPM_PUBLISH
-        if: env.HAS_TOKEN != 'true'
-        run: echo "::notice::NPM_TOKEN is not set or the variable NPM_PUBLISH is not 'true'; nothing was published to npm."
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        if: env.HAS_TOKEN == 'true'
-        with:
-          ref: ${{ needs.version.outputs.sha }}
-          persist-credentials: false
-
-      # The npm packages carry all three platforms, and the Windows zip comes from release-v2.yml,
-      # which may still be running when the Linux and macOS files are attached.
-      - name: Wait for the Windows zip
-        if: env.HAS_TOKEN == 'true'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          zip="CodeShellManager-${VERSION}-win-x64.zip"
-          for _ in $(seq 1 120); do
-            names="$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null || true)"
-            if grep -qx "$zip" <<< "$names"; then
-              echo "$zip is on the release."; exit 0
-            fi
-            sleep 30
-          done
-          echo "::error::$zip did not appear on the $TAG release within 60 minutes (did release-v2.yml fail?)."
-          exit 1
-
-      - name: Build the packages
-        if: env.HAS_TOKEN == 'true'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D dl \
-            -p "CodeShellManager-${VERSION}-win-x64.zip" \
-            -p "CodeShellManager-${VERSION}-linux-x86_64.tar.gz" -p "CodeShellManager-${VERSION}-linux-aarch64.tar.gz" \
-            -p "CodeShellManager-${VERSION}-macos-universal.zip" \
-            -p SHA256SUMS-linux-x86_64.txt -p SHA256SUMS-linux-aarch64.txt -p SHA256SUMS-macos.txt
-          ( cd dl
-            for a in x86_64 aarch64; do grep " CodeShellManager-${VERSION}-linux-${a}.tar.gz\$" "SHA256SUMS-linux-${a}.txt" | sha256sum -c -; done
-            grep " CodeShellManager-${VERSION}-macos-universal.zip\$" SHA256SUMS-macos.txt | sha256sum -c - )
-          mkdir -p in/win32-x64 in/linux in/darwin-universal
-          # Refuse archive entries that would land outside the target folder.
-          if unzip -Z1 "dl/CodeShellManager-${VERSION}-win-x64.zip" | grep -E '(^/|\.\.|\\)'; then echo "::error::unexpected path in the Windows zip"; exit 1; fi
-          if unzip -Z1 "dl/CodeShellManager-${VERSION}-macos-universal.zip" | grep -E '(^/|\.\.)'; then echo "::error::unexpected path in the macOS zip"; exit 1; fi
-          unzip -q "dl/CodeShellManager-${VERSION}-win-x64.zip" -d in/win32-x64
-          unzip -q "dl/CodeShellManager-${VERSION}-macos-universal.zip" -d in/darwin-universal
-          for a in x86_64 aarch64; do tar -xzf "dl/CodeShellManager-${VERSION}-linux-${a}.tar.gz" -C in/linux; done
-          node packaging/npm/build.mjs --version "$VERSION" --out npm-out \
-            --win32-x64 in/win32-x64 \
-            --linux-x64 "in/linux/CodeShellManager-${VERSION}-linux-x86_64" \
-            --linux-arm64 "in/linux/CodeShellManager-${VERSION}-linux-aarch64" \
-            --darwin-universal in/darwin-universal
-          for d in npm-out/*/; do (cd "$d" && npm pack --dry-run 2>&1 | tail -n 6); done
-
-      # Platform packages first: the launcher package's optional dependencies must exist when it
-      # is published. A version already on npm is skipped, so a re-run finishes the rest.
-      - name: Publish
-        if: env.HAS_TOKEN == 'true'
-        shell: bash
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          set -euo pipefail
-          npm --version
-          # npm expands ${NODE_AUTH_TOKEN} itself, so the token is never written to a file.
-          # shellcheck disable=SC2016
-          printf '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\n' > "$RUNNER_TEMP/.npmrc"
-          export NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/.npmrc"
-          for d in win32-x64 linux-x64 linux-arm64 darwin-universal codeshellmanager; do
-            name="$(node -p "require('./npm-out/$d/package.json').name")"
-            if npm view "${name}@${VERSION}" version > /dev/null 2>&1; then
-              echo "${name}@${VERSION} is already on npm."; continue
-            fi
-            (cd "npm-out/$d" && npm publish --provenance --access public)
-          done
-          rm -f "$RUNNER_TEMP/.npmrc"

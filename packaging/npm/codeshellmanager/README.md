@@ -15,10 +15,10 @@ npm installs the build for your platform from one of these packages (no download
 
 | Platform | Package |
 |---|---|
-| Windows x64 | `@umage-ai/codeshellmanager-win32-x64` |
-| Linux x64 | `@umage-ai/codeshellmanager-linux-x64` |
-| Linux arm64 | `@umage-ai/codeshellmanager-linux-arm64` |
-| macOS (Apple silicon and Intel) | `@umage-ai/codeshellmanager-darwin-universal` |
+| Windows x64 | `@umage.ai/codeshellmanager-win32-x64` |
+| Linux x64 | `@umage.ai/codeshellmanager-linux-x64` |
+| Linux arm64 | `@umage.ai/codeshellmanager-linux-arm64` |
+| macOS (Apple silicon and Intel) | `@umage.ai/codeshellmanager-darwin-universal` |
 
 Do not install with `--omit=optional`: the platform package is an optional dependency.
 

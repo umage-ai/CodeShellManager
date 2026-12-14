@@ -45,7 +45,7 @@ releases only (no betas or release candidates).
 npm install -g codeshellmanager
 ```
 
-This installs `csm` and `codeshell` from the package `@umage-ai/codeshellmanager-darwin-universal`,
+This installs `csm` and `codeshell` from the package `@umage.ai/codeshellmanager-darwin-universal`,
 which holds the same signed `CodeShellManager.app` (no download scripts run). It suits people who
 use `csm` from Claude Code or other agents. The trade-off: the app stays inside your global npm
 folder, so it is not in Applications, Launchpad or Spotlight; `codeshell` starts it from a terminal.

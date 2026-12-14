@@ -20,7 +20,8 @@ unaffected.
 `.github/workflows/release-v2-unix.yml` builds Linux (x86_64 and aarch64) and macOS (universal) on
 every `v2.*` tag, and attaches the files to the tag's GitHub release, the same release
 `release-v2.yml` creates for the MSI and the zip. A final tag then runs
-`.github/workflows/publish-packages.yml` (Homebrew, AUR, npm).
+`.github/workflows/publish-packages.yml` (Homebrew, AUR) and starts `.github/workflows/npm.yml`
+(npm).
 
 Dry runs, as workflow artifacts only: `workflow_dispatch` or a push to `release-dry-run/<name>`
 (Linux), a push to `release-macos/<name>` (macOS, unsigned), or to `release-macos/<tag>` (macOS
@@ -127,7 +128,7 @@ Windows. Check these on the first real run:
 | Chocolatey `codeshellmanager` | Windows | `chocolatey.yml` (dispatched) | final | ready (`CHOCO_API_KEY`) |
 | Homebrew cask `umage-ai/tap/codeshellmanager` | macOS | `publish-packages.yml` | final | needs the repository `umage-ai/homebrew-tap` and `HOMEBREW_TAP_TOKEN` |
 | AUR `codeshellmanager-bin` | Linux | `publish-packages.yml` | final | needs an AUR account, the package created once, and `AUR_SSH_PRIVATE_KEY` |
-| npm `codeshellmanager` (+ 4 platform packages) | all three | `publish-packages.yml` | final | paused: left out of 2.0.0 while the npm organisation is decided; switched on by the repository variable `NPM_PUBLISH=true` (plus `NPM_TOKEN`) |
+| npm `codeshellmanager` (+ 4 platform packages) | all three | `npm.yml` (dispatched by `release-v2-unix.yml`) | final | ready: trusted publishing, no secret; the five packages and their trusted publishers exist (2026-12-14). Left out of 2.0.0; first release 2.0.1 or later |
 | Scoop `umage-ai/codeshellmanager` | Windows | the bucket's own Excavator workflow | final | needs the repository `umage-ai/scoop-bucket`; set up after 2.0.0 (packaging/scoop/README.md) |
 | apt repository `umage-ai.github.io/CodeShellManager/apt` | Linux | `apt-repo.yml` (called by `release-v2-unix.yml`) | final | needs GitHub Pages (source: GitHub Actions) and `LINUX_REPO_GPG_KEY` |
 | dnf repository | Linux | not yet | | later: the same key and hosting (section 4) |
@@ -154,16 +155,18 @@ one. Nothing downloads at install time (no `postinstall`).
 
 | Package | `os` / `cpu` | Contents |
 |---|---|---|
-| `@umage-ai/codeshellmanager-win32-x64` | win32 / x64 | the Windows zip (signed exes, ConPTY, samples) |
-| `@umage-ai/codeshellmanager-linux-x64` | linux / x64 | the x86_64 tarball |
-| `@umage-ai/codeshellmanager-linux-arm64` | linux / arm64 | the aarch64 tarball |
-| `@umage-ai/codeshellmanager-darwin-universal` | darwin / arm64, x64 | the signed, notarized `CodeShellManager.app` from the macOS zip |
+| `@umage.ai/codeshellmanager-win32-x64` | win32 / x64 | the Windows zip (signed exes, ConPTY, samples) |
+| `@umage.ai/codeshellmanager-linux-x64` | linux / x64 | the x86_64 tarball |
+| `@umage.ai/codeshellmanager-linux-arm64` | linux / arm64 | the aarch64 tarball |
+| `@umage.ai/codeshellmanager-darwin-universal` | darwin / arm64, x64 | the signed, notarized `CodeShellManager.app` from the macOS zip |
 
-`npm view` on 2026-12-09: `codeshellmanager` and the four scoped names are free; `codeshell` and
-`csm` are other people's packages (only bin names collide, if someone installs both globally).
-The scope needs the npm organisation `umage-ai`; if that name is taken, use unscoped names
-(`codeshellmanager-linux-x64`, ...) by changing `SCOPE` in `packaging/npm/build.mjs` and the table
-in `launch.js`.
+The scope is the npm organisation `umage.ai` (with a dot; the GitHub organisation is `umage-ai`),
+which also holds Redline and decks. The main package stays unscoped, `codeshellmanager`, like the
+Homebrew, Chocolatey and AUR names (decided 2026-12-14); it is owned by a maintainer's account and
+shared with the organisation's `developers` team. `codeshell` and `csm` are other people's packages
+(only bin names collide, if someone installs both globally). The names were reserved on
+2026-12-14 with a `0.0.0-placeholder` version each (npm allows a trusted publisher only on a
+package that exists); deprecate those once 2.x is out.
 
 **Decision: npm ships the GUI too, on every platform.** On macOS an npm install is not an
 installed app: the `.app` stays inside the global npm folder, so it is not in Applications,
@@ -177,9 +180,24 @@ app detached (it is a GUI program); everything else runs in the foreground with 
 standard streams, so `csm mcp` works through it. `csm setup` records the platform package's path,
 which moves when the user switches Node versions (nvm): the guides say to re-run it.
 
-Publishing uses `npm publish --provenance` (the job has `id-token: write`) with `NPM_TOKEN`. npm's
-"trusted publishing" (OIDC, no token) would remove the secret; it can replace `NPM_TOKEN` later
-once the packages exist.
+**Publishing: `npm.yml`, trusted publishing (decided 2026-12-14).** No npm token is stored: npm
+accepts a publish from `npm.yml` in this repository and the `package-publish` environment only, and
+records provenance itself. npm checks the workflow a run *starts* from, so `npm.yml` is never
+called from another workflow: on a final tag, `release-v2-unix.yml` dispatches it on the tag
+(`gh workflow run npm.yml --ref vX.Y.Z -f tag=vX.Y.Z`; GitHub lets a workflow's own token start a
+dispatch but no other event), and a person runs the same command to retry. Its `build` job (no
+environment, no identity token) checks that the tag names the commit a release run built, waits
+for the Windows zip, verifies the checksums and packs the five tarballs; its `publish` job
+(`package-publish`, `id-token: write`) checks out nothing and publishes them, platform packages
+first, skipping versions npm already has. The highest final version gets the npm tag `latest`; an
+older line's hotfix gets `release-<major>.<minor>`. A dry run packs without publishing:
+`gh workflow run npm.yml --ref v2 -f tag=v2.0.0 -f dry_run=true`.
+
+On npmjs.com, each of the five packages has the trusted publisher GitHub Actions, `umage-ai` /
+`CodeShellManager`, workflow `npm.yml`, environment `package-publish`, with **Allow npm publish**
+ticked (without it npm allows only staged publishes, and a publish fails with 403; a dry run does
+not show it). After the first release published this way: set each package's publishing access
+to *Require two-factor authentication and disallow tokens*, and revoke the old npm token.
 
 ## 3. macOS
 
@@ -348,7 +366,7 @@ from the user's PATH, reads `~/.claude`, and serves the `csm` CLI over a socket 
 | Cask token | `codeshellmanager` | in the tap; check it is free in homebrew/cask before applying there |
 | Debian/rpm package | `codeshellmanager` | the binaries are `codeshell` and `csm`; check that `csm` does not clash in the target distributions |
 | AUR | `codeshellmanager-bin` (and later `codeshellmanager` built from source) | AUR account |
-| npm | `codeshellmanager`, `@umage-ai/codeshellmanager-{win32-x64,linux-x64,linux-arm64,darwin-universal}` | npm organisation `umage-ai`; names free on 2026-12-09 |
+| npm | `codeshellmanager`, `@umage.ai/codeshellmanager-{win32-x64,linux-x64,linux-arm64,darwin-universal}` | npm organisation `umage.ai`; reserved 2026-12-14 |
 | Scoop bucket | `umage-ai/scoop-bucket`, app `codeshellmanager` | create the GitHub repository from the Scoop bucket template |
 | Snap name | `codeshellmanager` | optional: register it on snapcraft.io (free), even if nothing ships |
 | Apple Team / Developer ID | umage.ai organisation | Apple Developer Program (enrolled) |
@@ -360,7 +378,8 @@ All repository secrets live on `umage-ai/CodeShellManager`. Every job that uses 
 with a notice when it is missing, except macOS signing on a final tag, which fails.
 Once GitHub environments are set up (docs/release.md, "Manual hardening"), the signing secrets
 (`AZURE_*`, `APPLE_*`) live in `release-signing` and the publishing ones (`WINGET_TOKEN`,
-`CHOCO_API_KEY`, `NPM_TOKEN`, `AUR_SSH_PRIVATE_KEY`, `HOMEBREW_TAP_TOKEN`) in `package-publish`.
+`CHOCO_API_KEY`, `AUR_SSH_PRIVATE_KEY`, `HOMEBREW_TAP_TOKEN`) in `package-publish`. npm needs no
+secret (trusted publishing, section 2).
 `WINGET_TOKEN` should belong to a dedicated bot account (same section).
 
 | Secret | Used by | What it is |
@@ -368,7 +387,6 @@ Once GitHub environments are set up (docs/release.md, "Manual hardening"), the s
 | `APPLE_CERTIFICATE_P12`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID`, `APPLE_API_KEY_P8` | `release-v2-unix.yml` (macOS) | section 3, step by step |
 | `HOMEBREW_TAP_TOKEN` | `publish-packages.yml` (homebrew) | fine-grained PAT; resource owner `umage-ai`; repository access: only `umage-ai/homebrew-tap`; permission Contents: read and write |
 | `AUR_SSH_PRIVATE_KEY` | `publish-packages.yml` (aur) | the private half of an ed25519 key without passphrase (`ssh-keygen -t ed25519 -N "" -C "codeshellmanager-bin CI" -f aur_ci`), whose public half is on the AUR account |
-| `NPM_TOKEN` | `publish-packages.yml` (npm) | npm granular access token: read and write, packages `codeshellmanager` and scope `@umage-ai`, an expiry you will remember to renew |
 | `LINUX_REPO_GPG_KEY`, `LINUX_REPO_GPG_PASSPHRASE` | `apt-repo.yml` | the ASCII-armoured private key that signs the apt repository, and its passphrase (empty if none); see step 9 |
 | `AZURE_*`, `WINGET_TOKEN`, `CHOCO_API_KEY` | Windows workflows | already set (docs/release.md) |
 
@@ -376,9 +394,9 @@ What Allan creates, in this order:
 
 1. **The six `APPLE_*` secrets** (section 3). Needed before 2.0.0 final; without them a beta or rc
    still ships, ad-hoc signed.
-2. **The npm organisation `umage-ai`** (npmjs.com > Add Organization, free plan for public
-   packages), with the npm account that will own the packages, and 2FA on that account.
-3. **`NPM_TOKEN`**: an npm granular access token as above.
+2. **npm:** the organisation `umage.ai`, the five packages and their trusted publishers (section
+   2). Done 2026-12-14. No `NPM_TOKEN`: delete the secret, and revoke the npm token it held.
+3. (Was `NPM_TOKEN`; no longer needed.)
 4. **The repository `umage-ai/homebrew-tap`** (public; copy `packaging/homebrew/README.md` in as
    its README; the workflow adds `Casks/` on the first final release). Done 2026-12-13. The
    workflow pushes to its `main` directly, so the repository's custom property `branch-rules` is
@@ -409,7 +427,7 @@ What Allan creates, in this order:
     then the repository is built and signed but not deployed (a notice says so). Then Settings >
     Environments > `github-pages` > Deployment branches and tags: add a **Tag** rule `v*` beside
     `main`. The deploy runs from the release tag, and the environment Pages creates allows only
-    `main`. Done 2026-12-13, with the key and `NPM_TOKEN`.
+    `main`. Done 2026-12-13, with the key.
 11. **Later:** a dnf repository with the same key; optionally the Snap name and a Flathub domain
     verification for `umage.ai`.
 
@@ -501,7 +519,9 @@ Decided by Allan on 2026-12-09:
    Chocolatey. Pre-releases go to GitHub Releases only.
 6. **Names** as in section 5: `ai.umage.CodeShellManager`, tap `umage-ai/homebrew-tap`, cask and
    package `codeshellmanager`, AUR `codeshellmanager-bin`, npm `codeshellmanager` and
-   `@umage-ai/codeshellmanager-<platform>`, bucket `umage-ai/scoop-bucket`.
+   `@umage.ai/codeshellmanager-<platform>`, bucket `umage-ai/scoop-bucket`.
+7. **npm by trusted publishing from its own workflow, `npm.yml`, started by the release
+   (2026-12-14).** No stored npm token; section 2.
 
 Earlier decisions that stand: Flathub, Snap and the Mac App Store not now (sections 3 and 4); the
 Linux and macOS packages build the stable channel only (docs/release.md, "Channels").
@@ -512,7 +532,6 @@ Still open:
    or Cloudsmith (free OSS tier, hosted)? And when: at the first requests for automatic updates?
 2. **Who runs the manual checks** in section 7 on a Mac and a Linux desktop before the release?
 3. **Reserve the Snap name** (free, no commitment)?
-4. **npm trusted publishing** (OIDC) instead of `NPM_TOKEN` once the packages exist?
 
 ## Platform differences in the UI
 
