@@ -42,6 +42,8 @@ mod tests {
         }
         // SAFETY: `len` u16s were just read from `p`; the buffer is freed once, after copying.
         let s = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, len) });
+        // SAFETY: `p` came from GetCurrentProcessExplicitAppUserModelID, which allocates it with
+        // CoTaskMemAlloc; it is freed once, and `s` no longer borrows it.
         unsafe { windows_sys::Win32::System::Com::CoTaskMemFree(p.cast()) };
         Some(s)
     }

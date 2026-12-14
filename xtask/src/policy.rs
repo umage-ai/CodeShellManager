@@ -407,9 +407,9 @@ impl<'ast> Visit<'ast> for Policy<'_> {
     }
 
     fn visit_attribute(&mut self, a: &'ast syn::Attribute) {
-        // csm-pty's `lib.rs` declares the one exception (`#[allow(unsafe_code)] mod conpty;`).
+        // csm-pty's `lib.rs` declares the exceptions (`#[allow(unsafe_code)] mod conpty;`, `mod app_id;`).
         if a.path().is_ident("allow") && quote_attr(a).contains("unsafe_code") && !self.unsafe_ok && !self.file.starts_with("crates/csm-pty/") {
-            self.problems.push(format!("{}: `allow(unsafe_code)` outside csm-pty's ConPTY module", self.at(a.pound_token.span)));
+            self.problems.push(format!("{}: `allow(unsafe_code)` outside csm-pty", self.at(a.pound_token.span)));
         }
     }
 

@@ -324,15 +324,16 @@ the stack holds.
    already hardened. A **Container** transport (`docker`/`podman exec` into a running container
    or devcontainer, on every OS) follows after 1.0. It is added as one implementation, with no
    `match` arms spread across the code, which is what made WSL expensive in the C# version.
-4. **`unsafe`: forbidden everywhere except one place.** The workspace sets
-   `unsafe_code = "deny"`; every crate root except one adds `#![forbid(unsafe_code)]`. The
-   exception is `csm-pty`'s Windows module, the ConPTY binding (full-path `LoadLibraryExW`,
+4. **`unsafe`: forbidden everywhere except in `csm-pty`'s Windows FFI.** The workspace sets
+   `unsafe_code = "deny"`; every crate root except `csm-pty` adds `#![forbid(unsafe_code)]`. The
+   main exception is `csm-pty`'s Windows module, the ConPTY binding (full-path `LoadLibraryExW`,
    `CreatePseudoConsole`, `ResizePseudoConsole`, `ClosePseudoConsole`, process attributes). That is
    unavoidable FFI, and portable-pty cannot be used for it (bare-name DLL load). Every unsafe
    block carries a `// SAFETY:` comment, and the module is kept small enough to review in one
    sitting. A second, one-call exception sits beside it: `app_id.rs`, which sets the process's
-   AppUserModelID so the running window joins its taskbar pin (no safe API exists). Rationale: one auditable FFI surface instead of forking portable-pty, while Craft's
-   safe-only rule holds everywhere else.
+   AppUserModelID so the running window joins its taskbar pin (no safe API exists). Rationale:
+   one auditable FFI surface instead of forking portable-pty, while Craft's safe-only rule holds
+   everywhere else.
 5. **Redesign review:** The maintainers go through the mock-ups before Phase 3. Mock-ups are
    published as a private page.
 
