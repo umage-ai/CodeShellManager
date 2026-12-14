@@ -498,6 +498,20 @@ nothing.
 - [Contributing](.github/CONTRIBUTING.md) · [Security](.github/SECURITY.md) ·
   [Support](.github/SUPPORT.md) · [Code of Conduct](.github/CODE_OF_CONDUCT.md)
 
+## Thanks
+
+To everyone who has written code, tested, reported bugs and shared ideas:
+
+<a href="https://github.com/mortenaslo"><img src="https://github.com/mortenaslo.png?size=64" width="48" height="48" alt="@mortenaslo"></a>
+<a href="https://github.com/evest"><img src="https://github.com/evest.png?size=64" width="48" height="48" alt="@evest"></a>
+<a href="https://github.com/Bitblade"><img src="https://github.com/Bitblade.png?size=64" width="48" height="48" alt="@Bitblade"></a>
+<a href="https://github.com/martin-ottosen"><img src="https://github.com/martin-ottosen.png?size=64" width="48" height="48" alt="@martin-ottosen"></a>
+<a href="https://github.com/ves-umage"><img src="https://github.com/ves-umage.png?size=64" width="48" height="48" alt="@ves-umage"></a>
+<a href="https://github.com/koozala"><img src="https://github.com/koozala.png?size=64" width="48" height="48" alt="@koozala"></a>
+<a href="https://github.com/thetai161"><img src="https://github.com/thetai161.png?size=64" width="48" height="48" alt="@thetai161"></a>
+
+The full list, and what each person did, is in [CONTRIBUTORS.md](CONTRIBUTORS.md).
+
 ## License
 
 MIT, see [LICENSE](LICENSE). Third-party components and their licences:

@@ -114,3 +114,6 @@ Dependabot PRs get `dependencies` automatically. For usage questions, use
 
 By contributing, you agree your contribution is licensed under the same license as the project
 (see [LICENSE](../LICENSE)).
+
+Contributors are listed in [CONTRIBUTORS.md](../CONTRIBUTORS.md). Code, bug reports, testing and
+ideas all count.
