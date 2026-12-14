@@ -21,7 +21,7 @@ name: Publish to npm
 #     the release: `gh workflow run npm.yml --ref vX.Y.Z -f tag=vX.Y.Z`.
 #   - By hand, the same command, to publish (again) after a failure. Versions already on npm are
 #     skipped, so a re-run finishes what is missing.
-#   - A dry run, from any ref (e.g. `--ref v2`) and of any published final release:
+#   - A dry run, from any ref (e.g. `--ref main`) and of any published final release:
 #     `gh workflow run npm.yml --ref main -f tag=v2.0.0 -f dry_run=true`. It builds and packs the
 #     five packages and keeps them as a workflow artifact; it never reaches the publish job.
 # Like winget.yml, GitHub dispatches only a workflow that exists on the default branch (main).

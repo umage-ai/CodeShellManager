@@ -307,8 +307,8 @@ On every tag (beta, rc or final):
   platforms), to keep Actions minutes down; after the merge, keep it that way (do not add `main`).
 - A `v2.*` tag builds Windows (`release-v2.yml`), and Linux and macOS (`release-v2-unix.yml`), into
   one GitHub release; a final tag then runs `publish-packages.yml` (Homebrew, AUR) and starts
-  `npm.yml` (npm). Copy `release-v2-unix.yml`, `publish-packages.yml` and `npm.yml` to `main` with
-  the others (they must be on the default branch to be dispatched, by hand or by the release).
+  `npm.yml` (npm). All three must be on the default branch to be dispatched, by hand or by the
+  release.
 - Until the merge, a `v2.*` tag on a v2 commit runs only v2's workflows (a tag runs the files of
   the commit it points at), so betas are safe to tag now.
 
