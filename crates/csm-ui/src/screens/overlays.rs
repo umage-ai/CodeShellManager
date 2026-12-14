@@ -29,6 +29,7 @@ pub fn show(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) {
     toasts(ctx, app);
     super::upload_card::show(ctx, &app.ui.uploads, actions);
     let above = open_with_offer(ctx, app, actions);
+    let above = star_nudge_card(ctx, app, actions, above);
     consent_cards(ctx, app, actions, above);
     if app.ui.overlay == Overlay::Busy {
         busy_dialog(ctx, app, actions);
@@ -439,6 +440,53 @@ fn open_with_offer(ctx: &egui::Context, app: &CsmApp, actions: &mut Vec<Action>)
 
 /// The offer card's title (tests find the card by it).
 pub const OPEN_WITH_OFFER_TITLE: &str = "Use these editors from CodeShellManager 0.x?";
+
+/// The one-time "Star on GitHub" card (`star_nudge_answer`; the engine decides when, after a week
+/// of use). Bottom right, a small card rather than a dialog, so it never covers a terminal's
+/// input or takes focus; stacked above the 0.x offer card when both are up. Returns its top.
+fn star_nudge_card(ctx: &egui::Context, app: &CsmApp, actions: &mut Vec<Action>, bottom: f32) -> f32 {
+    if !app.model.star_nudge {
+        return bottom;
+    }
+    let screen = ctx.content_rect();
+    let t = Tokens::get(ctx);
+    let resp = egui::Area::new(Id::new("star-nudge"))
+        .order(Order::Foreground)
+        .pivot(Align2::RIGHT_BOTTOM)
+        .fixed_pos(pos2(screen.max.x - space::LG, bottom))
+        .show(ctx, |ui| {
+            widgets::pop_frame(&t).inner_margin(egui::Margin::same(space::LG as i8)).show(ui, |ui| {
+                ui.set_width(size::CONSENT_W);
+                ui.label(egui::RichText::new(STAR_NUDGE_TITLE).font(semibold(text::BODY)).color(t.fg));
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(
+                            "CodeShellManager is free and open source. A star on GitHub helps other people find it, and tells us it is worth building on.",
+                        )
+                        .font(theme::regular(text::CAPTION))
+                        .color(t.muted),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(space::XS);
+                ui.horizontal(|ui| {
+                    if widgets::button(ui, ButtonKind::Primary, None, "Star on GitHub", None).clicked() {
+                        actions.push(Action::Tool("star_nudge_answer", json!({"answer": "star"})));
+                    }
+                    if widgets::button(ui, ButtonKind::Ghost, None, "Later", None).clicked() {
+                        actions.push(Action::Tool("star_nudge_answer", json!({"answer": "later"})));
+                    }
+                    if widgets::button(ui, ButtonKind::Ghost, None, "Don't ask again", None).clicked() {
+                        actions.push(Action::Tool("star_nudge_answer", json!({"answer": "never"})));
+                    }
+                });
+            });
+        });
+    resp.response.rect.min.y - space::SM
+}
+
+/// The star card's title (tests find the card by it).
+pub const STAR_NUDGE_TITLE: &str = "Enjoying CodeShellManager?";
 
 /// The text of `s` with invisible characters shown as markers (the add-on confirm's `reveal`), so
 /// a client name or a parameter cannot hide or reorder what a card says.

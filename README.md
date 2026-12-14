@@ -15,7 +15,13 @@ them needs you.
 Native and GPU-rendered (Rust, egui + wgpu), on Windows, macOS and Linux. Drive it from its own window, from the
 `csm` command line, or let your agents drive it over MCP.
 
-[![Watch the demo (1 min 23 s): CodeShellManager with several agent sessions side by side](docs/media/demo-thumbnail.png)](docs/media/codeshellmanager-2-demo.mp4)
+[![Watch the demo on YouTube (1 min 23 s): CodeShellManager with several agent sessions side by side](docs/media/demo-thumbnail.png)](https://youtu.be/ScdK6EKwQP8)
+
+[Watch the demo on YouTube](https://youtu.be/ScdK6EKwQP8) (or [download the MP4](docs/media/codeshellmanager-2-demo.mp4)).
+
+**Install:** Windows `winget install UmageAI.CodeShellManager` · macOS
+`brew install --cask umage-ai/tap/codeshellmanager` · Linux: [AppImage, .deb, .rpm and an apt
+repository](docs/install-linux.md) · [all options](#installation)
 
 > **New in 2.0:** a ground-up rewrite, now on Windows, macOS and Linux, with the Needs you inbox,
 > the Board, remote access from your laptop, the `csm` CLI and MCP server, and much more.
@@ -234,7 +240,8 @@ Themes come from add-on packs too: a pack lists colours (no code) and Settings �
 the dark and the light theme. A theme can also style the window (`[theme.style]`: corners, bevelled
 borders, title bar colours, and UI and terminal fonts the pack ships); **Fun themes** has Emacs,
 Windows 98 and Blossom.
-Write your own: [docs/addons.md](docs/addons.md).
+Write your own: [docs/build-an-addon.md](docs/build-an-addon.md) is a step-by-step guide, and
+[docs/addons.md](docs/addons.md) the reference.
 
 ### Remote access
 
@@ -497,6 +504,20 @@ nothing.
 - [CHANGELOG.md](CHANGELOG.md)
 - [Contributing](.github/CONTRIBUTING.md) · [Security](.github/SECURITY.md) ·
   [Support](.github/SUPPORT.md) · [Code of Conduct](.github/CODE_OF_CONDUCT.md)
+
+## Thanks
+
+To everyone who has written code, tested, reported bugs and shared ideas:
+
+<a href="https://github.com/mortenaslo"><img src="https://github.com/mortenaslo.png?size=64" width="48" height="48" alt="@mortenaslo"></a>
+<a href="https://github.com/evest"><img src="https://github.com/evest.png?size=64" width="48" height="48" alt="@evest"></a>
+<a href="https://github.com/Bitblade"><img src="https://github.com/Bitblade.png?size=64" width="48" height="48" alt="@Bitblade"></a>
+<a href="https://github.com/martin-ottosen"><img src="https://github.com/martin-ottosen.png?size=64" width="48" height="48" alt="@martin-ottosen"></a>
+<a href="https://github.com/ves-umage"><img src="https://github.com/ves-umage.png?size=64" width="48" height="48" alt="@ves-umage"></a>
+<a href="https://github.com/koozala"><img src="https://github.com/koozala.png?size=64" width="48" height="48" alt="@koozala"></a>
+<a href="https://github.com/thetai161"><img src="https://github.com/thetai161.png?size=64" width="48" height="48" alt="@thetai161"></a>
+
+The full list, and what each person did, is in [CONTRIBUTORS.md](CONTRIBUTORS.md).
 
 ## License
 

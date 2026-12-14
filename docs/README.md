@@ -25,8 +25,9 @@ it, the feature tour and the keyboard shortcuts.
 
 | Document | What's in it |
 |---|---|
-| [addons.md](addons.md) | The `addon.toml` manifest, packs, process add-ons, screens, consent |
-| [addons/examples/](addons/examples/) and [../samples/addons/](../samples/addons/) | An example pack, and the add-ons that ship with the app |
+| [build-an-addon.md](build-an-addon.md) | A step-by-step guide: a launch profile, a theme, palette commands, a process add-on in Node.js and its screen; testing and sharing |
+| [addons.md](addons.md) | The reference: the `addon.toml` manifest, packs, process add-ons, screens, consent |
+| [addons/examples/](addons/examples/) and [../samples/addons/](../samples/addons/) | The guide's add-ons and an example pack, and the add-ons that ship with the app |
 
 ## For maintainers
 

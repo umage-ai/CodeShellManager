@@ -1423,10 +1423,16 @@ pub fn pane(
                 actions.push(Action::Tool("pane_float", json!({"session_id": s.id, "group": scope.key()})));
             }
         }
-        // `{ }`: open the folder in the default editor; the full list is in the ⋯ menu.
+        // Open the folder in the default editor, shown by the editor's own icon (read from the
+        // program on a worker; `{ }` until then, or when it has none). The full list is in ⋯.
         if let Some(e) = editor.filter(|_| editor_on) {
             let tip = format!("Open in {} ({})\n{}", e.label, e.program, e.command);
-            if ctl(ui, "braces", false, &tip, &mut x) {
+            let pic = crate::exe_icons::texture(ui.ctx(), &e.executable, widgets::picture_side(true));
+            x -= size::CONTROL_SM;
+            let b = Rect::from_min_size(pos2(x, cy - size::CONTROL_SM / 2.0), Vec2::splat(size::CONTROL_SM));
+            x -= space::XXS;
+            let id = Id::new(("pane-ctl", s.id.clone(), "braces".to_string(), o.torn));
+            if widgets::image_button_at(ui, b, id, pic.as_ref(), "braces", &tip).clicked() {
                 actions.push(Action::Tool("open_with", json!({"session_id": s.id, "entry": e.entry_id})));
             }
         }

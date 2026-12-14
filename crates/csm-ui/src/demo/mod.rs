@@ -334,6 +334,7 @@ pub fn demo_model(now: u64, theme: ThemeKind) -> UiModel {
         open_with: demo_open_with(),
         pending_open_with: Vec::new(),
         update: None,
+        star_nudge: false,
         warnings: Vec::new(),
         windows: BTreeMap::new(),
         recently_closed: Vec::new(),
@@ -411,6 +412,8 @@ fn demo_targets(kind: Kind, folder: &str) -> Vec<OpenWithItem> {
             entry_id: e.id,
             label: e.label,
             program: e.program,
+            // A made-up path: the icon read finds no file, so the demo shows `{ }`.
+            executable: e.executable.clone(),
             is_default: e.is_default,
         })
         .collect()

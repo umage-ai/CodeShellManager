@@ -48,7 +48,7 @@ cargo +1.97 xtask ci
 
 `cargo xtask ci` runs the repository checks (and, without `--skip-cargo`, the tests and clippy
 again): `layers` (crate dependencies follow the layer map), `policy` (source rules, such as no
-process spawning or file I/O in UI frame code and `unsafe` only in the ConPTY module),
+process spawning or file I/O in UI frame code and `unsafe` only in csm-pty's ConPTY and AppUserModelID modules),
 `tools --check` (the generated catalogue in `docs/tools.md` matches the registry; run
 `cargo xtask tools` after adding a tool) and `secrets`. CI runs the same on Windows, macOS and
 Linux, plus `cargo deny check` for licences and advisories.
@@ -114,3 +114,6 @@ Dependabot PRs get `dependencies` automatically. For usage questions, use
 
 By contributing, you agree your contribution is licensed under the same license as the project
 (see [LICENSE](../LICENSE)).
+
+Contributors are listed in [CONTRIBUTORS.md](../CONTRIBUTORS.md). Code, bug reports, testing and
+ideas all count.

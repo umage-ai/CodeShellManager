@@ -167,6 +167,10 @@ pub struct OpenWithItem {
     pub label: String,
     /// The program's file name, shown beside the label.
     pub program: String,
+    /// The program's full path on this machine, whose icon the pane header shows. Empty when
+    /// the session lives on another machine (a remote window): no icon, the `{ }` glyph.
+    #[serde(default)]
+    pub executable: String,
     /// The exact command it would run for this session (the tooltip), or why it can't.
     pub command: String,
     pub is_default: bool,
@@ -1066,6 +1070,8 @@ pub struct UiModel {
     /// A newer release than this build (`update_check`): the title bar's "Update available"
     /// badge, which opens `url` (`open_url`) and can be dismissed (`update_dismiss`).
     pub update: Option<UpdateBadge>,
+    /// Show the one-time "Star CodeShellManager on GitHub" card (`star_nudge_answer`).
+    pub star_nudge: bool,
     /// Standing warnings, drawn as strips under the title bar until their cause is gone.
     pub warnings: Vec<WarningRow>,
     /// The running SSH port forwards (`session_port_forwards`): the Session tab's Ports list.

@@ -24,10 +24,7 @@ name: Release (Windows)
 #     uploaded as a workflow artifact; no release is created.
 #
 # A tag runs the workflow files of the commit it points at, so a v2 tag on a v2 commit never
-# runs the WPF app's build.yml (which main keeps until v2 is merged into it).
-#
-# Until v2 is merged, a copy of this file sits on main (the WPF line) only because GitHub
-# dispatches a workflow only if it exists on the default branch. Run it with `--ref v2`.
+# ran the WPF app's build.yml, which is gone from main.
 #
 # Three jobs, so that no signing secret is ever on a runner that compiled anything (SEC-91):
 #   build    checks out, compiles (cargo, cargo-about, build scripts of every crate), stages the
@@ -70,8 +67,8 @@ env:
 jobs:
   # ── Build: compile and stage, unsigned, no secrets ──────────────────────────────────────
   build:
-    # A tag (the Versions step refuses anything below 2.0.0), or a dry run from v2 or main.
-    if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/v2' || github.ref == 'refs/heads/main'
+    # A tag (the Versions step refuses anything below 2.0.0), or a dry run from main.
+    if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main'
     runs-on: windows-latest
     env:
       IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}

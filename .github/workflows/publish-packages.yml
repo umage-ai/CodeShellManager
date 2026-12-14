@@ -24,9 +24,8 @@ name: Publish to Homebrew, AUR and npm
 #
 # Triggers:
 #   - release-v2-unix.yml calls it on a final tag, after the Linux and macOS files are attached.
-#   - workflow_dispatch: `gh workflow run publish-packages.yml --ref v2 -f tag=v2.0.0` to publish
-#     (again) by hand. Like winget.yml, GitHub dispatches only a workflow that exists on the
-#     default branch; `--ref v2` runs v2's copy, not main's (drop it once main has v2's workflows).
+#   - workflow_dispatch: `gh workflow run publish-packages.yml -f tag=v2.0.0` to publish
+#     (again) by hand.
 
 on:
   workflow_call:

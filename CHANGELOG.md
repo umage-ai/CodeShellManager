@@ -4,6 +4,23 @@ All notable changes to CodeShellManager. Versions follow [Semantic Versioning](h
 Release notes for 0.x (the WPF app, up to 0.11) are on the
 [Releases page](https://github.com/umage-ai/CodeShellManager/releases).
 
+## Unreleased
+
+- **The pane header's editor button shows your editor's own icon** instead of `{ }`, so it is
+  easier to spot. The icon is read from the installed program (Windows: the program's icon
+  resource; Linux: the PNG its `.desktop` file names in the icon theme), never bundled.
+  `{ }` stays while it is being read, and for a program without one (a `.cmd` or `.bat`, an
+  unreadable file, macOS for now).
+- **Windows: the taskbar and Start-menu icon no longer turns into a blank page.** The shortcuts
+  now take their icon from `codeshell.exe`. Before, they pointed at an icon file without an
+  extension in the Windows Installer folder, which Windows sometimes failed to read (often after
+  resuming from hibernation) and which an upgrade deletes. A taskbar pin made before this version
+  keeps the old icon path: unpin and pin it again once.
+- **Windows: the running app joins its taskbar pin.** An installed CodeShellManager now carries
+  the same app id as its Start-menu shortcut, so its window shows on the pinned button rather
+  than on a second button next to it. If a pin made with 2.0.0 still shows a second button, unpin it
+  and pin again from the Start menu or the running window.
+
 ## 2.0.0 (2026-12-13)
 
 CodeShellManager 2.0.0 is a ground-up rewrite of the WPF app (0.x, the last being 0.11) in Rust,

@@ -152,7 +152,7 @@ impl Panel {
 /// A square icon button (`.ibtn`): transparent until hovered; `on` gets the accent treatment.
 pub fn icon_button(ui: &mut Ui, name: &str, side: f32, on: bool, tooltip: &str) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
-    paint_icon_button(ui, rect, &resp, name, on, None);
+    paint_icon_button(ui, rect, &resp, name, None, on, None);
     let tooltip = crate::keys::os_label(tooltip);
     info(&resp, WidgetType::Button, &tooltip);
     resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tooltip.into_owned())
@@ -186,13 +186,41 @@ pub fn icon_button_at(ui: &mut Ui, rect: Rect, id: egui::Id, name: &str, on: boo
 /// [`icon_button_at`] with the icon in `fg` while the button is idle (the title bar's own text colour).
 pub fn icon_button_at_in(ui: &mut Ui, rect: Rect, id: egui::Id, name: &str, on: bool, tooltip: &str, fg: Option<Color32>) -> Response {
     let resp = ui.interact(rect, id, Sense::click());
-    paint_icon_button(ui, rect, &resp, name, on, fg);
+    paint_icon_button(ui, rect, &resp, name, None, on, fg);
     let tooltip = crate::keys::os_label(tooltip);
     info(&resp, WidgetType::Button, &tooltip);
     resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tooltip.into_owned())
 }
 
-fn paint_icon_button(ui: &Ui, rect: Rect, resp: &Response, name: &str, on: bool, idle_fg: Option<Color32>) {
+/// [`icon_button_at`] showing a picture (a program's own icon, in its own colours) when there is
+/// one, else the icon `name`.
+pub fn image_button_at(ui: &mut Ui, rect: Rect, id: egui::Id, image: Option<&egui::TextureHandle>, name: &str, tooltip: &str) -> Response {
+    let resp = ui.interact(rect, id, Sense::click());
+    paint_icon_button(ui, rect, &resp, name, image, false, None);
+    let tooltip = crate::keys::os_label(tooltip);
+    info(&resp, WidgetType::Button, &tooltip);
+    resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tooltip.into_owned())
+}
+
+/// How big [`image_button_at`] draws its picture (a little bigger than a line icon: program
+/// icons carry their own padding). `small` is a button narrower than `size::CONTROL`.
+pub fn picture_side(small: bool) -> f32 {
+    if small { icon::XL } else { icon::XXL }
+}
+
+/// A button's glyph: the picture (untinted, at its side), or the icon `name` tinted `fg`.
+fn paint_glyph(ui: &Ui, rect: Rect, name: &str, image: Option<(&egui::TextureHandle, f32)>, size: f32, fg: Color32) {
+    match image {
+        Some((tex, side)) => {
+            let r = Rect::from_center_size(rect.center(), Vec2::splat(side));
+            // Untinted: the program's own colours.
+            egui::Image::from_texture(egui::load::SizedTexture::from_handle(tex)).paint_at(ui, r);
+        }
+        None => icons::paint(ui, rect, name, size, fg),
+    }
+}
+
+fn paint_icon_button(ui: &Ui, rect: Rect, resp: &Response, name: &str, image: Option<&egui::TextureHandle>, on: bool, idle_fg: Option<Color32>) {
     let t = Tokens::get(ui.ctx());
     let small = rect.width() < size::CONTROL;
     let r = CornerRadius::same(if small { radius::sm() } else { radius::md() });
@@ -206,7 +234,7 @@ fn paint_icon_button(ui: &Ui, rect: Rect, resp: &Response, name: &str, on: bool,
         let nudge = if sunk { vec2(size::HAIRLINE, size::HAIRLINE) } else { Vec2::ZERO };
         let sz = if small { icon::MD } else { icon::XL };
         let fg = if sunk || resp.hovered() { t.fg } else { idle_fg.unwrap_or(t.muted) };
-        icons::paint(ui, rect.translate(nudge), name, sz, fg);
+        paint_glyph(ui, rect.translate(nudge), name, image.map(|i| (i, picture_side(small))), sz, fg);
         if resp.has_focus() {
             focus_ring(ui, rect, 0);
         }
@@ -221,7 +249,7 @@ fn paint_icon_button(ui: &Ui, rect: Rect, resp: &Response, name: &str, on: bool,
     };
     ui.painter().rect_filled(rect, r, bg);
     let sz = if small { icon::MD } else { icon::XL };
-    icons::paint(ui, rect, name, sz, fg);
+    paint_glyph(ui, rect, name, image.map(|i| (i, picture_side(small))), sz, fg);
     if resp.has_focus() {
         focus_ring(ui, rect, if small { radius::sm() } else { radius::md() });
     }

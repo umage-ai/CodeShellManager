@@ -691,6 +691,7 @@ fn session_from_engine(s: &csm_engine::SessionView) -> SessionView {
                 entry_id: o.entry_id.clone(),
                 label: o.label.clone(),
                 program: o.program.clone(),
+                executable: o.executable.clone(),
                 command: o.command.clone(),
                 is_default: o.is_default,
             })
@@ -883,6 +884,7 @@ pub fn map_snapshot(view: &Snapshot, opts: &EngineOptions, theme: ThemeKind) -> 
         open_with: view.open_with.iter().map(open_with_view).collect(),
         pending_open_with: view.pending_open_with.iter().map(open_with_view).collect(),
         update: view.update.as_ref().map(|u| crate::model::UpdateBadge { version: u.version.clone(), url: u.url.clone() }),
+        star_nudge: view.star_nudge,
         warnings: view.warnings.iter().map(warning_row).collect(),
         recently_closed: view
             .recently_closed

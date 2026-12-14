@@ -24,6 +24,7 @@ pub mod docs_model;
 pub mod focus;
 pub mod list_keys;
 pub mod engine_backend;
+pub mod exe_icons;
 pub mod git_model;
 mod icon_data;
 pub mod icons;

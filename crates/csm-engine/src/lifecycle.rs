@@ -198,6 +198,7 @@ pub(crate) fn tick(ctx: &mut Ctx<'_>) {
     crate::usage_tail::tick(ctx.state);
     crate::usage_tail::remember_remote_control(ctx.state, now_ms);
     crate::tools::update::tick(ctx);
+    crate::tools::star::tick(ctx);
     crate::tools::storage::tick(ctx);
     crate::reconnect::tick(ctx);
 
