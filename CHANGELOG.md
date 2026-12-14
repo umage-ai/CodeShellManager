@@ -16,6 +16,10 @@ Release notes for 0.x (the WPF app, up to 0.11) are on the
   extension in the Windows Installer folder, which Windows sometimes failed to read (often after
   resuming from hibernation) and which an upgrade deletes. A taskbar pin made before this version
   keeps the old icon path: unpin and pin it again once.
+- **Windows: the running app joins its taskbar pin.** An installed CodeShellManager now carries
+  the same app id as its Start-menu shortcut, so its window shows on the pinned button rather
+  than on a second button next to it. If a pin made with 2.0.0 still shows a second button, unpin it
+  and pin again from the Start menu or the running window.
 
 ## 2.0.0 (2026-12-13)
 

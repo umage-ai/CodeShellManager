@@ -552,7 +552,7 @@ tokens instead of ~35k.
 `cargo xtask ci` runs everything CI runs. Individually: `layers` (crate dependencies against the
 L0-L6 map), `policy` (`syn` rules: `std::process::Command` only in `csm-engine/src/proc.rs`,
 `csm-pty`, `csm-setup`; no `std::fs`/`std::process`/blocking waits in `csm-ui` frame code; `unsafe`
-only in csm-pty's ConPTY module; crate-root attributes), `tools --check` (the generated block
+only in csm-pty's ConPTY and AppUserModelID modules; crate-root attributes), `tools --check` (the generated block
 below must match the registry: run `cargo xtask tools` after adding a tool), `secrets`
 (`--staged` for the pre-commit hook, enabled with `git config core.hooksPath .githooks`),
 `mcp-size [--markdown]`.

@@ -88,7 +88,7 @@ fn bundle_id(plist: &str) -> Option<String> {
 const AUMID_FILE: &str = "codeshell.aumid";
 
 /// The installed app's AppUserModelID, if this exe was installed by the MSI.
-fn installed_app_id() -> Option<String> {
+pub(crate) fn installed_app_id() -> Option<String> {
     let exe = std::env::current_exe().ok()?;
     let text = std::fs::read_to_string(exe.parent()?.join(AUMID_FILE)).ok()?;
     let id = parse_app_id(&text);

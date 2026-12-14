@@ -794,6 +794,15 @@ fn main() {
     if args.autostart {
         log::info!("started at sign-in (--autostart)");
     }
+    // Before any window: the taskbar puts a window on the MSI shortcut's pin only when the
+    // process carries the shortcut's AppUserModelID. A portable or dev build has no id file and
+    // keeps Windows' default (derived from the exe path).
+    #[cfg(windows)]
+    if let Some(id) = os_notify::installed_app_id()
+        && let Err(e) = csm_pty::set_process_app_id(&id)
+    {
+        log::warn!("taskbar: the AppUserModelID {id} could not be set: {e}");
+    }
     // Explorer's "Open in CodeShellManager": the folder to show in the New session dialog. Cleaned
     // when it can be; a value that can't be is passed on as it is, so the tool that opens the
     // dialog refuses it on the window with a toast (never a panic, never a started session).
