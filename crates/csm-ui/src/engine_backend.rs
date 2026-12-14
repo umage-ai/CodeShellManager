@@ -691,6 +691,7 @@ fn session_from_engine(s: &csm_engine::SessionView) -> SessionView {
                 entry_id: o.entry_id.clone(),
                 label: o.label.clone(),
                 program: o.program.clone(),
+                executable: o.executable.clone(),
                 command: o.command.clone(),
                 is_default: o.is_default,
             })

@@ -167,6 +167,10 @@ pub struct OpenWithItem {
     pub label: String,
     /// The program's file name, shown beside the label.
     pub program: String,
+    /// The program's full path on this machine, whose icon the pane header shows. Empty when
+    /// the session lives on another machine (a remote window): no icon, the `{ }` glyph.
+    #[serde(default)]
+    pub executable: String,
     /// The exact command it would run for this session (the tooltip), or why it can't.
     pub command: String,
     pub is_default: bool,

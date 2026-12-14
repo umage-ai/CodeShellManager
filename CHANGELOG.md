@@ -4,6 +4,14 @@ All notable changes to CodeShellManager. Versions follow [Semantic Versioning](h
 Release notes for 0.x (the WPF app, up to 0.11) are on the
 [Releases page](https://github.com/umage-ai/CodeShellManager/releases).
 
+## Unreleased
+
+- **The pane header's editor button shows your editor's own icon** instead of `{ }`, so it is
+  easier to spot. The icon is read from the installed program (Windows: the program's icon
+  resource; Linux: the PNG its `.desktop` file names in the icon theme), never bundled.
+  `{ }` stays while it is being read, and for a program without one (a `.cmd` or `.bat`, an
+  unreadable file, macOS for now).
+
 ## 2.0.0 (2026-12-13)
 
 CodeShellManager 2.0.0 is a ground-up rewrite of the WPF app (0.x, the last being 0.11) in Rust,

@@ -204,7 +204,15 @@ fn session(s: &WireSession, now_ms: i64) -> SessionView {
         open_with: s
             .open_with
             .iter()
-            .map(|o| OpenWithItem { entry_id: o.entry_id.clone(), label: o.label.clone(), program: o.program.clone(), command: o.command.clone(), is_default: o.is_default })
+            // No executable: the program is on the office, so the header keeps its `{ }`.
+            .map(|o| OpenWithItem {
+                entry_id: o.entry_id.clone(),
+                label: o.label.clone(),
+                program: o.program.clone(),
+                executable: String::new(),
+                command: o.command.clone(),
+                is_default: o.is_default,
+            })
             .collect(),
         started: started(s),
         exited: s.status == WireStatus::Exited,
