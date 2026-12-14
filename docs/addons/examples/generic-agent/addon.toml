@@ -22,11 +22,12 @@ args = ["--plain"]
 # On restore the same argv is started again. "none" would bring the session back asleep instead.
 resume = "re-run"
 # The first rule whose regex matches the last lines of the screen sets the session's status.
+# Those lines are one text: `^` and `$` are its start and end, so `(^|\n)...$` means "the last line".
 status = [
   { match = "\\(y/n\\)\\s*$", status = "needs_you_approval" },
-  { match = "^\\?\\s", status = "needs_you_question" },
-  { match = "^thinking", status = "working" },
-  { match = "^> $", status = "idle" },
+  { match = "(^|\\n)\\?\\s[^\\n]*$", status = "needs_you_question" },
+  { match = "(^|\\n)thinking[^\\n]*$", status = "working" },
+  { match = "(^|\\n)> $", status = "idle" },
 ]
 
 # A run command the person can add to a session's Runs (Runs > Add from add-on).

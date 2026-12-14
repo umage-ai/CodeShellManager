@@ -125,10 +125,13 @@ A profile is an agent launch profile. `addon-id.name` is its id.
   screen is read about once a second on a worker. The first rule whose regex matches the last 12
   non-empty lines (up to 4 KiB) sets the status: `needs_you_approval`, `needs_you_question`,
   `working`, `idle` or `done` (done shows as "done, unseen"). No match leaves the status to the
-  usual rules.
+  usual rules. The lines are matched as one text joined with line breaks, so `^` and `$` are the
+  start and end of those lines, not of each line: `[^\n]*$` matches only on the last line, and
+  `(?m)` makes `^` and `$` match at every line.
 - **Resume.** Restore starts a session again unless its profile says otherwise:
-  - `"re-run"` (and the default, when the restore path can start the session) relaunches the same argv.
-  - `"none"` brings the session back **asleep**; the person wakes it.
+  - `"re-run"` relaunches the same argv.
+  - `"none"`, and a profile without `resume` (the default), brings the session back **asleep**;
+    the person wakes it.
   - An argv template with `{session_id}` is validated but **not applied yet** (no session id is
     passed to the program). It behaves like `"re-run"` until it is applied; see Limits.
   - A session from a profile whose add-on is **not enabled** also comes back asleep. Nothing from an
@@ -364,7 +367,7 @@ CSM sends is the handshake:
     "subscriptions":["session_changed","inbox_changed"]}}
 ```
 
-- `api` must be 1 (`PROTOCOL_API`). Another value refuses the plugin.
+- `api` must be 1 (`PROTOCOL_API`). Another value refuses the plugin; leaving it out is accepted.
 - `capabilities` is an object of feature name to version, so a plugin can tell what this CSM does:
   `caller` (`tools/call` carries `caller`), `data_dir` (the data folder below), `standing_calls`
   (`[process] calls`), `screens` (the add-on may declare screens; see Screens below; version 2
@@ -379,7 +382,9 @@ CSM sends is the handshake:
   (up to 48 bytes). Any other prefix is refused.
 - A tool's `effects` may only name effects the `[process]` table declares. A tool that names an
   undeclared one is **refused** (the other tools still load), and the problem is shown.
-- `input_schema` is an object schema, at most 16 KiB. Omitted, it accepts no fields.
+- `input_schema` is an object schema, at most 16 KiB. Omitted, it declares no fields. CSM shows the
+  schema to MCP clients and `csm` builds its flags from it (and asks for the `required` ones), but
+  the engine does not check a call's arguments against it: the plugin checks its own arguments.
 - `subscriptions` may name `session_changed`, `session_removed`, `inbox_changed`, and, for sessions the
   add-on owns, `session_asleep` and `session_awake`. Each matching
   event is sent to the plugin as a notification:
@@ -399,8 +404,9 @@ CSM sends is the handshake:
 asked; it is never taken from the plugin or the arguments, and an argument named `caller` stays an
 argument. `kind` is one of: `ui` (the person, in the app), `cli` (`csm <tool>`), `external` (an MCP
 client: `client` is the name it gave, and when it runs inside one of our sessions also
-`session_id`, `session_name` and `project`, the project key tasks use), or `addon` (another add-on's
-`csm/call`, or this one's own: `addon` is its id). A plugin uses it to refuse what only the person
+`session_id`, `session_name` and `project`, the project key tasks use), `addon` (another add-on's
+`csm/call`, or this one's own: `addon` is its id), or `peer` (a paired device, see
+[remote-access.md](remote-access.md): `device_id` and `name`). A plugin uses it to refuse what only the person
 should do (for example pairing a device from an MCP agent) and to scope an agent to its project. It
 is only present on calls that come through CSM, which is all of them.
 
@@ -423,8 +429,9 @@ The call runs as the **add-on's own caller** (`add-on <id>`, not the person). It
 like an MCP call, so a tool whose effects need consent asks the person first, and the consent card
 names the add-on. A failed call answers with `error.code = -32000` and `error.data` holding the tool
 error (`{"code":"refused","message":"..."}`). At most 8 `csm/call`s run at once per add-on.
-`csm/log` with `{"message": "..."}` is written to the app log. Any other method is answered with
-`-32601`.
+`csm/log` with `{"message": "..."}` is written to the app log (`<config dir>/logs/codeshell.log`, as
+`add-on <id>: <message>`, cut at 300 characters). Any other request is answered with `-32601`; a
+notification CSM does not know is ignored.
 
 **`csm/status` (the indicator).** `csm/status` with `{"text": "...", "tone": "ok"}` sets the add-on's
 one-line state in CSM. `tone` is `ok`, `warn`, `error` or `idle`; `text` is plain text (never markup),
@@ -911,7 +918,8 @@ through the normal dispatch as a click of the person, so a button does nothing a
 with the same tool. Which tools is decided when the tree is parsed, by the tool id:
 
 - The add-on's own tools (`<its id>.*`) run directly.
-- `session_focus` and `inspector_show` run directly. `screen_open` runs directly for a screen of the button's own add-on only; another add-on's screen is refused, and `screen_close` is refused (an add-on closes its own screens with `screen/close`).
+- `session_focus` and `inspector_show` run directly. `screen_open` runs directly for a screen of the button's own add-on only; another add-on's screen is refused, and `screen_close` is refused. There is no message with which an add-on closes its own screen: the
+  person closes it.
 - `remote_open` runs directly for **the button's own add-on's remotes** only (`params.addon` must be
   its id; another add-on's is refused). It opens what the add-on already offers in its
   `csm/remotes_changed` list, as the person picking it from the palette would:

@@ -17,6 +17,12 @@ fn the_generic_agent_example_parses_clean() {
     assert_eq!(profile.resume, ResumeRule::ReRun);
     assert_eq!(profile.status.len(), 4);
     assert_eq!(profile.status[0].status, ProfileStatus::NeedsYouApproval);
+    // The rules look at the last line, wherever it is in the screen's last 12 lines.
+    let st = |screen: &str| csm_core::addons::match_status(&profile.status, screen);
+    assert_eq!(st("Delete foo.txt? (y/n) "), Some(ProfileStatus::NeedsYouApproval));
+    assert_eq!(st("working on it\n? Which file should I change"), Some(ProfileStatus::NeedsYouQuestion));
+    assert_eq!(st("> fix the build\nthinking..."), Some(ProfileStatus::Working));
+    assert_eq!(st("thinking...\ndone: 3 files changed\n> "), Some(ProfileStatus::Idle));
     assert_eq!(p.run_templates[0].argv, vec!["npm", "test"]);
     assert_eq!(p.run_templates[0].cwd.as_deref(), Some("{folder}"));
     assert_eq!(p.slash[0].command, "/review");
