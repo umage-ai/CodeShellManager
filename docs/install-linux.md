@@ -89,6 +89,15 @@ way, or add the apt repository above, which then takes over the updates.
 
 ## Fedora, RHEL and openSUSE (.rpm)
 
+Fedora and RHEL can install straight from the release, without downloading first (on arm64, use
+the `.aarch64.rpm`):
+
+```sh
+sudo dnf install https://github.com/umage-ai/CodeShellManager/releases/download/v2.0.0/codeshellmanager-2.0.0-1.x86_64.rpm
+```
+
+Or from a downloaded file:
+
 ```sh
 sudo dnf install ./codeshellmanager-2.0.0-1.x86_64.rpm      # Fedora, RHEL
 sudo zypper install --allow-unsigned-rpm ./codeshellmanager-2.0.0-1.x86_64.rpm   # openSUSE
@@ -96,8 +105,9 @@ sudo zypper install --allow-unsigned-rpm ./codeshellmanager-2.0.0-1.x86_64.rpm  
 
 The same files and layout as the .deb. Its dependencies are library names (such as
 `libxkbcommon.so.0`), so dnf and zypper find the right package on each distribution. The .rpm is
-not GPG-signed yet; dnf installs a local file without that check. There is no dnf repository yet:
-install the next release's .rpm the same way.
+not GPG-signed yet; dnf installs a local file or a URL without that check. There is no dnf
+repository yet: install the next release's .rpm the same way, with its version in place of `2.0.0`
+(twice in the URL).
 
 ## Arch Linux (AUR)
 
