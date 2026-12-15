@@ -396,6 +396,20 @@ pub fn pane_menu(model: &UiModel, id: &str, keys: &Keymap) -> Vec<Entry> {
     v
 }
 
+/// `CloseButtonSleeps` on: the close shortcut sleeps, so its hint moves from Close to Sleep.
+pub fn close_shortcut_sleeps(entries: &mut [Entry], keys: &Keymap) {
+    let chord = chord_hint(keys, "session_close");
+    for e in entries {
+        if let Entry::Item { label, hint, .. } = e {
+            match label.as_str() {
+                "Close" => *hint = None,
+                "Sleep" => *hint = Some(chord.clone()),
+                _ => {}
+            }
+        }
+    }
+}
+
 /// The sidebar row's menu. `targets` is what an action applies to (C# `ResolveActionTargets`):
 /// the whole selection when the row is part of it, else the row alone.
 pub fn row_menu(model: &UiModel, id: &str, targets: &[String], keys: &Keymap) -> Vec<Entry> {
@@ -871,6 +885,9 @@ fn listing(app: &CsmApp, menu: &Menu) -> Option<Listing> {
     let (id, at, entries) = match menu {
         Menu::Pane { session, at } => {
             let mut e = with_demo(pane_menu(model, session, keys), demo);
+            if app.prefs.close_button_sleeps {
+                close_shortcut_sleeps(&mut e, keys);
+            }
             // Move left / right / up / down: each way a pane lies next to this one (the panes as
             // drawn), before the window bar's block.
             let moves: Vec<Entry> = [

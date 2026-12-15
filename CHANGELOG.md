@@ -6,6 +6,9 @@ Release notes for 0.x (the WPF app, up to 0.11) are on the
 
 ## Unreleased
 
+- **The close button can put a session to sleep instead** (Settings, Starting and closing; off by
+  default). A pane's ✕ and Ctrl+W then end the process but keep the session in the sidebar. Close in
+  the Actions and right-click menus still closes it.
 - **The pane header's editor button shows your editor's own icon** instead of `{ }`, so it is
   easier to spot. The icon is read from the installed program (Windows: the program's icon
   resource; Linux: the PNG its `.desktop` file names in the icon theme), never bundled.
