@@ -162,7 +162,7 @@ fn usage_report(ctx: &mut Ctx<'_>, params: Value) -> Reply {
             // "all" starts at the first stored request's day.
             let first = match first {
                 Some(f) => f,
-                None => db.claude_first_ts()?.map_or(today, |t| jiff::Timestamp::from_millisecond(t).map_or(today, |ts| ts.to_zoned(TimeZone::system()).date())),
+                None => db.claude_first_ts()?.map_or(today, |t| jiff::Timestamp::from_millisecond(t).map_or(today, |ts| ts.to_zoned_datetime(TimeZone::system()).date())),
             };
             let lookback = from_ms.map_or(i64::MIN, |f| f.saturating_sub(ur::LOOKBACK_MS));
             let rows = db.claude_report_rows(lookback, to_ms.unwrap_or(i64::MAX))?;
@@ -304,11 +304,11 @@ fn display_name(s: &csm_core::models::ShellSession) -> String {
 /// Local midnight of `day` (the day's first instant, so a DST gap at midnight is handled), as
 /// epoch ms. Falls back to UTC midnight if the system time zone can't place it.
 fn local_midnight(day: Date) -> i64 {
-    day.to_zoned(TimeZone::system()).or_else(|_| day.to_zoned(TimeZone::UTC)).map_or(0, |z| z.timestamp().as_millisecond())
+    day.to_zoned_datetime(TimeZone::system()).or_else(|_| day.to_zoned_datetime(TimeZone::UTC)).map_or(0, |z| z.timestamp().as_millisecond())
 }
 
 fn today() -> Date {
-    jiff::Zoned::now().date()
+    jiff::ZonedDateTime::now().date()
 }
 
 /// A YYYY-MM-DD date, strictly.

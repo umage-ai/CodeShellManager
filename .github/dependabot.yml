@@ -6,10 +6,24 @@ updates:
       interval: "weekly"
       day: "monday"
     open-pull-requests-limit: 5
+    # egui and its companions move together and usually need code changes, so they get their own PR.
     groups:
+      egui:
+        patterns:
+          - "egui"
+          - "egui_*"
+          - "eframe"
       cargo:
         patterns:
           - "*"
+        exclude-patterns:
+          - "egui"
+          - "egui_*"
+          - "eframe"
+    ignore:
+      # 3.6 needs a C build (aws-lc-rs); see crates/csm-services/Cargo.toml.
+      - dependency-name: "ureq"
+        versions: [">=3.6"]
 
   - package-ecosystem: "github-actions"
     directory: "/"

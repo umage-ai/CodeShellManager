@@ -71,7 +71,7 @@ mod imp {
             }
         };
         let (menu_tx, menu_ctx) = (tx.clone(), ctx.clone());
-        MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
+        MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: MenuEvent| {
             let cmd = match e.id.0.as_str() {
                 "show" => TrayCommand::Show,
                 "next" => TrayCommand::NextNeedsYou,
@@ -80,7 +80,7 @@ mod imp {
             };
             let _ = menu_tx.send(cmd);
             menu_ctx.request_repaint();
-        }));
+        })));
         let click_ctx = ctx.clone();
         TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
             let show = matches!(
@@ -116,7 +116,7 @@ mod imp {
     impl Drop for Tray {
         fn drop(&mut self) {
             // The handlers hold the window's context; let them go with the icon.
-            MenuEvent::set_event_handler(None::<fn(MenuEvent)>);
+            MenuEvent::set_event_handler(None);
             TrayIconEvent::set_event_handler(None::<fn(TrayIconEvent)>);
         }
     }
