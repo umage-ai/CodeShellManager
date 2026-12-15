@@ -6,6 +6,9 @@ Release notes for 0.x (the WPF app, up to 0.11) are on the
 
 ## Unreleased
 
+- **A repository's worktrees share its colour again**, as in 0.x, so sessions that belong together
+  look it. 2.0.0 coloured each by its own folder. A session that was asleep when you upgraded gets
+  the shared colour the next time it wakes, and keeps it.
 - **The pane header's editor button shows your editor's own icon** instead of `{ }`, so it is
   easier to spot. The icon is read from the installed program (Windows: the program's icon
   resource; Linux: the PNG its `.desktop` file names in the icon theme), never bundled.
