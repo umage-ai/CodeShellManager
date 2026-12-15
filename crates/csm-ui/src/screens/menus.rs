@@ -598,6 +598,15 @@ pub fn group_menu(model: &UiModel, gid: &str, keys: &Keymap) -> Vec<Entry> {
     if model.group_mode == GroupMode::Headers {
         v.push(item("chevR", "Collapse or expand", Action::ToggleCollapse(gid.to_string())));
     }
+    // The group order (the rail's tabs, the headers): one step up or down (`group_move`).
+    if let Some(at) = model.groups.iter().position(|g| g.id == gid) {
+        if at > 0 {
+            v.push(item("arrowUp", "Move group up", tool("group_move", json!({"group_id": gid, "index": at - 1}))));
+        }
+        if at + 1 < model.groups.len() {
+            v.push(item("arrowDown", "Move group down", tool("group_move", json!({"group_id": gid, "index": at + 1}))));
+        }
+    }
     v.extend([
         Entry::Sep,
         item("send", "Send to all sessions…", Action::BroadcastPrompt(gid.to_string())),

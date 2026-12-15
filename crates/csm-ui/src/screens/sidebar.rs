@@ -5,7 +5,9 @@
 //! Drag and drop: a live row drags onto a rail tab or a group header (`session_move_to_group`
 //! into that group), or between rows, where an insertion line shows the slot. The slot is an
 //! anchor ("before X" / "after Y", `csm_core::sidebar_drop`), never an index, so it means the
-//! same place in the sidebar, the panes and `state.json`. Renaming (F2), renaming a group and
+//! same place in the sidebar, the panes and `state.json`. A group's rail tab drags along the
+//! rail to another place in the group order (`group_move`; the group menu's Move up/down does
+//! the same one step at a time). Renaming (F2), renaming a group and
 //! naming a new one happen in place.
 
 use csm_core::sidebar_drop::{self, SidebarRow, SidebarRowKind};
@@ -63,7 +65,9 @@ pub fn rail(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     let mut tab = |ui: &mut Ui, scope: Scope, label: String, y: &mut f32| {
         let r = Rect::from_center_size(pos2(cx, *y + size::RAIL_TAB / 2.0), Vec2::splat(size::RAIL_TAB));
         *y += size::RAIL_TAB + space::XS;
-        let resp = ui.interact(r, Id::new(("rail-tab", scope.key())), Sense::click());
+        // A group's tab also drags, to another place in the group order.
+        let sense = if matches!(scope, Scope::Group(_)) { Sense::click_and_drag() } else { Sense::click() };
+        let resp = ui.interact(r, Id::new(("rail-tab", scope.key())), sense);
         // Up/Down/Left/Right move the focus along the rail; Enter and Space select (a click).
         list_keys::move_from(ui.ctx(), resp.id, &rail_order, Axis::Both);
         let on = model.rail == scope;
@@ -143,13 +147,20 @@ pub fn rail(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         if resp.has_focus() {
             widgets::focus_ring(ui, r, radius::md());
         }
+        (r, resp)
     };
     tab(ui, Scope::All, String::new(), &mut y);
     ui.painter().hline((cx - space::MD)..=(cx + space::MD), y, Stroke::new(size::HAIRLINE, t.surface0));
     y += space::XS + space::XXS;
+    let mut group_tabs: Vec<(String, Rect)> = Vec::with_capacity(model.groups.len());
     for g in &model.groups {
-        tab(ui, Scope::Group(g.id.clone()), initials(&g.name), &mut y);
+        let (r, resp) = tab(ui, Scope::Group(g.id.clone()), initials(&g.name), &mut y);
+        if resp.drag_started() && dragging.is_none() {
+            app.ui.drags.group = Some(g.id.clone());
+        }
+        group_tabs.push((g.id.clone(), r));
     }
+    group_drop(ui, app, &group_tabs, actions);
     let add = Rect::from_center_size(pos2(cx, y + size::CONTROL / 2.0), vec2(size::RAIL_TAB, size::CONTROL));
     if widgets::icon_button_at(ui, add, Id::new("rail-add"), "plus", false, "New group").clicked() {
         actions.push(Action::NewGroupPrompt);
@@ -175,6 +186,45 @@ pub fn rail(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
             actions.push(Action::OpenQuickOpen { group: None });
         }
     }
+}
+
+/// The slot a dragged group tab would land in: its index in the group order once it is taken
+/// out (what `group_move` takes), from how many of the other tabs sit above the pointer.
+pub fn group_slot(tabs: &[(String, Rect)], dragged: &str, pointer_y: f32) -> usize {
+    tabs.iter().filter(|(id, r)| id != dragged && r.center().y < pointer_y).count()
+}
+
+/// While a group tab is dragged along the rail: the insertion line, and `group_move` on release.
+fn group_drop(ui: &Ui, app: &mut CsmApp, tabs: &[(String, Rect)], actions: &mut Vec<Action>) {
+    let Some(dragged) = app.ui.drags.group.clone() else { return };
+    let (down, pointer) = ui.input(|i| (i.pointer.any_down(), i.pointer.latest_pos()));
+    let from = tabs.iter().position(|(id, _)| *id == dragged);
+    let (Some(from), Some(p)) = (from, pointer) else {
+        app.ui.drags.group = None;
+        return;
+    };
+    let to = group_slot(tabs, &dragged, p.y);
+    if !down {
+        app.ui.drags.group = None;
+        if to != from {
+            actions.push(Action::Tool("group_move", json!({"group_id": dragged, "index": to})));
+        }
+        return;
+    }
+    ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+    if to == from {
+        return;
+    }
+    // The line sits in the gap above the tab it lands before, or below the last one.
+    let others: Vec<&Rect> = tabs.iter().filter(|(id, _)| *id != dragged).map(|(_, r)| r).collect();
+    let line_y = match (others.get(to), to.checked_sub(1).and_then(|i| others.get(i))) {
+        (Some(next), _) => next.min.y - space::XS / 2.0,
+        (None, Some(prev)) => prev.max.y + space::XS / 2.0,
+        (None, None) => return,
+    };
+    let t = Tokens::get(ui.ctx());
+    let x = tabs.first().map_or(0.0..=0.0, |(_, r)| r.min.x..=r.max.x);
+    ui.painter().hline(x, line_y, Stroke::new(size::RING, t.blue));
 }
 
 /// Compact window: the sidebar over the panes, closed by a click outside it or by picking a

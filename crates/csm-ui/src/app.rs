@@ -622,6 +622,8 @@ pub struct Drags {
     pub float: Option<(SessionId, [f32; 4])>,
     /// A sidebar row being dragged (onto a rail tab, a group header, or between rows).
     pub row: Option<SessionId>,
+    /// A group tab being dragged along the rail, to another place in the group order.
+    pub group: Option<String>,
     /// A Free-mode pane header being dragged onto another pane's edge.
     pub pane: Option<SessionId>,
 }

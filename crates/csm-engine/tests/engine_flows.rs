@@ -427,6 +427,23 @@ fn move_to_group_uses_anchors_and_lands_where_asked() {
 }
 
 #[test]
+fn group_move_reorders_the_groups() {
+    let h = H::new();
+    let ids: Vec<String> = ["A", "B", "C"].iter().map(|n| h.ok("group_new", json!({"name": n})).data["group_id"].as_str().unwrap().to_owned()).collect();
+    let order = |h: &H| -> Vec<String> { h.engine.view().groups.iter().map(|g| g.name.clone()).collect() };
+    h.ok("group_move", json!({"group_id": ids[0], "index": 2}));
+    assert_eq!(order(&h), ["B", "C", "A"]);
+    h.ok("group_move", json!({"group_id": ids[2], "index": 0}));
+    assert_eq!(order(&h), ["C", "B", "A"]);
+    // An index past the end means last; an unknown group is refused.
+    h.ok("group_move", json!({"group_id": ids[2], "index": 99}));
+    assert_eq!(order(&h), ["B", "A", "C"]);
+    assert!(h.ui("group_move", json!({"group_id": "nope", "index": 0})).is_err());
+    let listed: Vec<String> = h.ok("group_list", json!({})).data.as_array().unwrap().iter().map(|g| g["name"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(listed, ["B", "A", "C"]);
+}
+
+#[test]
 fn the_inbox_is_oldest_first_and_inbox_next_follows_it() {
     let h = H::new();
     let s1 = h.session("claude");

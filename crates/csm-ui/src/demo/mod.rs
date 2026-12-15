@@ -1258,6 +1258,16 @@ impl DemoBackend {
                 }
                 vec![]
             }
+            "group_move" => {
+                if let Some(p) = parse::<GroupMoveParams>(call)
+                    && let Some(i) = self.model.groups.iter().position(|g| g.id == p.group_id)
+                {
+                    let g = self.model.groups.remove(i);
+                    let at = p.index.min(self.model.groups.len());
+                    self.model.groups.insert(at, g);
+                }
+                vec![]
+            }
             "group_collapse" => {
                 if let Some(p) = parse::<CollapseParams>(call)
                     && let Some(g) = self.model.groups.iter_mut().find(|g| g.id == p.group_id)

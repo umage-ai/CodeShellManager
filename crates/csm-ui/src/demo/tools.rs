@@ -285,6 +285,13 @@ pub struct CollapseParams {
     pub collapsed: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GroupMoveParams {
+    pub group_id: String,
+    pub index: usize,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum GroupModeParam {
