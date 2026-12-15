@@ -1679,3 +1679,12 @@ fn a_claude_launch_waiting_an_extra_stagger_says_when_it_now_starts() {
         h.wait_status(&format!("c{i}"), Status::Idle);
     }
 }
+
+#[test]
+fn close_button_sleeps_is_listed_off_by_default_and_only_the_person_changes_it() {
+    let h = H::new();
+    assert_eq!(h.ok("settings_get", json!({})).data["CloseButtonSleeps"], json!(false));
+    h.ok("settings_set", json!({"key": "CloseButtonSleeps", "value": true}));
+    assert_eq!(h.ok("settings_get", json!({})).data["CloseButtonSleeps"], json!(true));
+    assert!(matches!(h.engine.call(ext(None), "settings_set", json!({"key": "CloseButtonSleeps", "value": false})), Err(ToolError::Refused(_))));
+}

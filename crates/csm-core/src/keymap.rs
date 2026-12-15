@@ -236,7 +236,7 @@ pub const BINDINGS: &[Binding] = &[
     Binding { id: "inspector_show", name: "Show or hide the inspector", defaults: &["Ctrl+I"] },
     Binding { id: "ui.inspector_notes", name: "Notes for the active session", defaults: &["Ctrl+Shift+N"] },
     Binding { id: "session_restart", name: "Restart the active session", defaults: &["Ctrl+Shift+R"] },
-    Binding { id: "session_close", name: "Close the active session", defaults: &["Ctrl+W"] },
+    Binding { id: "session_close", name: "Close the active session (or put it to sleep, see Settings)", defaults: &["Ctrl+W"] },
     Binding { id: "claude_reply_get", name: "Copy Claude's last reply", defaults: &["Ctrl+Shift+C"] },
     Binding { id: "ui.pane_menu", name: "The active pane's menu", defaults: &["Ctrl+."] },
     Binding { id: "ui.palette", name: "Command palette", defaults: &["Ctrl+K"] },

@@ -1160,6 +1160,30 @@ pub fn close_action(s: &SessionView, quiet: bool) -> Action {
     }
 }
 
+/// What the ✕ and Ctrl+W do to a live `s` when `CloseButtonSleeps` is on: `session_sleep`, asking
+/// first when it is busy (sleeping ends the process as closing does) unless that warning is off.
+pub fn sleep_action(s: &SessionView, quiet: bool) -> Action {
+    let busy = matches!(s.status, Status::Working | Status::Approval | Status::Question);
+    let sleep = Action::Tool("session_sleep", json!({"session_id": s.id}));
+    if busy && !quiet {
+        Action::Confirm(crate::app::ConfirmState {
+            safe_default: false,
+            also: None,
+            title: format!("Put {} to sleep?", s.name),
+            body: format!(
+                "{} is busy ({}). Sleeping ends the process and cuts that off; the session stays in the sidebar to wake later.",
+                s.name,
+                s.status_text().to_lowercase()
+            ),
+            yes_label: "Sleep anyway".into(),
+            no_label: "Keep it running".into(),
+            yes: Box::new(sleep),
+        })
+    } else {
+        sleep
+    }
+}
+
 /// Where a pane may draw: its own rect, within the clip it is drawn in (the panes area).
 pub fn pane_clip(rect: Rect, outer: Rect) -> Rect {
     rect.intersect(outer)
@@ -1366,8 +1390,9 @@ pub fn pane(
     let sleep_on = !o.mini && s.status.is_live() && take_room(&mut room, icon_w);
 
     // The window bar.
-    if ctl(ui, "x", false, "Close session", &mut x) {
-        actions.push(Action::CloseSession(s.id.clone()));
+    let close_tip = if host.close_button_sleeps && s.status.is_live() { "Sleep session (Close is in Actions)" } else { "Close session" };
+    if ctl(ui, "x", false, close_tip, &mut x) {
+        actions.push(Action::CloseButton(s.id.clone()));
     }
     let toggle_max = || {
         let id = if o.maximized { "pane_restore" } else { "pane_maximize" };
