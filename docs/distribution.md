@@ -194,6 +194,10 @@ first, skipping versions npm already has. The highest final version gets the npm
 older line's hotfix gets `release-<major>.<minor>`. A dry run packs without publishing:
 `gh workflow run npm.yml --ref main -f tag=v2.0.0 -f dry_run=true`.
 
+2.0.0 itself was tagged before `npm.yml` existed, so it cannot run on its tag: it is published from
+`main` (with `main`'s packaging code) by allowing `main` on `package-publish` for that one run.
+The steps are in `npm.yml`'s header.
+
 On npmjs.com, each of the five packages has the trusted publisher GitHub Actions, `umage-ai` /
 `CodeShellManager`, workflow `npm.yml`, environment `package-publish`, with **Allow npm publish**
 ticked (without it npm allows only staged publishes, and a publish fails with 403; a dry run does

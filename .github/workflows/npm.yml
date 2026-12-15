@@ -29,8 +29,13 @@ name: Publish to npm
 # Two jobs. `build` has no environment and no identity token: it checks the tag, downloads and
 # verifies the archives, and packs the five tarballs. `publish` runs in `package-publish` with
 # `id-token: write`, checks out nothing and runs nothing from the repository: it publishes the
-# packed tarballs. A real publish must run on the tag itself, and the tag must still name the commit
-# a tag run of release-v2-unix.yml built (SEC-93), so the packaging code is the release's own.
+# packed tarballs. A real publish runs on the tag itself, so the packaging code is the release's own,
+# and the tag must still name the commit a tag run of release-v2-unix.yml built (SEC-93). A release
+# whose tag predates npm.yml (2.0.0) can only be published from the default branch, with main's
+# packaging code; package-publish refuses that run unless a maintainer briefly allows the branch:
+#   1. package-publish > Deployment branches and tags: add a Branch rule `main`
+#   2. gh workflow run npm.yml --ref main -f tag=v2.0.0   (approve it)
+#   3. remove the `main` rule again
 
 on:
   workflow_dispatch:
@@ -65,6 +70,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ inputs.tag }}
       DRY_RUN: ${{ inputs.dry_run }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
     steps:
       # The tag is input from whoever dispatches: validated before any other use.
       - name: Check the tag
@@ -89,9 +95,16 @@ jobs:
           if ! grep -qx "$obj" <<< "$built"; then
             echo "::error::$TAG resolves to $obj, which no tag run of release-v2-unix.yml built (built: ${built:-none})."; exit 1
           fi
-          # A real publish runs this file and the packaging code as the release has them.
-          if [ "$DRY_RUN" != "true" ] && { [ "$GITHUB_REF" != "refs/tags/$TAG" ] || [ "$GITHUB_SHA" != "$obj" ]; }; then
-            echo "::error::Publish on the tag itself: gh workflow run npm.yml --ref $TAG -f tag=$TAG (this run is on $GITHUB_REF)."; exit 1
+          # A real publish runs on the tag itself (this file and the packaging code as the release
+          # has them), or on the default branch for a release whose tag predates npm.yml (2.0.0).
+          # The latter still needs the package-publish environment to allow that branch, which it
+          # does not by default (tags `v*` only): the environment is the gate.
+          if [ "$DRY_RUN" != "true" ]; then
+            if [ "$GITHUB_REF" = "refs/tags/$TAG" ]; then
+              [ "$GITHUB_SHA" = "$obj" ] || { echo "::error::$TAG moved during this run."; exit 1; }
+            elif [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+              echo "::error::Publish on the tag itself (gh workflow run npm.yml --ref $TAG -f tag=$TAG), or on $DEFAULT_BRANCH for a release older than npm.yml; this run is on $GITHUB_REF."; exit 1
+            fi
           fi
           rel="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '"\(.draft) \(.prerelease)"')"
           [ "$rel" = "false false" ] || { echo "::error::The $TAG release is a draft or a pre-release."; exit 1; }
