@@ -6,6 +6,9 @@ Release notes for 0.x (the WPF app, up to 0.11) are on the
 
 ## Unreleased
 
+- **A Claude session that left a site (or another background command) running no longer shows as
+  working forever.** When its turn ends it shows done, then idle, and turns up in Needs you like
+  any other. It still shows working while a subagent of it runs.
 - **The pane header's editor button shows your editor's own icon** instead of `{ }`, so it is
   easier to spot. The icon is read from the installed program (Windows: the program's icon
   resource; Linux: the PNG its `.desktop` file names in the icon theme), never bundled.

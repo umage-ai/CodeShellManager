@@ -180,6 +180,29 @@ fn unsubmitted_text_into_a_program_without_bracketed_paste_never_carries_an_ente
 }
 
 #[test]
+fn a_site_left_running_in_the_background_does_not_keep_the_session_working() {
+    let h = H::new();
+    let id = h.session("claude");
+    let pty = h.pty(0);
+    pty.emit(&osc7501("state=working"));
+    h.wait_status(&id, Status::Working);
+    pty.emit(&osc7501("state=working:id=server"));
+    pty.emit(&osc7501("state=done"));
+    let v = h.wait_status(&id, Status::DoneUnseen);
+    assert_eq!(v.inbox, vec![id.clone()], "the finished turn is reported");
+    h.ok("session_focus", json!({"session_id": id}));
+    h.wait_status(&id, Status::Idle);
+    assert_eq!(h.ok("session_get", json!({"session_id": id})).data["busy"], Value::Null);
+    // The next turn, and one that asks, show as always.
+    pty.emit(&osc7501("state=working"));
+    h.wait_status(&id, Status::Working);
+    pty.emit(&osc7501("state=blocked:kind=permission"));
+    h.wait_status(&id, Status::NeedsYouApproval);
+    pty.emit(&osc7501("state=idle"));
+    h.wait_status(&id, Status::Idle);
+}
+
+#[test]
 fn close_refuses_a_busy_session_without_force_and_reopen_brings_it_back() {
     let h = H::new();
     let id = h.session("claude");

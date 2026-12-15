@@ -144,8 +144,20 @@ pub(crate) fn is_busy(status: Status, live: bool, reports_status: bool, last_out
     status == Status::Working || csm_core::busy_rules::reason(false, None, None, 0, last_output_ms, now_ms).is_some()
 }
 
+/// What the program says it is doing. A task left running in the background after the turn (a dev
+/// server) is not work in progress; a subagent is, and `subagents_running` tells them apart.
+pub(crate) fn program_summary(rt: &SessionRt, subagents_running: usize) -> csm_core::program_status_records::ProgramStatusSummary {
+    if subagents_running > 0 { rt.records.summarize() } else { rt.records.summarize_turn() }
+}
+
 /// The unified status of a session plus its progress and message.
-pub(crate) fn derive(is_dormant: bool, restarting: bool, rt: Option<&SessionRt>, mark: Option<&crate::plugins::PluginMark>) -> (Status, Option<u8>, Option<String>) {
+pub(crate) fn derive(
+    is_dormant: bool,
+    restarting: bool,
+    rt: Option<&SessionRt>,
+    mark: Option<&crate::plugins::PluginMark>,
+    subagents_running: usize,
+) -> (Status, Option<u8>, Option<String>) {
     if is_dormant {
         return (Status::Asleep, None, None);
     }
@@ -160,7 +172,7 @@ pub(crate) fn derive(is_dormant: bool, restarting: bool, rt: Option<&SessionRt>,
     if let Some(s) = mark.and_then(|m| m.status).filter(|_| !matches!(rt.phase, Phase::Exited { .. })) {
         return (s, None, None);
     }
-    let sum = rt.records.summarize();
+    let sum = program_summary(rt, subagents_running);
     // A process that has ended is not working, blocked or waiting, whatever it last said: a
     // Working/Blocked record, an add-on rule match or a heuristic alert left from before it died
     // must not outlive it (they would keep an exited session "busy" and "needing you" forever).
