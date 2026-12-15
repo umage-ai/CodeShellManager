@@ -396,7 +396,7 @@ fn out_dir() -> std::path::PathBuf {
 }
 
 fn count_near(img: &egui::ColorImage, c: egui::Color32, tol: u8) -> usize {
-    img.pixels.iter().filter(|p| p.r().abs_diff(c.r()) <= tol && p.g().abs_diff(c.g()) <= tol && p.b().abs_diff(c.b()) <= tol).count()
+    img.pixels().iter().filter(|p| p.r().abs_diff(c.r()) <= tol && p.g().abs_diff(c.g()) <= tol && p.b().abs_diff(c.b()) <= tol).count()
 }
 
 fn shoot(name: &str, theme: ThemeKind, root: Value, expect_syntax: bool) {

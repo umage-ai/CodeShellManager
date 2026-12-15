@@ -155,7 +155,7 @@ impl eframe::App for SpikeApp {
             }
             let title = self.panes[i].name.clone();
             let (panes, shared) = (&mut self.panes, &mut self.shared);
-            egui::Window::new(title).id(Id::new(("floating", i))).default_size([640.0, 360.0]).min_size([200.0, 100.0]).resizable(true).show(
+            egui::Window::new(title).id(Id::unique(("floating", i))).default_size([640.0, 360.0]).min_size([200.0, 100.0]).resizable(true).show(
                 &ctx,
                 |ui| {
                     let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
@@ -208,7 +208,7 @@ impl eframe::App for SpikeApp {
                     PaneAction::TearOff => Placement::TornOff,
                     PaneAction::Dock => Placement::Grid,
                 };
-                p.view = csm_ui::terminal::TerminalView::new(egui::Id::new(("csm-term-pane", p.id)));
+                p.view = csm_ui::terminal::TerminalView::new(egui::Id::unique(("csm-term-pane", p.id)));
                 log::info!("pane {i} → {:?}", p.placement);
             }
         }

@@ -439,7 +439,7 @@ fn consent_cards_are_drawn_above_screens() {
     assert!(has(&h, "Allow once"), "the card shows over the screen");
     let ctx = h.ctx.clone();
     let layers: Vec<egui::LayerId> = ctx.memory(|m| m.areas().visible_layer_ids().into_iter().collect());
-    let card = layers.iter().find(|l| l.id == egui::Id::new(("consent", 7u64))).expect("the card's layer");
+    let card = layers.iter().find(|l| l.id == egui::Id::unique(("consent", 7u64))).expect("the card's layer");
     assert!(card.order > egui::Order::Middle, "a consent card is Foreground, above every screen (which draws at Background or Middle)");
     // And a click on it reaches the card, not the screen below.
     h.get_by_label("Allow once").click();

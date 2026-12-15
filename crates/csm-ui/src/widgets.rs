@@ -2,14 +2,14 @@
 //! `.chip`, `.count`, `.mi` …). Each names itself for screen readers and tests.
 
 use egui::{
-    Align2, Color32, CornerRadius, CursorIcon, FontId, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2,
+    Align2, Color32, CornerRadius, CursorIcon, FontId, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, Role, pos2, vec2,
 };
 
 use crate::icons;
 use crate::model::Status;
 use crate::theme::{Tokens, icon, radius, semibold, size, space, text};
 
-fn info(resp: &Response, ty: WidgetType, label: &str) {
+fn info(resp: &Response, ty: Role, label: &str) {
     let label = label.to_string();
     resp.widget_info(move || WidgetInfo::labeled(ty, true, label.clone()));
 }
@@ -86,7 +86,7 @@ pub fn fit_text(ui: &mut Ui, s: &str, font: FontId, color: Color32, max_w: f32, 
     let galley = ui.ctx().fonts_mut(|f| f.layout_job(job));
     let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x.min(max_w), galley.size().y), Sense::hover());
     ui.painter().galley(rect.min, galley, color);
-    info(&resp, WidgetType::Label, s);
+    info(&resp, Role::Label, s);
     if fits { resp } else { resp.on_hover_text(s) }
 }
 
@@ -154,7 +154,7 @@ pub fn icon_button(ui: &mut Ui, name: &str, side: f32, on: bool, tooltip: &str) 
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
     paint_icon_button(ui, rect, &resp, name, None, on, None);
     let tooltip = crate::keys::os_label(tooltip);
-    info(&resp, WidgetType::Button, &tooltip);
+    info(&resp, Role::Button, &tooltip);
     resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tooltip.into_owned())
 }
 
@@ -170,7 +170,7 @@ pub fn remote_control_mark(ui: &mut Ui, rect: Rect, id: egui::Id, side: f32, url
     let resp = ui.interact(rect, id, sense);
     let tint = if url.is_some() && resp.hovered() { t.fg } else { t.teal };
     icons::paint(ui, rect, "remote", side, tint);
-    let ty = if url.is_some() { WidgetType::Button } else { WidgetType::Label };
+    let ty = if url.is_some() { Role::Button } else { Role::Label };
     info(&resp, ty, REMOTE_CONTROL_TIP);
     match url {
         Some(u) => resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(format!("{REMOTE_CONTROL_TIP}\nClick to open {u}")),
@@ -188,7 +188,7 @@ pub fn icon_button_at_in(ui: &mut Ui, rect: Rect, id: egui::Id, name: &str, on: 
     let resp = ui.interact(rect, id, Sense::click());
     paint_icon_button(ui, rect, &resp, name, None, on, fg);
     let tooltip = crate::keys::os_label(tooltip);
-    info(&resp, WidgetType::Button, &tooltip);
+    info(&resp, Role::Button, &tooltip);
     resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tooltip.into_owned())
 }
 
@@ -198,7 +198,7 @@ pub fn image_button_at(ui: &mut Ui, rect: Rect, id: egui::Id, image: Option<&egu
     let resp = ui.interact(rect, id, Sense::click());
     paint_icon_button(ui, rect, &resp, name, image, false, None);
     let tooltip = crate::keys::os_label(tooltip);
-    info(&resp, WidgetType::Button, &tooltip);
+    info(&resp, Role::Button, &tooltip);
     resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tooltip.into_owned())
 }
 
@@ -325,7 +325,7 @@ pub fn button(ui: &mut Ui, kind: ButtonKind, icon_name: Option<&str>, label: &st
         // Outside the button, so it shows on a primary (blue) button too.
         focus_ring(ui, rect.expand(space::XS), radius::md());
     }
-    info(&resp, WidgetType::Button, label);
+    info(&resp, Role::Button, label);
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
@@ -384,7 +384,7 @@ pub fn status_pill(ui: &mut Ui, status: Status, label: &str) -> Response {
     }
     let fg = if quiet { t.muted } else { t.fg };
     ui.painter().text(pos2(g.max.x + space::XS + space::XXS, rect.center().y), Align2::LEFT_CENTER, label, font, fg);
-    info(&resp, WidgetType::Label, label);
+    info(&resp, Role::Label, label);
     resp
 }
 
@@ -415,7 +415,7 @@ pub fn branch_chip(ui: &mut Ui, branch: &str, dirty: bool, ahead: u32, max_w: f3
     if let Some(a) = ahead_s {
         ui.painter().text(pos2(x, rect.center().y), Align2::LEFT_CENTER, a, font, t.blue);
     }
-    info(&resp, if clickable { WidgetType::Button } else { WidgetType::Label }, &format!("Git: {branch}"));
+    info(&resp, if clickable { Role::Button } else { Role::Label }, &format!("Git: {branch}"));
     resp
 }
 
@@ -442,7 +442,7 @@ pub fn menu_item_off(ui: &mut Ui, icon_name: &str, label: &str, hint: Option<&st
     if let Some(h) = hint {
         ui.painter().text(pos2(rect.max.x - space::ROW_X, rect.center().y), Align2::RIGHT_CENTER, h, crate::theme::mono(text::TINY), t.muted);
     }
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, false, label));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, false, label));
     resp
 }
 
@@ -492,7 +492,7 @@ pub fn menu_item_at(
     if let Some(h) = hint {
         ui.painter().text(pos2(rect.max.x - space::ROW_X, rect.center().y), Align2::RIGHT_CENTER, h, hint_font, if lit { t.on_accent } else { t.muted });
     }
-    info(&resp, WidgetType::Button, label);
+    info(&resp, Role::Button, label);
     resp
 }
 
@@ -626,7 +626,7 @@ pub fn toggle(ui: &mut Ui, on: bool, label: &str, hint: Option<&str>) -> Respons
         ui.painter().galley(pos2(rect.min.x, cy + size::CONTROL / 2.0 - space::XXS), g, t.muted);
     }
     let label_s = label.to_string();
-    resp.widget_info(move || WidgetInfo::selected(WidgetType::Checkbox, true, on, label_s.clone()));
+    resp.widget_info(move || WidgetInfo::selected(Role::CheckBox, true, on, label_s.clone()));
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
@@ -646,7 +646,7 @@ pub fn segmented(ui: &mut Ui, id: &str, options: &[&str], selected: Option<usize
     for (i, (o, w)) in options.iter().zip(widths).enumerate() {
         let b = Rect::from_min_size(pos2(x, seg.min.y + space::XXS), vec2(w, size::CONTROL - space::XS));
         x += w + space::XXS;
-        let r = ui.interact(b, ui.id().with((id, i)), Sense::click());
+        let r = ui.interact(b, ui.scope_id().with((id, i)), Sense::click());
         let on = selected == Some(i);
         if on && t.style.bevel {
             ui.painter().rect_filled(b, 0.0, t.bg);
@@ -658,7 +658,7 @@ pub fn segmented(ui: &mut Ui, id: &str, options: &[&str], selected: Option<usize
         }
         ui.painter().text(b.center(), Align2::CENTER_CENTER, *o, font.clone(), if on || r.hovered() { t.fg } else { t.muted });
         let label = format!("{id}: {o}");
-        r.widget_info(move || WidgetInfo::selected(WidgetType::RadioButton, true, on, label.clone()));
+        r.widget_info(move || WidgetInfo::selected(Role::RadioButton, true, on, label.clone()));
         if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
             picked = Some(i);
         }

@@ -7,7 +7,7 @@
 //! Read-mostly, as in the WPF app: no commit, push or merge here, because Claude is editing
 //! this tree.
 
-use egui::{Align2, CornerRadius, Id, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetType, pos2, vec2};
+use egui::{Align2, CornerRadius, Id, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, Role, pos2, vec2};
 use serde_json::{Value, json};
 
 use crate::app::{Action, CsmApp};
@@ -66,7 +66,7 @@ pub fn branch_chip(ui: &mut Ui, s: &SessionView, max_w: f32, clickable: bool) ->
         ui.painter().text(pos2(x, cy), Align2::LEFT_CENTER, &sync, font, t.blue);
     }
     let label = format!("Git: {branch}");
-    resp.widget_info(|| egui::WidgetInfo::labeled(if clickable { WidgetType::Button } else { WidgetType::Label }, true, &label));
+    resp.widget_info(|| egui::WidgetInfo::labeled(if clickable { Role::Button } else { Role::Label }, true, &label));
     let tip = s.git_summary.clone().unwrap_or_else(|| format!("Branch {branch}"));
     resp.on_hover_text(if s.git_busy { format!("{tip}\nA git operation is running.") } else { tip })
 }
@@ -89,7 +89,7 @@ struct TabMem {
 }
 
 fn mem_id() -> Id {
-    Id::new("csm-git-tab")
+    Id::unique("csm-git-tab")
 }
 
 fn load(ui: &Ui) -> TabMem {
@@ -220,7 +220,7 @@ fn header(ui: &mut Ui, t: &Tokens, s: &SessionView, d: &GitDetail) {
         });
         let line = s.git_summary.clone().or_else(|| d.summary.clone()).unwrap_or_default();
         let resp = ui.add(egui::Label::new(egui::RichText::new(&line).font(theme::mono(text::MONO)).color(t.muted)).wrap());
-        resp.widget_info(|| egui::WidgetInfo::labeled(WidgetType::Label, true, format!("Git status: {line}")));
+        resp.widget_info(|| egui::WidgetInfo::labeled(Role::Label, true, format!("Git status: {line}")));
         if s.git_busy {
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(icon::SM), Sense::hover());
@@ -287,7 +287,7 @@ fn failure(ui: &mut Ui, t: &Tokens, d: &GitDetail, mem: &mut TabMem, actions: &m
                 ui.label(egui::RichText::new("git said").font(semibold(text::SMALL)).color(t.red));
             });
             let r = ui.add(egui::Label::new(egui::RichText::new(&f.text).font(theme::mono(text::MONO_SM)).color(t.term_fg)).wrap());
-            r.widget_info(|| egui::WidgetInfo::labeled(WidgetType::Label, true, format!("Git failure: {}", f.text)));
+            r.widget_info(|| egui::WidgetInfo::labeled(Role::Label, true, format!("Git failure: {}", f.text)));
             ui.horizontal_wrapped(|ui| {
                 if widgets::button(ui, ButtonKind::Ghost, Some("copy"), "Copy", None).clicked() {
                     actions.push(Action::CopyText(f.text.clone()));
@@ -343,7 +343,7 @@ fn branches(ui: &mut Ui, t: &Tokens, s: &SessionView, d: &GitDetail, actions: &m
             Some(tg) => format!("Branch: {} ({tg})", b.name),
             None => format!("Branch: {}", b.name),
         };
-        resp.widget_info(|| egui::WidgetInfo::labeled(WidgetType::Button, !b.current, &label));
+        resp.widget_info(|| egui::WidgetInfo::labeled(Role::Button, !b.current, &label));
         let resp = if cut { resp.on_hover_text(&label) } else { resp };
         if resp.clicked() {
             match &b.elsewhere {
@@ -378,7 +378,7 @@ fn changes(ui: &mut Ui, t: &Tokens, d: &GitDetail) {
                 widgets::fit_text(ui, &c.path, theme::mono(text::MONO), t.fg, ui.available_width(), Elide::Middle);
             })
             .response;
-        r.widget_info(|| egui::WidgetInfo::labeled(WidgetType::Label, true, format!("Changed: {} {}", code.trim(), c.path)));
+        r.widget_info(|| egui::WidgetInfo::labeled(Role::Label, true, format!("Changed: {} {}", code.trim(), c.path)));
     }
     if d.changes.len() > MAX_CHANGES {
         caption(ui, t, &format!("and {} more", d.changes.len() - MAX_CHANGES));
@@ -411,7 +411,7 @@ fn worktrees(ui: &mut Ui, t: &Tokens, s: &SessionView, d: &GitDetail, mem: &mut 
         };
         widgets::paint_text(ui, pos2(text_x, rect.max.y - space::SM), Align2::LEFT_CENTER, &who, theme::regular(text::CAPTION), t.muted, text_w);
         let label = format!("Worktree: {}", w.name);
-        resp.widget_info(|| egui::WidgetInfo::labeled(WidgetType::Button, !w.current, &label));
+        resp.widget_info(|| egui::WidgetInfo::labeled(Role::Button, !w.current, &label));
         let resp = if cut { resp.on_hover_text(format!("{}\n{}", w.label, w.path)) } else { resp };
         if resp.clicked() {
             let (id, p) = w.target();
@@ -426,7 +426,7 @@ fn worktrees(ui: &mut Ui, t: &Tokens, s: &SessionView, d: &GitDetail, mem: &mut 
             let mut keep = true;
             // The input takes the row; Create and Cancel go under it, wrapping when narrow.
             let r = ui.add(egui::TextEdit::singleline(&mut name).hint_text("new-branch").desired_width(ui.available_width()));
-            r.widget_info(|| egui::WidgetInfo::labeled(WidgetType::TextEdit, true, "New worktree branch"));
+            r.widget_info(|| egui::WidgetInfo::labeled(Role::TextInput, true, "New worktree branch"));
             if std::mem::take(&mut mem.focus_new) {
                 r.request_focus();
             }
@@ -508,7 +508,7 @@ fn remove_confirm(ui: &mut Ui, t: &Tokens, s: &SessionView, list: &[crate::git_m
             caption(ui, t, "git refuses if it has changes or another repository inside it; nothing is forced.");
             if let Some(b) = &w.branch {
                 let r = ui.checkbox(&mut mem.delete_branch, format!("Then delete the branch {b} (git branch -d keeps it if unmerged)"));
-                r.widget_info(|| egui::WidgetInfo::selected(WidgetType::Checkbox, true, mem.delete_branch, "Delete the branch too"));
+                r.widget_info(|| egui::WidgetInfo::selected(Role::CheckBox, true, mem.delete_branch, "Delete the branch too"));
             }
             ui.horizontal(|ui| {
                 if widgets::button(ui, ButtonKind::Danger, Some("trash"), "Remove", None).clicked() {

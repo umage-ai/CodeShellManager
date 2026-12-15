@@ -91,7 +91,7 @@ fn first_frame_size_focus_typing_and_resize() {
     h.step();
     h.event(Event::PointerButton { pos: c, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
     h.step();
-    let id = Id::new(("csm-term-pane", 0usize));
+    let id = Id::unique(("csm-term-pane", 0usize));
     assert!(h.ctx.memory(|m| m.has_focus(id)), "click did not focus the pane");
 
     // The child sees the first-frame width before any resize.

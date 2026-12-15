@@ -163,7 +163,7 @@ fn the_grid_menu_lists_the_presets_and_remembers_a_custom_until_forgotten() {
     settle(&mut h);
     h.get_by_label("Grid Custom…").click();
     settle(&mut h);
-    h.ctx.data_mut(|d| d.insert_temp(egui::Id::new("custom-grid-size"), (5u8, 1u8)));
+    h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique("custom-grid-size"), (5u8, 1u8)));
     h.get_by_label("Apply").click();
     settle(&mut h);
     assert_eq!(layout(&h).grid, GridPreset::new(5, 1));

@@ -58,7 +58,7 @@ impl Cache {
 }
 
 fn cache(ctx: &Context) -> Arc<Mutex<Cache>> {
-    ctx.data_mut(|d| d.get_temp_mut_or_insert_with(Id::new("csm-exe-icons"), || Arc::new(Mutex::new(Cache::default()))).clone())
+    ctx.data_mut(|d| d.get_temp_mut_or_insert_with(Id::unique("csm-exe-icons"), || Arc::new(Mutex::new(Cache::default()))).clone())
 }
 
 /// The pixel size to read for an icon drawn `side` points square.

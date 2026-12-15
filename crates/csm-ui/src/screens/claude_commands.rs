@@ -37,7 +37,7 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                 x -= size::CONTROL_SM;
                 let b = Rect::from_center_size(pos2(x + size::CONTROL_SM / 2.0, r.center().y), Vec2::splat(size::CONTROL_SM));
                 x -= space::XXS;
-                widgets::icon_button_at(ui, b, Id::new(("claude-cmd", i, name.to_string())), name, false, tip).clicked()
+                widgets::icon_button_at(ui, b, Id::unique(("claude-cmd", i, name.to_string())), name, false, tip).clicked()
             };
             if btn(ui, "x", &format!("Remove “{}”", c.command)) {
                 let mut v = list.clone();
@@ -63,20 +63,20 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     ui.horizontal(|ui| {
         let r = ui.add(
             egui::TextEdit::singleline(&mut cmd)
-                .id(Id::new("settings-new-claude-command"))
+                .id(Id::unique("settings-new-claude-command"))
                 .hint_text(egui::RichText::new("/review").color(t.faint))
                 .font(theme::mono(text::MONO))
                 .desired_width(size::FIELD_W / 2.0),
         );
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "New Claude command"));
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "New Claude command"));
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let d = ui.add(
             egui::TextEdit::singleline(&mut desc)
-                .id(Id::new("settings-new-claude-command-desc"))
+                .id(Id::unique("settings-new-claude-command-desc"))
                 .hint_text(egui::RichText::new("what it does").color(t.faint))
                 .desired_width(size::FIELD_W / 2.0),
         );
-        d.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "New Claude command description"));
+        d.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "New Claude command description"));
         add = enter || widgets::button(ui, ButtonKind::Secondary, Some("plus"), "Add command", None).clicked();
     });
     if add && let Some(c) = SlashCommand::clean_command(&cmd) {

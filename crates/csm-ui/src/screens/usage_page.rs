@@ -390,7 +390,7 @@ fn toolbar(ui: &mut Ui, app: &mut CsmApp) {
             let mut enter = false;
             for (id, buf, hint) in [("usage-from", &mut page.custom_from, "from YYYY-MM-DD"), ("usage-to", &mut page.custom_to, "to YYYY-MM-DD")] {
                 let edit = egui::TextEdit::singleline(buf)
-                    .id(Id::new(id))
+                    .id(Id::unique(id))
                     .hint_text(egui::RichText::new(hint).color(t.faint))
                     .font(theme::mono(text::MONO))
                     .desired_width(size::DATE_FIELD_W);
@@ -505,7 +505,7 @@ fn figures(ui: &mut Ui, m: &Metrics, sessions: u64) {
         for (i, (label, value, detail, story)) in chunk.iter().enumerate() {
             let r = Rect::from_min_size(pos2(row.min.x + (tile_w + space::SM) * i as f32, row.min.y), vec2(tile_w, size::USAGE_KPI_H));
             ui.painter().rect(r, CornerRadius::same(radius::lg()), t.mantle, Stroke::new(size::HAIRLINE, t.surface0), egui::StrokeKind::Inside);
-            ui.interact(r, Id::new(("usage-figure", *label)), Sense::hover()).on_hover_text(story.as_str());
+            ui.interact(r, Id::unique(("usage-figure", *label)), Sense::hover()).on_hover_text(story.as_str());
             let inner = r.shrink2(vec2(space::MD, space::SM));
             // A child that takes no room in the page (the row already did).
             let mut tile = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::Min)));
@@ -616,7 +616,7 @@ fn chart(ui: &mut Ui, days: &[DayRow], metric: Metric) {
     }
     let total: f64 = totals.iter().sum();
     let label = format!("{} per day, {} days, {} in all", if metric == Metric::Cost { "Cost" } else { "Tokens" }, days.len(), fmt(total));
-    resp.widget_info(move || egui::WidgetInfo::labeled(egui::WidgetType::Image, true, label.clone()));
+    resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Image, true, label.clone()));
     if let Some(d) = hover.and_then(|i| days.get(i)) {
         resp.on_hover_ui_at_pointer(|ui| day_tooltip(ui, d));
     }
@@ -733,13 +733,13 @@ fn table_card(ui: &mut Ui, app: &mut CsmApp, rows: &[GroupRow], truncated: bool)
             heads.push((*c, h, r, Align2::RIGHT_CENTER));
         }
         for (c, h, r, align) in heads {
-            let resp = ui.interact(r, Id::new(("usage-sort", h)), Sense::click());
+            let resp = ui.interact(r, Id::unique(("usage-sort", h)), Sense::click());
             let on = page.sort.0 == c;
             let arrow = if on { if page.sort.1 { " ↑" } else { " ↓" } } else { "" };
             let pos = if align == Align2::RIGHT_CENTER { pos2(r.max.x - space::SM, r.center().y) } else { pos2(r.min.x + space::SM, r.center().y) };
             ui.painter().text(pos, align, format!("{}{arrow}", h.to_uppercase()), semibold(text::CAPS), if on || resp.hovered() { t.fg2 } else { t.muted });
             let label = format!("Sort by {h}");
-            resp.widget_info(move || egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label.clone()));
+            resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 let ascending = if on { !page.sort.1 } else { c == SortCol::Name };
                 app.ui.usage_page.sort = (c, ascending);
@@ -788,7 +788,7 @@ fn table_card(ui: &mut Ui, app: &mut CsmApp, rows: &[GroupRow], truncated: bool)
             }
             ui.painter().hline(rr.x_range(), rr.max.y, Stroke::new(size::HAIRLINE, t.surface0));
             let a11y = format!("Usage row: {label}");
-            resp.widget_info(move || egui::WidgetInfo::labeled(egui::WidgetType::Button, true, a11y.clone()));
+            resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, a11y.clone()));
             if can_drill && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 picked = Some(r.clone());
             }

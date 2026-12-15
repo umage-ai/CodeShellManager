@@ -28,6 +28,6 @@ impl Pane {
         let ctx = ctx.clone();
         let repaint: csm_ui::terminal::Repaint = Arc::new(move || ctx.request_repaint_of(ViewportId::ROOT));
         let term = Arc::new(LocalTerminal::new(name.clone(), argv, cwd, csm_term::Palette::default(), repaint));
-        Self { id, name, placement, term, view: TerminalView::new(Id::new(("csm-term-pane", id))) }
+        Self { id, name, placement, term, view: TerminalView::new(Id::unique(("csm-term-pane", id))) }
     }
 }

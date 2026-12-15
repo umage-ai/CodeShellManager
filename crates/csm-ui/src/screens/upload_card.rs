@@ -87,7 +87,7 @@ pub fn show(ctx: &egui::Context, rows: &[UploadRow], actions: &mut Vec<Action>) 
     }
     let t = Tokens::get(ctx);
     let screen = ctx.content_rect();
-    egui::Area::new(Id::new("upload-card"))
+    egui::Area::new(Id::unique("upload-card"))
         .order(Order::Foreground)
         .pivot(Align2::LEFT_BOTTOM)
         .fixed_pos(pos2(screen.min.x + space::LG, screen.max.y - space::LG))

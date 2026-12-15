@@ -32,7 +32,7 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     for sec in SettingsSection::ALL {
         let r = Rect::from_min_size(pos2(nav.min.x + space::SM, y), vec2(nav.width() - space::LG, size::CONTROL + space::XS));
         y += r.height() + space::XXS;
-        let resp = ui.interact(r, Id::new(("settings-sec", sec.label())), Sense::click());
+        let resp = ui.interact(r, Id::unique(("settings-sec", sec.label())), Sense::click());
         let on = app.ui.settings.section == sec;
         if on || resp.hovered() {
             ui.painter().rect_filled(r, CornerRadius::same(radius::md()), if on { t.row_sel } else { t.row_hover });
@@ -47,7 +47,7 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
             if on { t.fg } else { t.fg2 },
         );
         let label = format!("Settings: {}", sec.label());
-        resp.widget_info(move || egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, label.clone()));
+        resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Button, true, on, label.clone()));
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             app.ui.settings.section = sec;
             app.ui.settings.keymap_capture = None;
@@ -167,13 +167,13 @@ fn text_setting(ui: &mut Ui, app: &mut CsmApp, key: &str, label: &str, hint: &st
         ui.label(egui::RichText::new(label).font(theme::regular(text::BODY)).color(t.fg));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let edit = egui::TextEdit::singleline(&mut buf)
-                .id(Id::new(("setting", key.to_string())))
+                .id(Id::unique(("setting", key.to_string())))
                 .hint_text(egui::RichText::new(hint).color(t.faint))
                 .font(theme::mono(text::MONO))
                 .desired_width(size::FIELD_W);
             let r = ui.add(edit);
             let label = label.to_string();
-            r.widget_info(move || egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, label.clone()));
+            r.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, true, label.clone()));
             // Escape gives the field its saved text back; only Enter or leaving the field saves.
             let escaped = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape));
             if escaped {
@@ -219,7 +219,7 @@ fn number_setting(
             ui.label(egui::RichText::new(unit).font(theme::regular(text::CAPTION)).color(t.muted));
             let r = ui.add(egui::DragValue::new(&mut v).range(range));
             let label = label.to_string();
-            r.widget_info(move || egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, label.clone()));
+            r.widget_info(move || egui::WidgetInfo::labeled(egui::Role::SpinButton, true, label.clone()));
             let escaped = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape));
             if escaped {
                 v = saved;
@@ -263,7 +263,7 @@ fn general(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                 x -= size::CONTROL_SM;
                 let b = Rect::from_center_size(pos2(x + size::CONTROL_SM / 2.0, r.center().y), Vec2::splat(size::CONTROL_SM));
                 x -= space::XXS;
-                widgets::icon_button_at(ui, b, Id::new(("launch-cmd", i, name.to_string())), name, false, tip).clicked()
+                widgets::icon_button_at(ui, b, Id::unique(("launch-cmd", i, name.to_string())), name, false, tip).clicked()
             };
             if btn(ui, "x", &format!("Remove “{c}”")) {
                 let mut v = cmds.clone();
@@ -286,12 +286,12 @@ fn general(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     });
     ui.horizontal(|ui| {
         let edit = egui::TextEdit::singleline(&mut app.ui.settings.new_command)
-            .id(Id::new("settings-new-command"))
+            .id(Id::unique("settings-new-command"))
             .hint_text(egui::RichText::new("claude --model …").color(t.faint))
             .font(theme::mono(text::MONO))
             .desired_width(size::FIELD_W);
         let r = ui.add(edit);
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "New launch command"));
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "New launch command"));
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let add = widgets::button(ui, ButtonKind::Secondary, Some("plus"), "Add", None).clicked();
         let c = app.ui.settings.new_command.trim().to_string();
@@ -560,7 +560,7 @@ fn theme_row(ui: &mut Ui, entry: &theme::ThemeEntry, slot: &str, selected: bool)
     let source = entry.source.as_deref().unwrap_or("built in");
     ui.painter().text(pos2(right, rect.center().y), Align2::RIGHT_CENTER, source, theme::regular(text::CAPTION), t.muted);
     let label = format!("{slot}: {}", entry.name);
-    resp.widget_info(move || egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, label.clone()));
+    resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, label.clone()));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
@@ -615,7 +615,7 @@ fn terminal_font(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                     }
                 },
             );
-            r.response.widget_info(move || egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, format!("Terminal font: {shown}")));
+            r.response.widget_info(move || egui::WidgetInfo::labeled(egui::Role::ComboBox, true, format!("Terminal font: {shown}")));
         });
     });
     if widgets::toggle(ui, all, "Show all fonts", Some("Proportional fonts too. A terminal draws every character in the same width, so they look spaced out.")).clicked() {
@@ -744,7 +744,7 @@ fn mcp(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                     widgets::button(ui, ButtonKind::Danger, None, "Revoke", None)
                 })
                 .inner;
-            resp.widget_info(move || egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label.clone()));
+            resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
             if resp.clicked() {
                 actions.push(Action::Tool("grant_revoke", json!({"client": client, "tool": tool, "scope": scope})));
             }

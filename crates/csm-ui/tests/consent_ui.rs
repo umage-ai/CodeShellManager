@@ -99,6 +99,7 @@ fn a_click_in_the_first_moments_of_a_card_does_not_allow_it() {
     settle(&mut h);
     h.state_mut().ui.consents = vec![card(1, "test-mcp", json!({}))];
     h.step();
+    h.step(); // the card's first frame only measures it: nothing to click yet
     h.get_by_label("Allow once").click();
     h.step();
     assert!(!tool_ids(&h).iter().any(|t| t == "consent_answer"), "too early: nothing answered");
@@ -190,7 +191,7 @@ fn a_question_that_arrives_while_a_dialog_is_open_waits_its_turn() {
     assert_eq!(h.state().ui.overlay, Overlay::Confirm, "the queued question appears when the first closes");
     assert_eq!(h.state().ui.confirm.clone().unwrap().title, "Port 3000 is elsewhere");
     assert!(h.state().ui.confirm_queue.is_empty());
-    let _ = Id::new(CONFIRM_ID);
+    let _ = Id::unique(CONFIRM_ID);
 }
 
 #[test]
@@ -216,7 +217,7 @@ fn the_terminal_takes_no_keys_behind_an_open_dialog_and_the_busy_enter_is_the_di
     }
     h.state_mut().ui.overlay = Overlay::Busy;
     settle(&mut h);
-    assert!(dialog_keys::current(&h.ctx, Id::new(csm_ui::screens::overlays::BUSY_ID)).is_none());
+    assert!(dialog_keys::current(&h.ctx, Id::unique(csm_ui::screens::overlays::BUSY_ID)).is_none());
     h.key_press(Key::Enter);
     settle(&mut h);
     assert_eq!(h.state().ui.overlay, Overlay::None, "Enter keeps running");

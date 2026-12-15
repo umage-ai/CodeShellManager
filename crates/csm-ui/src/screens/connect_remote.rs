@@ -107,7 +107,7 @@ pub fn on_reply(app: &mut CsmApp, ctx: &egui::Context, call: &Call, reply: &csm_
 pub fn show(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) {
     let t = Tokens::get(ctx);
     let screen = ctx.content_rect();
-    egui::Area::new(Id::new("connect-remote-scrim")).order(Order::Middle).fixed_pos(screen.min).show(ctx, |ui| {
+    egui::Area::new(Id::unique("connect-remote-scrim")).order(Order::Middle).fixed_pos(screen.min).show(ctx, |ui| {
         let (rect, resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
         ui.painter().rect_filled(rect, 0.0, t.scrim);
         if resp.clicked() {
@@ -115,7 +115,7 @@ pub fn show(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) {
         }
     });
     let pos = pos2(screen.center().x - WIDTH / 2.0, screen.min.y + size::PALETTE_TOP);
-    egui::Area::new(Id::new("connect-remote")).order(Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
+    egui::Area::new(Id::unique("connect-remote")).order(Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
         widgets::card_frame(&t).show(ui, |ui| {
             ui.set_width(WIDTH);
             body(ui, &mut app.ui.connect, actions);
@@ -146,7 +146,7 @@ fn rename_row(ui: &mut Ui, d: &mut ConnectDialog, old: &str, actions: &mut Vec<A
             if widgets::button(ui, ButtonKind::Ghost, None, "Cancel", None).clicked() {
                 actions.push(Action::ConnectRemoteRenameCancel);
             }
-            let field = ui.add(egui::TextEdit::singleline(typed).id(Id::new("connect-rename")).hint_text(old).desired_width(ui.available_width()));
+            let field = ui.add(egui::TextEdit::singleline(typed).id(Id::unique("connect-rename")).hint_text(old).desired_width(ui.available_width()));
             if focus {
                 field.request_focus();
             }
@@ -164,18 +164,18 @@ fn body(ui: &mut Ui, d: &mut ConnectDialog, actions: &mut Vec<Action>) {
     ui.add_space(space::SM);
 
     ui.label(RichText::new("Pairing link").font(theme::medium(text::CAPTION)).color(t.fg2));
-    ui.add(egui::TextEdit::singleline(&mut d.link).id(Id::new("connect-link")).hint_text("csm://pair#...").desired_width(f32::INFINITY));
+    ui.add(egui::TextEdit::singleline(&mut d.link).id(Id::unique("connect-link")).hint_text("csm://pair#...").desired_width(f32::INFINITY));
     ui.label(RichText::new(HOST_NAME_LABEL).font(theme::medium(text::CAPTION)).color(t.fg2));
     ui.add(
         egui::TextEdit::singleline(&mut d.host_name)
-            .id(Id::new("connect-host-name"))
+            .id(Id::unique("connect-host-name"))
             .hint_text("Optional: the name it reports (its computer name)")
             .desired_width(f32::INFINITY),
     );
     ui.label(RichText::new(DEVICE_NAME_LABEL).font(theme::medium(text::CAPTION)).color(t.fg2));
     ui.add(
         egui::TextEdit::singleline(&mut d.device_name)
-            .id(Id::new("connect-device-name"))
+            .id(Id::unique("connect-device-name"))
             .hint_text("Optional: this computer's name")
             .desired_width(f32::INFINITY),
     );

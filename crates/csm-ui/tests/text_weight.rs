@@ -31,7 +31,7 @@ fn measure(kind: ThemeKind, coverage: Coverage, ppp: f32) -> (f64, f64) {
     fonts.coverage = coverage;
     // The cursor hidden: only glyphs count.
     let source = StaticTerminal::new(GridSize::new(80, 2), format!("\x1b[?25l{LINE}").as_bytes());
-    let state = State { source, view: TerminalView::new(Id::new("tw")), renderer: TerminalRenderer::new(fonts), kind, ready: false };
+    let state = State { source, view: TerminalView::new(Id::unique("tw")), renderer: TerminalRenderer::new(fonts), kind, ready: false };
     let mut h = Harness::builder().with_size(vec2(640.0, 80.0)).with_pixels_per_point(ppp).wgpu().build_ui_state(
         |ui, s: &mut State| {
             if !s.ready {

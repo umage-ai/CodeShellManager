@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use csm_core::models::{WindowSlot, group_window_key, pane_window_key};
 use egui::{
     Align2, Color32, CornerRadius, CursorIcon, Id, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, ViewportBuilder, ViewportClass, ViewportId,
-    WidgetInfo, WidgetType, pos2, vec2,
+    WidgetInfo, Role, pos2, vec2,
 };
 
 use crate::placement::{Monitors, WindowTracker};
@@ -24,7 +24,7 @@ use crate::terminal::{SourceState, TerminalSource, TerminalView, ViewOptions, lo
 use crate::theme::{self, Tokens, alpha, icon, radius, semibold, size, space, text};
 use crate::widgets::{self, ButtonKind};
 
-fn named(resp: &egui::Response, ty: WidgetType, label: impl Into<String>) {
+fn named(resp: &egui::Response, ty: Role, label: impl Into<String>) {
     let l = label.into();
     resp.widget_info(move || WidgetInfo::labeled(ty, true, l.clone()));
 }
@@ -323,10 +323,10 @@ pub fn workspace(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         super::addon_screen::strip(ui, strip, &infos, active.as_deref(), actions);
         app.ui.region_rects.push((crate::focus::FocusRegion::ScreenStrip, strip));
         let shown_tab = match active.as_deref() {
-            Some(a) => Id::new(("view-screen", a)),
-            None => Id::new("view-sessions"),
+            Some(a) => Id::unique(("view-screen", a)),
+            None => Id::unique("view-sessions"),
         };
-        let tabs = std::iter::once(Id::new("view-sessions")).chain(infos.iter().map(|i| Id::new(("view-screen", &i.instance))));
+        let tabs = std::iter::once(Id::unique("view-sessions")).chain(infos.iter().map(|i| Id::unique(("view-screen", &i.instance))));
         app.ui.region_items.extend(tabs.map(|id| (crate::focus::FocusRegion::ScreenStrip, id, id == shown_tab)));
         top = strip.max.y;
     }
@@ -404,7 +404,7 @@ pub fn workspace(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     // Side by side and Grid keep their panes from one frame to the next (UI-only state, per
     // scope; `tiles`).
     let tiled = tile_cap(&layout).map(|cap| {
-        let id = Id::new(("tiles", scope.key()));
+        let id = Id::unique(("tiles", scope.key()));
         let prev: Tiles = ui.ctx().data(|d| d.get_temp(id)).unwrap_or_default();
         let next = tiles(&prev, &live, model.active.as_deref(), cap);
         ui.ctx().data_mut(|d| d.insert_temp(id, next.clone()));
@@ -472,7 +472,7 @@ pub fn workspace(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         if layout.mode == LayoutMode::Grid {
             let cells = grid_cells(inner, usize::from(layout.grid.cols), usize::from(layout.grid.rows), space::PANE_GAP);
             for (i, r) in cells.iter().enumerate().skip(planned.len()) {
-                let resp = ui.interact(*r, Id::new(("grid-slot", i)), Sense::click());
+                let resp = ui.interact(*r, Id::unique(("grid-slot", i)), Sense::click());
                 let stroke = if resp.hovered() { t.blue } else { t.surface1 };
                 dashed_rect(ui, *r, stroke);
                 icons::paint(ui, Rect::from_center_size(r.center() - vec2(0.0, space::MD), Vec2::splat(icon::XXL)), "plus", icon::XXL, t.muted);
@@ -490,7 +490,7 @@ pub fn workspace(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                     theme::regular(text::TINY),
                     t.faint,
                 );
-                named(&resp, WidgetType::Button, "Empty slot");
+                named(&resp, Role::Button, "Empty slot");
                 if resp.clicked() {
                     actions.push(Action::OpenPalette);
                 }
@@ -515,7 +515,7 @@ pub fn workspace(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                     active: model.active.as_deref() == Some(s.id.as_str()),
                     ..PaneOpts::default()
                 };
-                let area_id = Id::new(("float", f.session.clone()));
+                let area_id = Id::unique(("float", f.session.clone()));
                 let mut drag = None;
                 let mut resized = None;
                 egui::Area::new(area_id).order(egui::Order::Middle).fixed_pos(r.min).show(ui.ctx(), |ui| {
@@ -528,7 +528,7 @@ pub fn workspace(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                     ui.painter().add(shadow.as_shape(rr, CornerRadius::same(radius::md())));
                     // Header drag moves it.
                     let head = Rect::from_min_size(rr.min, vec2(rr.width(), size::PANE_HEADER));
-                    let resp = ui.interact(head.shrink2(vec2(space::XXL * 3.0, 0.0)), Id::new(("float-drag", f.session.clone())), Sense::drag());
+                    let resp = ui.interact(head.shrink2(vec2(space::XXL * 3.0, 0.0)), Id::unique(("float-drag", f.session.clone())), Sense::drag());
                     if resp.dragged() {
                         drag = Some(resp.drag_delta());
                     }
@@ -589,14 +589,14 @@ fn first_run(ui: &mut Ui, model: &UiModel, area: Rect, actions: &mut Vec<Action>
             );
             ui.add_space(space::SM);
             let new = widgets::button(ui, ButtonKind::Primary, Some("plus"), "New session", Some("Ctrl T"));
-            named(&new, WidgetType::Button, "New session");
+            named(&new, Role::Button, "New session");
             if new.clicked() {
                 actions.push(Action::OpenQuickOpen { group: None });
             }
             if let Some(path) = &model.wpf_import {
                 let import = widgets::button(ui, ButtonKind::Secondary, Some("history"), "Import from CodeShellManager 0.x", None)
                     .on_hover_text(format!("Sessions and groups from {path}. They arrive asleep; nothing starts until you wake one."));
-                named(&import, WidgetType::Button, "Import from CodeShellManager 0.x");
+                named(&import, Role::Button, "Import from CodeShellManager 0.x");
                 if import.clicked() {
                     actions.push(Action::Tool("state_import_wpf", json!({"path": path})));
                 }
@@ -691,9 +691,9 @@ fn float_resize_handles(ui: &mut Ui, rr: Rect, f: &crate::model::FloatPane, canv
     let mut out = None;
     let mut grip_lit = false;
     for (g, label) in Grip::ALL {
-        let id = Id::new(("float-resize", f.session.clone(), label));
+        let id = Id::unique(("float-resize", f.session.clone(), label));
         let resp = ui.interact(g.band(rr), id, Sense::drag());
-        named(&resp, WidgetType::Other, label);
+        named(&resp, Role::Unknown, label);
         let resp = resp.on_hover_cursor(g.cursor());
         if g.right && g.bottom {
             grip_lit = resp.hovered() || resp.dragged();
@@ -745,13 +745,13 @@ fn minimized_strip(ui: &mut Ui, strip: Rect, sessions: &[&SessionView], scope: &
         if x + w > strip.max.x - space::SM {
             let rest: Vec<&str> = sessions.iter().skip(i).map(|s| s.name.as_str()).collect();
             let more = ui.painter().text(pos2(x, cy), Align2::LEFT_CENTER, format!("+{} more", rest.len()), font.clone(), t.muted);
-            let resp = ui.interact(more, Id::new("minimized-more"), Sense::hover());
+            let resp = ui.interact(more, Id::unique("minimized-more"), Sense::hover());
             let _ = resp.on_hover_text(format!("Also minimized: {}. Focus one from the sidebar to bring it back.", rest.join(", ")));
             break;
         }
         let chip = Rect::from_min_size(pos2(x, cy - size::CONTROL_SM / 2.0), vec2(w, size::CONTROL_SM));
         x = chip.max.x + space::XS;
-        let resp = ui.interact(chip, Id::new(("minimized-chip", s.id.clone())), Sense::click());
+        let resp = ui.interact(chip, Id::unique(("minimized-chip", s.id.clone())), Sense::click());
         let bg = if resp.hovered() { t.row_sel } else { t.field };
         ui.painter().rect(chip, CornerRadius::same(radius::sm()), bg, Stroke::new(size::HAIRLINE, t.surface1), StrokeKind::Inside);
         let stripe = Rect::from_min_size(pos2(chip.min.x + space::SM, cy - icon::SM / 2.0), vec2(size::STRIPE, icon::SM));
@@ -762,7 +762,7 @@ fn minimized_strip(ui: &mut Ui, strip: Rect, sessions: &[&SessionView], scope: &
             icons::request_spinner_repaint(ui);
         }
         widgets::paint_text(ui, pos2(glyph.max.x + space::XS, cy), Align2::LEFT_CENTER, &s.name, font.clone(), t.fg, name_w);
-        named(&resp, WidgetType::Button, format!("Minimized: {}", s.name));
+        named(&resp, Role::Button, format!("Minimized: {}", s.name));
         let resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(format!("Restore {} · {}", s.name, s.status_text()));
         if resp.clicked() {
             actions.push(Action::Tool("pane_restore", json!({"session_id": s.id, "group": scope.key()})));
@@ -788,14 +788,14 @@ fn dividers(ui: &mut Ui, app: &mut CsmApp, layout: &Layout, area: Rect, scope: &
     let mut divs = Vec::new();
     layout_tree(&tree, area, space::PANE_GAP, &mut Vec::new(), &mut Vec::new(), &mut divs);
     for d in divs {
-        let id = Id::new(("divider", d.path.clone(), d.index));
+        let id = Id::unique(("divider", d.path.clone(), d.index));
         // The grab band is wider than the gap, so a divider is easy to catch.
         let band = match d.dir {
             SplitDir::Row => d.rect.expand2(vec2(space::XS, 0.0)),
             SplitDir::Col => d.rect.expand2(vec2(0.0, space::XS)),
         };
         let resp = ui.interact(band, id, Sense::drag());
-        named(&resp, WidgetType::Other, "Pane divider");
+        named(&resp, Role::Unknown, "Pane divider");
         let lit = resp.hovered() || resp.dragged();
         // Always visible: a grip in the gap's middle; lit (and full length) under the pointer.
         let len = if lit { 1.0 } else { 0.25 };
@@ -933,7 +933,7 @@ fn group_bar(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
             ui.painter().vline(dx, (cy - icon::MD / 2.0)..=(cy + icon::MD / 2.0), Stroke::new(size::HAIRLINE, t.surface1));
             x += split_gap;
         }
-        let resp = ui.interact(b, Id::new(("layout-mode", m.id())), Sense::click());
+        let resp = ui.interact(b, Id::unique(("layout-mode", m.id())), Sense::click());
         let on = layout.mode == m;
         if on {
             ui.painter().rect_filled(b, CornerRadius::same(radius::sm() + 1), t.field);
@@ -949,7 +949,7 @@ fn group_bar(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         if m == LayoutMode::Grid {
             icons::paint(ui, Rect::from_min_size(pos2(lr.max.x + space::XS, cy - icon::XS / 2.0), Vec2::splat(icon::XS)), "chevD", icon::XS, fg);
         }
-        named(&resp, WidgetType::Button, format!("Layout: {}", m.label()));
+        named(&resp, Role::Button, format!("Layout: {}", m.label()));
         if resp.on_hover_text(m.label()).clicked() {
             if m == LayoutMode::Grid {
                 if !on {
@@ -1064,13 +1064,13 @@ fn exit_card(ui: &mut Ui, s: &SessionView, body: Rect, actions: &mut Vec<Action>
                 ("Restart", "Start the session's command again")
             };
             let r = widgets::button(ui, ButtonKind::Secondary, Some("restart"), label, None).on_hover_text(tip);
-            named(&r, WidgetType::Button, format!("{label} {}", s.name));
+            named(&r, Role::Button, format!("{label} {}", s.name));
             if r.clicked() {
                 actions.push(Action::Tool("session_restart", json!({"session_id": s.id})));
             }
             let e = widgets::button(ui, ButtonKind::Ghost, Some("pencil"), "Edit session…", None)
                 .on_hover_text("Change the folder, command or connection");
-            named(&e, WidgetType::Button, format!("Edit session {}", s.name));
+            named(&e, Role::Button, format!("Edit session {}", s.name));
             if e.clicked() {
                 actions.push(Action::EditSession(s.id.clone()));
             }
@@ -1105,20 +1105,20 @@ fn reconnect_card(ui: &mut Ui, s: &SessionView, r: &crate::model::ReconnectNote,
             ui.spacing_mut().item_spacing.x = space::SM;
             let now = widgets::button(ui, ButtonKind::Secondary, Some("restart"), "Reconnect now", None)
                 .on_hover_text("Connect again at once, with the session's settings");
-            named(&now, WidgetType::Button, format!("Reconnect now {}", s.name));
+            named(&now, Role::Button, format!("Reconnect now {}", s.name));
             if now.clicked() {
                 actions.push(Action::Tool("session_reconnect", json!({"session_id": s.id})));
             }
             let stop = widgets::button(ui, ButtonKind::Ghost, None, "Stop retrying", None)
                 .on_hover_text("Leave it disconnected; Reconnect now or Restart starts it again");
-            named(&stop, WidgetType::Button, format!("Stop retrying {}", s.name));
+            named(&stop, Role::Button, format!("Stop retrying {}", s.name));
             if stop.clicked() {
                 actions.push(Action::Tool("session_reconnect_stop", json!({"session_id": s.id})));
             }
         });
         ui.add(egui::Label::new(egui::RichText::new(hint).font(theme::regular(text::SMALL)).color(t.fg2)).wrap());
         let l = ui.add(egui::Label::new(egui::RichText::new(&line).font(semibold(text::BODY)).color(t.fg)).wrap());
-        named(&l, WidgetType::Label, line.clone());
+        named(&l, Role::Label, line.clone());
     });
 }
 
@@ -1244,7 +1244,7 @@ pub fn pane(
             remote: model.remote,
             ..opts
         };
-        let view = views.entry(view_key.clone()).or_insert_with(|| TerminalView::new(Id::new(("csm-pane", view_key.clone()))));
+        let view = views.entry(view_key.clone()).or_insert_with(|| TerminalView::new(Id::unique(("csm-pane", view_key.clone()))));
         let vr = view.show(&mut child, src, renderer, body, &opts);
         clicked = vr.clicked;
         if let Some(url) = vr.open_link {
@@ -1298,8 +1298,8 @@ pub fn pane(
                 t.muted,
             );
             // Screen readers (and tests) read what it says: "claude in repo starts in 12 s …".
-            let said = ui.interact(tr, Id::new(("pane-placeholder", view_key.clone())), Sense::hover());
-            said.widget_info(move || egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text_.clone()));
+            let said = ui.interact(tr, Id::unique(("pane-placeholder", view_key.clone())), Sense::hover());
+            said.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, text_.clone()));
         }
     } else {
         let msg = if s.status == Status::Asleep { "Asleep. Wake it from the sidebar." } else { "No terminal." };
@@ -1317,8 +1317,8 @@ pub fn pane(
     let reorders = matches!(o.mode, Some(LayoutMode::Side | LayoutMode::Grid | LayoutMode::Overview | LayoutMode::Free));
     let draggable = reorders && !o.floating && !o.torn && !o.maximized;
     let head_sense = if draggable { Sense::click_and_drag() } else { Sense::click() };
-    let head_resp = ui.interact(head.shrink2(vec2(space::SM, 0.0)), Id::new(("pane-head", s.id.clone(), o.torn, o.mini)), head_sense);
-    named(&head_resp, WidgetType::Other, format!("Pane: {}", s.name));
+    let head_resp = ui.interact(head.shrink2(vec2(space::SM, 0.0)), Id::unique(("pane-head", s.id.clone(), o.torn, o.mini)), head_sense);
+    named(&head_resp, Role::Unknown, format!("Pane: {}", s.name));
     let head_resp = if draggable { head_resp.on_hover_cursor(CursorIcon::Grab) } else { head_resp };
     // Right-hand controls, right to left: the window bar (close, maximize/restore, minimize),
     // "Actions ▾" (⋯ when narrow),
@@ -1330,7 +1330,7 @@ pub fn pane(
         *x -= size::CONTROL_SM;
         let b = Rect::from_min_size(pos2(*x, cy - size::CONTROL_SM / 2.0), Vec2::splat(size::CONTROL_SM));
         *x -= space::XXS;
-        widgets::icon_button_at(ui, b, Id::new(("pane-ctl", s.id.clone(), name.to_string(), o.torn)), name, on, tip).clicked()
+        widgets::icon_button_at(ui, b, Id::unique(("pane-ctl", s.id.clone(), name.to_string(), o.torn)), name, on, tip).clicked()
     };
     let icon_w = size::CONTROL_SM + space::XXS;
     // Maximize means nothing in Focus (one pane already fills the canvas) or in its own window.
@@ -1392,12 +1392,12 @@ pub fn pane(
             x -= actions_w;
             let b = Rect::from_min_size(pos2(x, cy - size::CONTROL_SM / 2.0), vec2(actions_w, size::CONTROL_SM));
             x -= space::XXS;
-            let resp = ui.interact(b, Id::new(("pane-ctl", s.id.clone(), "more".to_string(), o.torn)), Sense::click());
+            let resp = ui.interact(b, Id::unique(("pane-ctl", s.id.clone(), "more".to_string(), o.torn)), Sense::click());
             let (bg, fg) = if resp.hovered() { (t.row_sel, t.fg) } else { (Color32::TRANSPARENT, t.muted) };
             ui.painter().rect_filled(b, CornerRadius::same(radius::sm()), bg);
             let lr = ui.painter().text(pos2(b.min.x + space::SM, cy), Align2::LEFT_CENTER, "Actions", actions_font.clone(), fg);
             icons::paint(ui, Rect::from_min_size(pos2(lr.max.x + space::XS, cy - icon::XS / 2.0), Vec2::splat(icon::XS)), "chevD", icon::XS, fg);
-            named(&resp, WidgetType::Button, tip.to_string());
+            named(&resp, Role::Button, tip.to_string());
             let clicked = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip).clicked();
             (clicked, pos2(b.min.x, head.max.y + space::XS))
         } else {
@@ -1409,7 +1409,7 @@ pub fn pane(
         }
         if !o.torn {
             // Ctrl+. opens this menu from the keyboard, at the same place.
-            ui.ctx().data_mut(|d| d.insert_temp(Id::new(("pane-more-at", s.id.clone())), more_at));
+            ui.ctx().data_mut(|d| d.insert_temp(Id::unique(("pane-more-at", s.id.clone())), more_at));
         }
         if tear_on && ctl(ui, "tear", false, "Tear off into its own window", &mut x) {
             actions.push(Action::Tool("pane_tear_off", json!({"session_id": s.id, "group": scope.key()})));
@@ -1431,7 +1431,7 @@ pub fn pane(
             x -= size::CONTROL_SM;
             let b = Rect::from_min_size(pos2(x, cy - size::CONTROL_SM / 2.0), Vec2::splat(size::CONTROL_SM));
             x -= space::XXS;
-            let id = Id::new(("pane-ctl", s.id.clone(), "braces".to_string(), o.torn));
+            let id = Id::unique(("pane-ctl", s.id.clone(), "braces".to_string(), o.torn));
             if widgets::image_button_at(ui, b, id, pic.as_ref(), "braces", &tip).clicked() {
                 actions.push(Action::Tool("open_with", json!({"session_id": s.id, "entry": e.entry_id})));
             }
@@ -1447,8 +1447,8 @@ pub fn pane(
             let main = Rect::from_min_size(whole.min, vec2(main_w, whole.height()));
             let caret = Rect::from_min_max(pos2(main.max.x, whole.min.y), whole.max);
             p.vline(caret.min.x, whole.y_range(), Stroke::new(size::HAIRLINE, t.surface0));
-            let rm = ui.interact(main, Id::new(("run-main", s.id.clone(), o.torn)), Sense::click());
-            let rc = ui.interact(caret, Id::new(("run-caret", s.id.clone(), o.torn)), Sense::click());
+            let rm = ui.interact(main, Id::unique(("run-main", s.id.clone(), o.torn)), Sense::click());
+            let rc = ui.interact(caret, Id::unique(("run-caret", s.id.clone(), o.torn)), Sense::click());
             if rm.hovered() {
                 p.rect_filled(main.shrink(size::HAIRLINE), CornerRadius::same(radius::sm().saturating_sub(1)), t.row_sel);
             }
@@ -1464,8 +1464,8 @@ pub fn pane(
             }
             p.text(pos2(ir.max.x + space::XS + size::HAIRLINE, cy), Align2::LEFT_CENTER, &label, theme::medium(text::CAPTION), t.fg2);
             icons::paint(ui, caret, "chevD", icon::XS, t.fg2);
-            named(&rm, WidgetType::Button, if run_running { format!("Running {label}, show it · {}", s.name) } else { format!("Run {label} · {}", s.name) });
-            named(&rc, WidgetType::Button, "All run commands");
+            named(&rm, Role::Button, if run_running { format!("Running {label}, show it · {}", s.name) } else { format!("Run {label} · {}", s.name) });
+            named(&rc, Role::Button, "All run commands");
             let run_tip = if run_running { "Running: show its output  F5 (Ctrl+Shift+F5 restarts)" } else { "Run the default command  F5" };
             if rm.on_hover_text(crate::keys::os_label(run_tip).into_owned()).clicked() {
                 actions.push(Action::Tool("run_start", json!({"session_id": s.id})));
@@ -1508,7 +1508,7 @@ pub fn pane(
     if s.remote_control && !o.mini && right_limit - size::CHIP >= head.min.x + size::STRIPE + space::SM {
         let side = icon::SM;
         let mr = Rect::from_min_size(pos2(right_limit - size::CHIP, cy - size::CHIP / 2.0), Vec2::splat(size::CHIP));
-        let mark = widgets::remote_control_mark(ui, mr, Id::new(("pane-rc", s.id.clone(), o.torn)), side, s.remote_control_url.as_deref());
+        let mark = widgets::remote_control_mark(ui, mr, Id::unique(("pane-rc", s.id.clone(), o.torn)), side, s.remote_control_url.as_deref());
         if mark.clicked()
             && let Some(u) = &s.remote_control_url
         {
@@ -1897,7 +1897,7 @@ pub fn torn_windows(ctx: &egui::Context, app: &mut CsmApp) {
 }
 
 fn torn_state(ctx: &egui::Context) -> Arc<Mutex<TornState>> {
-    ctx.data_mut(|d| d.get_temp_mut_or_insert_with(Id::new("csm-torn-state"), || Arc::new(Mutex::new(TornState::default()))).clone())
+    ctx.data_mut(|d| d.get_temp_mut_or_insert_with(Id::unique("csm-torn-state"), || Arc::new(Mutex::new(TornState::default()))).clone())
 }
 
 /// A group in its own window: a bar with Dock back, and its live sessions side by side.

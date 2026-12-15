@@ -284,7 +284,7 @@ pub fn rows(app: &CsmApp, query: &str) -> Vec<PalRow> {
 fn scrim(ctx: &egui::Context, id: &str, actions: &mut Vec<Action>) {
     let t = Tokens::get(ctx);
     let screen = ctx.content_rect();
-    egui::Area::new(Id::new(id)).order(Order::Middle).fixed_pos(screen.min).show(ctx, |ui| {
+    egui::Area::new(Id::unique(id)).order(Order::Middle).fixed_pos(screen.min).show(ctx, |ui| {
         let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
         ui.painter().rect_filled(rect, 0.0, t.scrim);
         if resp.clicked() {
@@ -317,7 +317,7 @@ fn card(ctx: &egui::Context, id: &str, w: f32, body: impl FnOnce(&mut Ui)) {
     let t = Tokens::get(ctx);
     let screen = ctx.content_rect();
     let pos = pos2(screen.center().x - w / 2.0, screen.min.y + size::PALETTE_TOP);
-    egui::Area::new(Id::new(id)).order(Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
+    egui::Area::new(Id::unique(id)).order(Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
         crate::widgets::overlay_frame(&t)
             .show(ui, |ui| {
                 ui.set_width(w);
@@ -350,11 +350,11 @@ fn input_row_with(ui: &mut Ui, icon_name: &str, buf: &mut String, hint: &str, fo
     let er = Rect::from_min_max(pos2(rect.min.x + space::XXL + space::LG, rect.min.y), pos2(rect.max.x - space::XL - kw - slot_w, rect.max.y));
     let slot = Rect::from_min_max(pos2(er.max.x + space::SM, rect.min.y), pos2(er.max.x + slot_w, rect.max.y));
     let edit = egui::TextEdit::singleline(buf)
-        .id(Id::new(id))
+        .id(Id::unique(id))
         .frame(egui::Frame::NONE)
         .hint_text(egui::RichText::new(hint).color(t.faint))
         .font(theme::regular(text::INPUT))
-        .vertical_align(egui::Align::Center)
+        .align(egui::Align2::LEFT_CENTER)
         .desired_width(er.width());
     let resp = ui.put(er, edit);
     if *focus {
@@ -446,7 +446,7 @@ fn palette(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) {
                 }
                 let (outer, _) = ui.allocate_exact_size(vec2(ui.available_width(), size::PALETTE_ROW), Sense::hover());
                 let rect = outer.shrink2(vec2(space::XS + space::XXS, 0.0));
-                let r = ui.interact(rect, Id::new(("pal-row", i)), Sense::click());
+                let r = ui.interact(rect, Id::unique(("pal-row", i)), Sense::click());
                 if i == sel || r.hovered() {
                     ui.painter().rect_filled(rect, CornerRadius::same(radius::md()), t.row_sel);
                 }
@@ -611,7 +611,7 @@ fn palette(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) {
                         command.clone()
                     }
                 };
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Palette: {label}")));
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Palette: {label}")));
                 if r.clicked() {
                     picked = Some(row.clone());
                 }
@@ -1063,7 +1063,7 @@ fn siblings_list(ui: &mut Ui, sibs: &[WorktreeRow], checked: &mut Vec<String>) {
             };
             let r = ui.checkbox(&mut on, egui::RichText::new(shown).font(theme::regular(text::BODY)).color(t.fg));
             let label = format!("Sibling worktree: {}", w.name);
-            r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, &label));
+            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, &label));
             let r = r.on_hover_text(&w.path);
             // Tab stop: Enter flips the box the way a click does.
             let mut changed = r.changed();
@@ -1227,7 +1227,7 @@ fn conn_field(ui: &mut Ui, label: &str, buf: &mut String, hint: &str, w: f32) {
             .desired_width(w);
         let r = ui.add(edit);
         let l = label.to_string();
-        r.widget_info(move || egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, l.clone()));
+        r.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, true, l.clone()));
         qstop_text(ui, &r, ("field", label));
     });
 }
@@ -1241,7 +1241,7 @@ fn remote_row(ui: &mut Ui, remotes: &[csm_engine::RemoteView], picked: &mut Opti
             let tip = format!("{} · {}\nClick to open it", r.addon_name, r.detail);
             let resp = chip(ui, &r.label, false, false, max, &tip);
             let l = format!("Remote: {} › {}", r.addon_name, r.label);
-            resp.widget_info(move || egui::WidgetInfo::labeled(egui::WidgetType::Button, true, l.clone()));
+            resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, l.clone()));
             if qstop(ui, &resp, false, ("remote", &r.addon, &r.id)) {
                 *picked = Some((r.addon.clone(), r.id.clone()));
             }
@@ -1305,7 +1305,7 @@ fn form_tabs(ui: &mut Ui, forms: &[csm_engine::NewSessionView], q: &mut QuickOpe
             ui.spacing_mut().item_spacing = vec2(space::XXS, 0.0);
             let session_on = q.new_form.is_none();
             let r = tab(ui, "plus", "Session", session_on, max, "A terminal session in a folder (Alt+1)");
-            r.widget_info(move || egui::WidgetInfo::selected(egui::WidgetType::Button, true, session_on, "New session: folder and command"));
+            r.widget_info(move || egui::WidgetInfo::selected(egui::Role::Button, true, session_on, "New session: folder and command"));
             if qstop(ui, &r, false, "tab-session") {
                 want = Some(0);
             }
@@ -1314,7 +1314,7 @@ fn form_tabs(ui: &mut Ui, forms: &[csm_engine::NewSessionView], q: &mut QuickOpe
                 let tip = format!("{} · a form from the add-on (press {} while holding Alt)", f.addon_name, i + 2);
                 let r = tab(ui, "server", &f.title, on, max, &tip);
                 let l = format!("New session form: {}", f.title);
-                r.widget_info(move || egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, l.clone()));
+                r.widget_info(move || egui::WidgetInfo::selected(egui::Role::Button, true, on, l.clone()));
                 if qstop(ui, &r, false, ("tab-form", &f.addon_name, &f.title)) {
                     want = Some(i + 1);
                 }
@@ -1361,7 +1361,7 @@ fn new_session_panel(ui: &mut Ui, f: &csm_engine::NewSessionView, q: &mut QuickO
                         let tip = if c.detail.is_empty() { c.id.clone() } else { format!("{} · {}", c.id, c.detail) };
                         let resp = chip(ui, &c.label, false, on, max, &tip);
                         let l = format!("{}: {}", f.choice_title, c.label);
-                        resp.widget_info(move || egui::WidgetInfo::labeled(egui::WidgetType::RadioButton, on, l.clone()));
+                        resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::RadioButton, on, l.clone()));
                         if qstop(ui, &resp, false, ("choice", &c.id)) {
                             q.new_choice = Some(c.id.clone());
                         }
@@ -1388,14 +1388,14 @@ fn new_session_panel(ui: &mut Ui, f: &csm_engine::NewSessionView, q: &mut QuickO
         // refuses a name with control characters or more than the cap, and says so on the form).
         ui.label(egui::RichText::new(title).font(theme::regular(text::CAPTION)).color(t.muted));
         let edit = egui::TextEdit::singleline(&mut q.new_name)
-            .id(Id::new(("new_session_name", f.addon.as_str(), f.source.as_str())))
+            .id(Id::unique(("new_session_name", f.addon.as_str(), f.source.as_str())))
             .font(theme::regular(text::INPUT))
             .margin(egui::Margin::symmetric(space::SM as i8, space::SM as i8))
             .char_limit(csm_core::addons::manifest::MAX_NEW_SESSION_NAME)
             .desired_width(ui.available_width());
         let resp = ui.add(edit);
         let l = format!("{title} (optional)");
-        resp.widget_info(move || egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, l.clone()));
+        resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, true, l.clone()));
         qstop_text(ui, &resp, ("opt-field", title));
     }
     let can = form_can_submit(f, q.new_choice.as_deref());
@@ -1439,7 +1439,7 @@ fn profile_row(ui: &mut Ui, q: &mut QuickOpenState, has_look: bool, import_on: b
                 let pick = |ui: &mut Ui, label: &str, on: bool, tip: &str| -> bool {
                     let r = chip(ui, label, false, on, max, tip);
                     let l = format!("Profile: {label}");
-                    r.widget_info(move || egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, l.clone()));
+                    r.widget_info(move || egui::WidgetInfo::selected(egui::Role::Button, true, on, l.clone()));
                     qstop(ui, &r, false, ("profile", label))
                 };
                 if q.edit.is_some() && has_look && pick(ui, "Keep current", q.profile == ProfilePick::Keep, "Leave this session's look as it is") {
@@ -1550,7 +1550,7 @@ fn footer_hints(q: &QuickOpenState, in_form: bool, cmd: &str) -> Vec<(&'static s
 pub const QUICK_ID: &str = "dlg-quick";
 
 fn quick_id() -> Id {
-    Id::new(QUICK_ID)
+    Id::unique(QUICK_ID)
 }
 
 fn quick_seen_key() -> Id {
@@ -1893,12 +1893,12 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
                 pos2((hr.max.x - PAD - kw - space::MD).max(tr.max.x + space::LG + space::XXL), hr.max.y - space::XS - space::XXS),
             );
             let name = egui::TextEdit::singleline(&mut q.name)
-                .id(Id::new("quick-name"))
+                .id(Id::unique("quick-name"))
                 .hint_text(egui::RichText::new("Name").color(t.faint))
                 .font(theme::regular(text::BODY))
-                .vertical_align(egui::Align::Center);
+                .align(egui::Align2::LEFT_CENTER);
             let r = ui.put(nr, name);
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Session name"));
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Session name"));
             qstop_text(ui, &r, "session-name");
         } else {
             ui.painter().text(pos2(hr.min.x + PAD, hr.center().y), Align2::LEFT_CENTER, "New session", theme::semibold(text::TITLE), t.fg);
@@ -1929,7 +1929,7 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
                     for (i, l, tip) in [(2, "WSL", "A Linux distribution under WSL (Alt+R cycles)"), (1, "SSH", "A host over SSH (Alt+R cycles)"), (0, "This PC", "A local folder (Alt+R cycles)")].into_iter().filter(|(i, ..)| *i < place_count(Os::current())) {
                         let r = chip(ui, l, false, cur == i, max, tip);
                         let label = format!("Run on: {l}");
-                        r.widget_info(move || egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, cur == i, label.clone()));
+                        r.widget_info(move || egui::WidgetInfo::selected(egui::Role::RadioButton, true, cur == i, label.clone()));
                         if qstop_at(ui, &r, first + i) {
                             place_pick = Some(i);
                         }
@@ -1944,7 +1944,7 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
                             let bw = widgets::button_width(ui, Some("folder"), BROWSE, None);
                             let ew = (ui.available_width() - bw - space::SM).max(space::XXL * 2.0);
                             let edit = egui::TextEdit::singleline(&mut q.query)
-                                .id(Id::new("quick-input"))
+                                .id(Id::unique("quick-input"))
                                 .hint_text(egui::RichText::new(hint).color(t.faint))
                                 .font(theme::regular(text::INPUT))
                                 .margin(egui::Margin::symmetric(space::SM as i8, space::SM as i8))
@@ -1954,7 +1954,7 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
                                 resp.request_focus();
                                 q.focus_input = false;
                             }
-                            resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Folder"));
+                            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Folder"));
                             changed = resp.changed();
                             // The folder field is the first thing focused when the dialog opens.
                             if !ui.ctx().data(|d| d.get_temp::<bool>(quick_init_key())).unwrap_or(false) {
@@ -1986,7 +1986,7 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
                                 format!("Makes “{}” in {}", p.missing.first().map_or("", String::as_str), p.ancestor)
                             };
                             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), size::FOLDER_ROW), Sense::hover());
-                            let r = ui.interact(rect, Id::new("qo-create"), Sense::click());
+                            let r = ui.interact(rect, Id::unique("qo-create"), Sense::click());
                             if path_wins || r.hovered() {
                                 ui.painter().rect_filled(rect, CornerRadius::same(radius::md()), t.row_sel);
                             }
@@ -2000,7 +2000,7 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
                             let cap = middle_fit(&caption, |s| widgets::text_width(ui, s, theme::mono(text::MONO_SM)) <= text_w);
                             ui.painter().text(pos2(nx, rect.max.y - space::SM + space::XXS), Align2::LEFT_BOTTOM, cap, theme::mono(text::MONO_SM), t.muted);
                             let label = format!("Create folder: {path}");
-                            r.widget_info(move || egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label.clone()));
+                            r.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
                             if r.on_hover_text("You are asked to confirm before anything is created").clicked() {
                                 create_clicked = true;
                             }
@@ -2029,7 +2029,7 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
                         for (i, (fi, idx)) in rows.iter().enumerate() {
                             let Some(f) = model.folders.get(*fi) else { continue };
                             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), size::FOLDER_ROW), Sense::hover());
-                            let r = ui.interact(rect, Id::new(("qo-row", i)), Sense::click());
+                            let r = ui.interact(rect, Id::unique(("qo-row", i)), Sense::click());
                             if (i == q.sel && !path_wins) || r.hovered() {
                                 ui.painter().rect_filled(rect, CornerRadius::same(radius::md()), t.row_sel);
                             }
@@ -2069,7 +2069,7 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
                             let mono = theme::mono(text::MONO_SM);
                             let shown = middle_fit(&f.path, |s| widgets::text_width(ui, s, mono.clone()) <= text_w);
                             ui.painter().text(pos2(nx, rect.max.y - space::SM + space::XXS), Align2::LEFT_BOTTOM, shown, mono, t.muted);
-                            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Folder: {}", f.name)));
+                            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Folder: {}", f.name)));
                             let tip = match &f.branch {
                                 Some(b) => format!("{}\nBranch {b}", f.path),
                                 None => f.path.clone(),
@@ -2159,7 +2159,7 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
                             let tip = if i == 0 { format!("{c}\nThe default command") } else { c.clone() };
                             let r = chip(ui, c, true, on, max, &tip);
                             let l = format!("Command: {c}");
-                            r.widget_info(move || egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, on, l.clone()));
+                            r.widget_info(move || egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, l.clone()));
                             if r.clicked() {
                                 q.cmd = i;
                                 dialog_keys::set(ui.ctx(), quick_id(), Some(Slot::Button(cmd_stop)));
@@ -2169,7 +2169,7 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
                         let other = commands.len();
                         let on = q.cmd >= other;
                         let r = chip(ui, "Other…", false, on, max, "Type a command for this session only");
-                        r.widget_info(move || egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, on, "Command: other"));
+                        r.widget_info(move || egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, "Command: other"));
                         if r.clicked() {
                             q.cmd = other;
                             dialog_keys::set(ui.ctx(), quick_id(), Some(Slot::Button(cmd_stop)));
@@ -2423,8 +2423,8 @@ fn prompt(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) {
     let press = crate::screens::overlays::pressed_button(ctx, crate::screens::overlays::PROMPT_ID);
     let mut submit = enter || press == Some(0);
     let mut cancel = press == Some(1);
-    let prompt_id = Id::new(crate::screens::overlays::PROMPT_ID);
-    let input = Id::new("prompt-input");
+    let prompt_id = Id::unique(crate::screens::overlays::PROMPT_ID);
+    let input = Id::unique("prompt-input");
     let on_field = dialog_keys::current(ctx, prompt_id) == Some(Slot::Field);
     if on_field && !ctx.memory(|m| m.has_focus(input)) {
         p.focus = true;

@@ -30,7 +30,7 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     // The bar's empty space behaves like a window title bar: drag moves the window, double-click
     // maximizes or restores. Registered first, so the search field and buttons drawn on top of it
     // take their own clicks.
-    let bg = ui.interact(rect, ui.id().with("tb-drag"), Sense::click_and_drag());
+    let bg = ui.interact(rect, ui.scope_id().with("tb-drag"), Sense::click_and_drag());
     if bg.double_clicked() {
         let maximized = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
@@ -69,11 +69,11 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         let lr = p.text(pos2(g.max.x + space::SM, pill.center().y), Align2::LEFT_CENTER, &label, theme::medium(text::CAPTION), t.fg);
         p.text(pos2(lr.max.x + space::XS + space::XXS, pill.center().y), Align2::LEFT_CENTER, &tail, theme::regular(text::CAPTION), t.muted);
         // Screen readers (and tests) read the pill: "Restoring 3 of 9 · 6 waiting, the last in 12 s".
-        let said = ui.interact(pill, ui.id().with("restore-pill"), Sense::hover());
+        let said = ui.interact(pill, ui.scope_id().with("restore-pill"), Sense::hover());
         let text_ = format!("{label} {tail}");
-        said.widget_info(move || egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text_.clone()));
+        said.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, text_.clone()));
     } else {
-        let resp = ui.interact(mid, ui.id().with("cmdk"), Sense::click());
+        let resp = ui.interact(mid, ui.scope_id().with("cmdk"), Sense::click());
         let stroke = if resp.hovered() { t.surface1 } else { t.surface0 };
         p.rect(mid, CornerRadius::same(radius::md()), t.field, Stroke::new(size::HAIRLINE, stroke), StrokeKind::Inside);
         if t.style.bevel {
@@ -97,7 +97,7 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         if with_kbd {
             paint_kbd(ui, Rect::from_center_size(pos2(mid.max.x - space::XS - space::XXS - kw / 2.0, mid.center().y), vec2(kw, size::KBD)), "Ctrl K");
         }
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Search sessions and commands"));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Search sessions and commands"));
         if resp.clicked() {
             actions.push(Action::OpenPalette);
         }
@@ -124,7 +124,7 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         x -= side;
         let r = Rect::from_min_size(pos2(x, rect.center().y - side / 2.0), Vec2::splat(side));
         x -= space::XXS;
-        let resp = widgets::icon_button_at_in(ui, r, ui.id().with(("tb", name.to_string())), name, on, tip, own_fg);
+        let resp = widgets::icon_button_at_in(ui, r, ui.scope_id().with(("tb", name.to_string())), name, on, tip, own_fg);
         ids.push(resp.id);
         resp.clicked()
     };
@@ -166,16 +166,16 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     // button itself is not "outside the menu", so a second click closes it.
     let button = Rect::from_min_size(pos2(x + space::XXS, rect.center().y - side / 2.0), Vec2::splat(side));
     ui.ctx().data_mut(|d| {
-        d.insert_temp(egui::Id::new(crate::app::RECENT_ANCHOR), pos2(button.max.x, rect.max.y + space::XS));
-        d.insert_temp(egui::Id::new(crate::app::RECENT_ANCHOR).with("button"), button);
+        d.insert_temp(egui::Id::unique(crate::app::RECENT_ANCHOR), pos2(button.max.x, rect.max.y + space::XS));
+        d.insert_temp(egui::Id::unique(crate::app::RECENT_ANCHOR).with("button"), button);
     });
     // The main menu, for the mouse too (F10: `app::shortcuts`), left of the
     // others. Its button is the menu's anchor, so a second click closes the menu rather than
     // reopening it.
     let main_open = matches!(app.ui.menu, Some(crate::app::Menu::Main { .. }));
     let main_button = Rect::from_min_size(pos2(x - side, rect.center().y - side / 2.0), Vec2::splat(side));
-    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(crate::app::MAIN_ANCHOR), main_button));
-    let main_id = ui.id().with("tb-main");
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(crate::app::MAIN_ANCHOR), main_button));
+    let main_id = ui.scope_id().with("tb-main");
     app.ui.region_items.extend(ids.iter().map(|id| (crate::focus::FocusRegion::TitleBar, *id, false)));
     app.ui.region_items.push((crate::focus::FocusRegion::TitleBar, main_id, true));
     let main_tip = match app.prefs.keymap.label("ui.main_menu") {
@@ -233,18 +233,18 @@ fn update_badge(ui: &mut Ui, app: &CsmApp, bar: Rect, mid: Rect, right: f32, act
     }
     let pill = Rect::from_min_max(pos2(right - w, bar.center().y - size::CONTROL_SM / 2.0), pos2(right, bar.center().y + size::CONTROL_SM / 2.0));
     let body = Rect::from_min_max(pill.min, pos2(pill.max.x - close, pill.max.y));
-    let resp = ui.interact(body, ui.id().with("tb-update"), Sense::click());
+    let resp = ui.interact(body, ui.scope_id().with("tb-update"), Sense::click());
     let p = ui.painter();
     p.rect_filled(pill, CornerRadius::same(radius::pill()), Tokens::tint(t.green, if resp.hovered() { 0.24 } else { 0.14 }));
     let g = Rect::from_min_size(pos2(pill.min.x + space::ROW_X, pill.center().y - icon::SM / 2.0), Vec2::splat(icon::SM));
     icons::paint(ui, g, "arrowUp", icon::SM, t.green);
     ui.painter().text(pos2(g.max.x + space::XS, pill.center().y), Align2::LEFT_CENTER, &label, font, t.fg);
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label.clone()));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
     if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Open the release page (nothing is downloaded)").clicked() {
         actions.push(Action::Tool("open_url", json!({"url": u.url})));
     }
     let x_rect = Rect::from_center_size(pos2(pill.max.x - close / 2.0, pill.center().y), Vec2::splat(close));
-    if widgets::icon_button_at(ui, x_rect, ui.id().with("tb-update-x"), "x", false, "Dismiss the update notice").clicked() {
+    if widgets::icon_button_at(ui, x_rect, ui.scope_id().with("tb-update-x"), "x", false, "Dismiss the update notice").clicked() {
         actions.push(Action::Tool("update_dismiss", json!({"version": u.version})));
     }
 }
@@ -267,7 +267,7 @@ fn window_controls(ui: &mut Ui, bar: Rect, bar_fg: Color32) -> f32 {
         x -= w;
         // Above the bar's hairline, so the line runs on under the buttons.
         let r = Rect::from_min_max(pos2(x, bar.min.y), pos2(x + w, bar.max.y - size::HAIRLINE));
-        let resp = ui.interact(r, ui.id().with(("caption", label)), Sense::click());
+        let resp = ui.interact(r, ui.scope_id().with(("caption", label)), Sense::click());
         let close = label == "Close";
         let (bg, fg) = match (close, resp.hovered(), resp.is_pointer_button_down_on()) {
             (true, true, _) => (t.close_hover, t.on_close_hover),
@@ -287,7 +287,7 @@ fn window_controls(ui: &mut Ui, bar: Rect, bar_fg: Color32) -> f32 {
             ui.painter().rect_filled(r, 0.0, bg);
             icons::paint(ui, r, icon_name, icon::SM, if bar_fg == t.fg { fg } else { bar_fg });
         }
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
         if resp.on_hover_text(label).clicked() {
             ui.ctx().send_viewport_cmd(command);
         }
@@ -314,7 +314,7 @@ pub fn resize_edges(ctx: &egui::Context) {
     ];
     for (name, strip) in strips {
         let area =
-            egui::Area::new(Id::new(("resize-edge", name))).order(Order::Foreground).fixed_pos(strip.min).movable(false).constrain(false).show(
+            egui::Area::new(Id::unique(("resize-edge", name))).order(Order::Foreground).fixed_pos(strip.min).movable(false).constrain(false).show(
                 ctx,
                 |ui| {
                     let (r, resp) = ui.allocate_exact_size(strip.size(), Sense::click_and_drag());

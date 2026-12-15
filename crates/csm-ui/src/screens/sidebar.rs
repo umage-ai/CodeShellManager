@@ -9,7 +9,7 @@
 //! naming a new one happen in place.
 
 use csm_core::sidebar_drop::{self, SidebarRow, SidebarRowKind};
-use egui::{Align2, CornerRadius, CursorIcon, Id, Key, Modifiers, Order, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType, pos2, vec2};
+use egui::{Align2, CornerRadius, CursorIcon, Id, Key, Modifiers, Order, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, Role, pos2, vec2};
 use serde_json::json;
 
 use crate::app::{Action, CsmApp, InlineTarget, Menu, consume_exact};
@@ -19,7 +19,7 @@ use crate::model::{GroupMode, Kind, Scope, SessionView, Status, UiModel, initial
 use crate::theme::{self, Tokens, alpha, icon, radius, semibold, size, space, text};
 use crate::widgets::{self, ButtonKind};
 
-fn named(resp: &egui::Response, ty: WidgetType, label: impl Into<String>) {
+fn named(resp: &egui::Response, ty: Role, label: impl Into<String>) {
     let l = label.into();
     resp.widget_info(move || WidgetInfo::labeled(ty, true, l.clone()));
 }
@@ -55,15 +55,15 @@ pub fn rail(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     // The rail's tabs in order (All, then the groups): the arrow keys move along them.
     let rail_order: Vec<Id> = std::iter::once(Scope::All)
         .chain(model.groups.iter().map(|g| Scope::Group(g.id.clone())))
-        .map(|s| Id::new(("rail-tab", s.key())))
+        .map(|s| Id::unique(("rail-tab", s.key())))
         .collect();
     // The rail tabs for the keyboard: F6 enters at the shown tab.
-    let shown_tab = Id::new(("rail-tab", model.rail.key()));
+    let shown_tab = Id::unique(("rail-tab", model.rail.key()));
     app.ui.region_items.extend(rail_order.iter().map(|id| (crate::focus::FocusRegion::RailTabs, *id, *id == shown_tab)));
     let mut tab = |ui: &mut Ui, scope: Scope, label: String, y: &mut f32| {
         let r = Rect::from_center_size(pos2(cx, *y + size::RAIL_TAB / 2.0), Vec2::splat(size::RAIL_TAB));
         *y += size::RAIL_TAB + space::XS;
-        let resp = ui.interact(r, Id::new(("rail-tab", scope.key())), Sense::click());
+        let resp = ui.interact(r, Id::unique(("rail-tab", scope.key())), Sense::click());
         // Up/Down/Left/Right move the focus along the rail; Enter and Space select (a click).
         list_keys::move_from(ui.ctx(), resp.id, &rail_order, Axis::Both);
         let on = model.rail == scope;
@@ -130,7 +130,7 @@ pub fn rail(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
             (_, 0) => format!("{name}. Right-click for group actions."),
             (_, n) => format!("{name} · {n} need you. Right-click for group actions."),
         };
-        named(&resp, WidgetType::Button, format!("Group tab: {name}"));
+        named(&resp, Role::Button, format!("Group tab: {name}"));
         let resp = resp.on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand);
         if resp.clicked() {
             actions.push(Action::Tool("view_set", json!({"rail_tab": scope.key()})));
@@ -151,7 +151,7 @@ pub fn rail(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         tab(ui, Scope::Group(g.id.clone()), initials(&g.name), &mut y);
     }
     let add = Rect::from_center_size(pos2(cx, y + size::CONTROL / 2.0), vec2(size::RAIL_TAB, size::CONTROL));
-    if widgets::icon_button_at(ui, add, Id::new("rail-add"), "plus", false, "New group").clicked() {
+    if widgets::icon_button_at(ui, add, Id::unique("rail-add"), "plus", false, "New group").clicked() {
         actions.push(Action::NewGroupPrompt);
     }
     if app.ui.compact {
@@ -161,7 +161,7 @@ pub fn rail(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         if widgets::icon_button_at(
             ui,
             b,
-            Id::new("rail-peek"),
+            Id::unique("rail-peek"),
             "panelL",
             peek,
             if peek { "Hide the sessions list" } else { "Show the sessions list" },
@@ -171,7 +171,7 @@ pub fn rail(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
             app.ui.peek_sidebar = !peek;
         }
         let nb = Rect::from_center_size(pos2(cx, b.min.y - space::XS - size::CONTROL / 2.0), vec2(size::RAIL_TAB, size::CONTROL));
-        if widgets::icon_button_at(ui, nb, Id::new("rail-new"), "terminal", false, "New session  Ctrl+T").clicked() {
+        if widgets::icon_button_at(ui, nb, Id::unique("rail-new"), "terminal", false, "New session  Ctrl+T").clicked() {
             actions.push(Action::OpenQuickOpen { group: None });
         }
     }
@@ -182,7 +182,7 @@ pub fn rail(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
 pub fn peek(ctx: &egui::Context, app: &mut CsmApp, rect: Rect, actions: &mut Vec<Action>) {
     let t = Tokens::get(ctx);
     let before = actions.len();
-    let resp = egui::Area::new(Id::new("sidebar-peek")).order(Order::Foreground).fixed_pos(rect.min).show(ctx, |ui| {
+    let resp = egui::Area::new(Id::unique("sidebar-peek")).order(Order::Foreground).fixed_pos(rect.min).show(ctx, |ui| {
         ui.set_min_size(rect.size());
         let shadow = egui::Shadow { offset: [8, 0], blur: 28, spread: 0, color: t.shadow };
         ui.painter().add(shadow.as_shape(rect, CornerRadius::ZERO));
@@ -205,17 +205,17 @@ fn inline_field(ui: &mut Ui, app: &mut CsmApp, rect: Rect, label: &str, hint: &s
     e.unseen_frames = 0;
     ui.painter().rect(rect, CornerRadius::same(radius::sm()), t.field, Stroke::new(size::HAIRLINE, t.blue), StrokeKind::Inside);
     let edit = egui::TextEdit::singleline(&mut e.text)
-        .id(Id::new("inline-edit"))
+        .id(Id::unique("inline-edit"))
         .frame(egui::Frame::NONE)
         .font(theme::regular(text::BODY))
         .hint_text(egui::RichText::new(hint).color(t.faint))
-        .vertical_align(egui::Align::Center)
+        .align(egui::Align2::LEFT_CENTER)
         .desired_width(rect.width() - space::SM * 2.0);
     // A child, not `put`: the field must not move the rows below it.
     let mut child = ui.new_child(UiBuilder::new().max_rect(rect.shrink2(vec2(space::SM, size::HAIRLINE))));
     let r = child.add(edit);
     let label = label.to_string();
-    r.widget_info(move || WidgetInfo::labeled(WidgetType::TextEdit, true, label.clone()));
+    r.widget_info(move || WidgetInfo::labeled(Role::TextInput, true, label.clone()));
     if e.focus {
         r.request_focus();
         e.focus = false;
@@ -249,8 +249,8 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         top += h;
         // The divider between the inbox and the session list.
         let grip = Rect::from_min_max(pos2(rect.min.x, top), pos2(rect.max.x, top + size::SPLIT_GRIP));
-        let resp = ui.interact(grip, Id::new("inbox-split"), Sense::click_and_drag());
-        named(&resp, WidgetType::Other, "Inbox divider");
+        let resp = ui.interact(grip, Id::unique("inbox-split"), Sense::click_and_drag());
+        named(&resp, Role::Unknown, "Inbox divider");
         let dragging = resp.dragged();
         let lit = dragging || resp.hovered();
         let line = Rect::from_center_size(grip.center(), vec2(grip.width() * 0.3, space::XS - size::HAIRLINE));
@@ -328,9 +328,9 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     app.ui.sidebar_nav = rows
         .iter()
         .filter_map(|r| match r.kind {
-            SidebarRowKind::GroupHeader => r.id.as_ref().map(|g| (Id::new(("group-header", g.clone())), None)),
+            SidebarRowKind::GroupHeader => r.id.as_ref().map(|g| (Id::unique(("group-header", g.clone())), None)),
             SidebarRowKind::ClusterHeader => None,
-            SidebarRowKind::Session | SidebarRowKind::Dormant => r.id.as_ref().map(|s| (Id::new(("session-row", s.clone())), Some(s.clone()))),
+            SidebarRowKind::Session | SidebarRowKind::Dormant => r.id.as_ref().map(|s| (Id::unique(("session-row", s.clone())), Some(s.clone()))),
         })
         .collect();
     // F6 enters the list at the active row (`CsmApp::set_region`); a Tab into it sets the region.
@@ -441,7 +441,7 @@ fn drag_ghost(ctx: &egui::Context, app: &CsmApp) {
     let n = drag_targets(app, id).len();
     let label = if n > 1 { format!("{} + {} more", s.name, n - 1) } else { s.name.clone() };
     ctx.set_cursor_icon(CursorIcon::Grabbing);
-    egui::Area::new(Id::new("row-ghost")).order(Order::Tooltip).interactable(false).fixed_pos(p + vec2(space::MD, space::XS)).show(ctx, |ui| {
+    egui::Area::new(Id::unique("row-ghost")).order(Order::Tooltip).interactable(false).fixed_pos(p + vec2(space::MD, space::XS)).show(ctx, |ui| {
         widgets::pop_frame(&t).inner_margin(egui::Margin::symmetric(space::ROW_X as i8, space::XS as i8)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(size::STRIPE, icon::MD), Sense::hover());
@@ -573,7 +573,7 @@ fn nest_kept<'a>(ctx: &egui::Context, model: &std::sync::Arc<UiModel>, ss: &[&'a
     // One entry for the sidebar: the model it was made for and each section's items by the hash
     // of its session ids. A new model starts it over, so it never outgrows one model's sections.
     type Kept = (std::sync::Weak<UiModel>, std::collections::HashMap<u64, std::sync::Arc<[Nested]>>);
-    let key = Id::new("sidebar-nest");
+    let key = Id::unique("sidebar-nest");
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for s in ss {
         s.id.hash(&mut h);
@@ -650,7 +650,7 @@ fn repo_header(ui: &mut Ui, name: &str, count: usize) -> Rect {
         t.muted,
         rect.width() - space::XXL,
     );
-    named(&resp, WidgetType::Label, format!("Repo: {label}"));
+    named(&resp, Role::Label, format!("Repo: {label}"));
     resp.on_hover_text(format!("Worktrees of {name}; its main checkout has no session here"));
     rect
 }
@@ -665,7 +665,7 @@ fn inbox(ui: &mut Ui, app: &mut CsmApp, pane: Rect, actions: &mut Vec<Action>) {
     let needs = model.needs_you();
     let unseen = model.unseen();
     // The rows in the order the arrow keys move through them.
-    let order: Vec<Id> = needs.iter().chain(unseen.iter()).map(|s| Id::new(("inbox-row", s.id.clone()))).collect();
+    let order: Vec<Id> = needs.iter().chain(unseen.iter()).map(|s| Id::unique(("inbox-row", s.id.clone()))).collect();
     // Header.
     let head = Rect::from_min_max(pane.min, pos2(pane.max.x, pane.min.y + size::CONTROL + space::SM));
     let cy = head.center().y + space::XXS;
@@ -678,7 +678,7 @@ fn inbox(ui: &mut Ui, app: &mut CsmApp, pane: Rect, actions: &mut Vec<Action>) {
     if widgets::icon_button_at(
         ui,
         close,
-        Id::new("inbox-close"),
+        Id::unique("inbox-close"),
         "x",
         false,
         "Hide the inbox. Ctrl+J still works; the badge next to Sessions brings it back.",
@@ -693,7 +693,7 @@ fn inbox(ui: &mut Ui, app: &mut CsmApp, pane: Rect, actions: &mut Vec<Action>) {
         pos2(close.min.x - space::XS - next_w, cy - size::KBD / 2.0 - space::XXS),
         pos2(close.min.x - space::XS, cy + size::KBD / 2.0 + space::XXS),
     );
-    let nr = ui.interact(next, Id::new("inbox-next"), Sense::click());
+    let nr = ui.interact(next, Id::unique("inbox-next"), Sense::click());
     if nr.hovered() {
         ui.painter().rect_filled(next, CornerRadius::same(radius::sm()), t.row_sel);
     }
@@ -705,7 +705,7 @@ fn inbox(ui: &mut Ui, app: &mut CsmApp, pane: Rect, actions: &mut Vec<Action>) {
         if nr.hovered() { t.fg } else { t.muted },
     );
     widgets::paint_kbd(ui, Rect::from_min_size(pos2(next.max.x - space::XS - kw, cy - size::KBD / 2.0), vec2(kw, size::KBD)), "Ctrl J");
-    named(&nr, WidgetType::Button, "Jump to the next session that needs you");
+    named(&nr, Role::Button, "Jump to the next session that needs you");
     if nr.on_hover_cursor(CursorIcon::PointingHand).clicked() {
         actions.push(Action::Tool("inbox_next", json!({})));
     }
@@ -742,7 +742,7 @@ fn inbox_row(ui: &mut Ui, model: &UiModel, s: &SessionView, order: &[Id], action
     let w = ui.available_width();
     let (outer, _) = ui.allocate_exact_size(vec2(w, size::INBOX_ROW), Sense::hover());
     let rect = outer.shrink2(vec2(space::XS, space::XXS / 2.0));
-    let resp = ui.interact(rect, Id::new(("inbox-row", s.id.clone())), Sense::click());
+    let resp = ui.interact(rect, Id::unique(("inbox-row", s.id.clone())), Sense::click());
     // Up and Down move along the inbox; Enter opens the row (a click).
     list_keys::move_from(ui.ctx(), resp.id, order, Axis::Vertical);
     list_keys::follow(ui, &resp);
@@ -776,7 +776,7 @@ fn inbox_row(ui: &mut Ui, model: &UiModel, s: &SessionView, order: &[Id], action
     if resp.has_focus() {
         widgets::focus_ring(ui, rect, radius::md());
     }
-    named(&resp, WidgetType::Button, format!("Inbox: {}", s.name));
+    named(&resp, Role::Button, format!("Inbox: {}", s.name));
     if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(s.status_text()).clicked() {
         actions.push(Action::Tool("session_focus", json!({"session_id": s.id})));
     }
@@ -800,7 +800,7 @@ fn section_header(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         let label = n.to_string();
         let w = icon::XS + widgets::text_width(ui, &label, semibold(text::TINY)) + space::SM + space::XS;
         let br = Rect::from_min_size(pos2(x, cy - size::COUNT / 2.0), vec2(w, size::COUNT));
-        let resp = ui.interact(br, Id::new("inbox-reopen"), Sense::click());
+        let resp = ui.interact(br, Id::unique("inbox-reopen"), Sense::click());
         let (bg, fg) = if n > 0 { (t.st_approval, t.on_accent) } else { (t.surface0, t.fg2) };
         ui.painter().rect_filled(br, CornerRadius::same(radius::pill()), bg);
         icons::paint(
@@ -811,7 +811,7 @@ fn section_header(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
             fg,
         );
         ui.painter().text(pos2(br.max.x - space::XS - space::XXS / 2.0, cy), Align2::RIGHT_CENTER, label, semibold(text::TINY), fg);
-        named(&resp, WidgetType::Button, "Show the Needs you inbox");
+        named(&resp, Role::Button, "Show the Needs you inbox");
         if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Show the Needs you inbox").clicked() {
             actions.push(Action::Tool("inbox_panel_set", json!({"open": true})));
         }
@@ -822,7 +822,7 @@ fn section_header(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     let open = matches!(app.ui.menu, Some(Menu::Sort { .. }));
     let at = pos2(sr.min.x, sr.max.y + space::XS);
     app.ui.sort_at = Some(at);
-    if widgets::icon_button_at(ui, sr, Id::new("sort-sessions"), "sort", open, "Sort sessions").clicked() {
+    if widgets::icon_button_at(ui, sr, Id::unique("sort-sessions"), "sort", open, "Sort sessions").clicked() {
         actions.push(Action::OpenMenu(Menu::Sort { at }));
     }
     // The group-view switch.
@@ -843,13 +843,13 @@ fn section_header(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
             pos2(seg.min.x + space::XXS / 2.0 + size::HAIRLINE + i as f32 * (bw + size::HAIRLINE), seg.min.y + space::XXS / 2.0 + size::HAIRLINE),
             vec2(bw, bh),
         );
-        let resp = ui.interact(b, Id::new(("gview", *name)), Sense::click());
+        let resp = ui.interact(b, Id::unique(("gview", *name)), Sense::click());
         let on = model.group_mode == *mode;
         if on {
             ui.painter().rect_filled(b, CornerRadius::same(radius::sm().saturating_sub(1)), t.field);
         }
         icons::paint(ui, b, name, icon::SM, if on || resp.hovered() { t.fg } else { t.faint });
-        named(&resp, WidgetType::RadioButton, format!("Group view: {}", name));
+        named(&resp, Role::RadioButton, format!("Group view: {}", name));
         if resp.on_hover_text(*tip).clicked() && !on {
             actions.push(Action::Tool(
                 "view_set",
@@ -867,8 +867,8 @@ fn section_header(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         let font = theme::mono(text::MONO_SM);
         if let Some(shown) = count_text(&full, &format!("{live} · {asleep}"), |s| widgets::text_width(ui, s, font.clone()) <= room) {
             let r = ui.painter().text(pos2(seg.min.x - space::SM, cy), Align2::RIGHT_CENTER, &shown, font, t.muted);
-            let resp = ui.interact(r, Id::new("sessions-count"), Sense::hover());
-            named(&resp, WidgetType::Label, full.clone());
+            let resp = ui.interact(r, Id::unique("sessions-count"), Sense::hover());
+            named(&resp, Role::Label, full.clone());
             if shown != full {
                 resp.on_hover_text(full);
             }
@@ -902,7 +902,7 @@ fn scope_header(ui: &mut Ui, app: &mut CsmApp, scope: &Scope, actions: &mut Vec<
         widgets::paint_text(ui, pos2(nr.max.x + gap, cy), Align2::LEFT_CENTER, &count, count_font, t.faint, (limit - nr.max.x - gap).max(0.0));
         if let Scope::Group(g) = scope {
             // Double-click the name to rename it in place.
-            let hr = ui.interact(nr, Id::new(("scope-name", g.clone())), Sense::click());
+            let hr = ui.interact(nr, Id::unique(("scope-name", g.clone())), Sense::click());
             if hr.on_hover_text("Double-click to rename (F2 renames the active session)").double_clicked() {
                 actions.push(Action::StartGroupRename(g.clone()));
             }
@@ -910,7 +910,7 @@ fn scope_header(ui: &mut Ui, app: &mut CsmApp, scope: &Scope, actions: &mut Vec<
     }
     if let Scope::Group(g) = scope {
         let b = Rect::from_center_size(pos2(rect.max.x - space::XXS - size::CONTROL_SM / 2.0, cy), Vec2::splat(size::CONTROL_SM));
-        if widgets::icon_button_at(ui, b, Id::new(("scope-more", g.clone())), "more", false, "Group actions (or right-click its tab)").clicked() {
+        if widgets::icon_button_at(ui, b, Id::unique(("scope-more", g.clone())), "more", false, "Group actions (or right-click its tab)").clicked() {
             actions.push(Action::OpenMenu(Menu::Group { group: g.clone(), at: pos2(b.max.x + space::XS, b.min.y) }));
         }
     }
@@ -941,12 +941,12 @@ fn headers_view(ui: &mut Ui, app: &mut CsmApp, rows: &mut Vec<SidebarRow>, actio
             Scope::All => None,
         };
         rows.push(SidebarRow::new(SidebarRowKind::GroupHeader, header_id, f64::from(gap.top()), f64::from(rect.bottom() - gap.top())));
-        let resp = ui.interact(rect, Id::new(("group-header", gid.clone())), Sense::click());
+        let resp = ui.interact(rect, Id::unique(("group-header", gid.clone())), Sense::click());
         // The arrows move along the list; Left collapses and Right expands (Enter toggles, as a
         // click does); F2 renames the group.
         if resp.has_focus() {
             // Where Shift+F10 opens this group's menu (`CsmApp::focused_item_menu`).
-            ui.ctx().data_mut(|d| d.insert_temp(Id::new(("group-menu-at", gid.clone())), rect.left_bottom()));
+            ui.ctx().data_mut(|d| d.insert_temp(Id::unique(("group-menu-at", gid.clone())), rect.left_bottom()));
             nav_keys(ui, app, resp.id, Axis::Vertical, actions);
             let (left, right) = ui.ctx().input_mut(|i| (consume_exact(i, Modifiers::NONE, Key::ArrowLeft), consume_exact(i, Modifiers::NONE, Key::ArrowRight)));
             if (left && !collapsed) || (right && collapsed) {
@@ -1037,7 +1037,7 @@ fn headers_view(ui: &mut Ui, app: &mut CsmApp, rows: &mut Vec<SidebarRow>, actio
                 t.faint,
             );
         }
-        named(&resp, WidgetType::Button, format!("Group: {name}"));
+        named(&resp, Role::Button, format!("Group: {name}"));
         let resp = resp.on_hover_text(if collapsed {
             "Click to expand. Right-click for group actions."
         } else {
@@ -1106,7 +1106,7 @@ fn row_at(ui: &mut Ui, app: &mut CsmApp, s: &SessionView, nested: bool, actions:
     let asleep = s.status == Status::Asleep;
     // Live rows drag (onto a rail tab, a group header, or between rows); sleeping ones don't.
     let sense = if asleep { Sense::click() } else { Sense::click_and_drag() };
-    let row_id = Id::new(("session-row", s.id.clone()));
+    let row_id = Id::unique(("session-row", s.id.clone()));
     // Space toggles the row in the selection. egui would take Space on a focused row for a click,
     // so it is taken before the row is laid out.
     let toggle = ui.ctx().memory(|m| m.has_focus(row_id)) && ui.ctx().input_mut(|i| consume_exact(i, Modifiers::NONE, Key::Space));
@@ -1135,7 +1135,7 @@ fn row_at(ui: &mut Ui, app: &mut CsmApp, s: &SessionView, nested: bool, actions:
     if resp.has_focus() {
         p.rect_stroke(rect, CornerRadius::same(radius::sm()), Stroke::new(size::RING, t.focus()), StrokeKind::Inside);
         // Where Shift+F10 opens this row's menu (`CsmApp::focused_item_menu`).
-        ui.ctx().data_mut(|d| d.insert_temp(Id::new(("row-menu-at", s.id.clone())), rect.left_bottom()));
+        ui.ctx().data_mut(|d| d.insert_temp(Id::unique(("row-menu-at", s.id.clone())), rect.left_bottom()));
     }
     // The keys of a focused row: arrows and Home/End move the focus (Shift extends the selection),
     // Space toggles it, F2 renames it.
@@ -1151,7 +1151,7 @@ fn row_at(ui: &mut Ui, app: &mut CsmApp, s: &SessionView, nested: bool, actions:
     // Scrolled out of the list: nothing to paint. The row keeps its id, its keys, its label for
     // screen readers and its place for a drop (recorded by the caller from the rect).
     if !ui.is_rect_visible(rect) && !inline_is(app, &InlineTarget::Session(s.id.clone())) {
-        resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, picked, format!("Session: {}", s.name)));
+        resp.widget_info(|| WidgetInfo::selected(Role::Button, true, picked, format!("Session: {}", s.name)));
         row_clicks(ui, app, s, &resp, rect, actions);
         return resp;
     }
@@ -1172,7 +1172,7 @@ fn row_at(ui: &mut Ui, app: &mut CsmApp, s: &SessionView, nested: bool, actions:
     // Claude Code Remote Control is on: a quiet phone mark (opens the session's claude.ai link).
     if s.remote_control && !asleep {
         let mr = Rect::from_min_size(pos2(right - icon::XS, cy - icon::XS / 2.0), Vec2::splat(icon::XS));
-        let mark = widgets::remote_control_mark(ui, mr, Id::new(("session-row-rc", s.id.clone())), icon::XS, s.remote_control_url.as_deref());
+        let mark = widgets::remote_control_mark(ui, mr, Id::unique(("session-row-rc", s.id.clone())), icon::XS, s.remote_control_url.as_deref());
         if mark.clicked()
             && let Some(u) = &s.remote_control_url
         {
@@ -1230,7 +1230,7 @@ fn row_at(ui: &mut Ui, app: &mut CsmApp, s: &SessionView, nested: bool, actions:
             rect.max.x - lr.max.x - space::SM,
         );
     }
-    resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, picked, format!("Session: {}", s.name)));
+    resp.widget_info(|| WidgetInfo::selected(Role::Button, true, picked, format!("Session: {}", s.name)));
     // The tooltip's text is built only while it shows (every row, every frame, it was not cheap).
     let tip = || {
         let tip = if asleep {

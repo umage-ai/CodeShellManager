@@ -131,7 +131,7 @@ fn excerpt_job(ui: &Ui, excerpt: &str, matches: &[[usize; 2]], max_w: f32) -> eg
 fn scrim(ctx: &egui::Context, actions: &mut Vec<Action>) {
     let t = Tokens::get(ctx);
     let screen = ctx.content_rect();
-    egui::Area::new(Id::new("search-scrim")).order(Order::Middle).fixed_pos(screen.min).show(ctx, |ui| {
+    egui::Area::new(Id::unique("search-scrim")).order(Order::Middle).fixed_pos(screen.min).show(ctx, |ui| {
         let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
         ui.painter().rect_filled(rect, 0.0, t.scrim);
         if resp.clicked() {
@@ -157,7 +157,7 @@ pub fn show(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) {
         let s = &app.ui.search;
         (s.pending > 0, s.error.clone(), s.searched.clone(), s.offer.clone())
     };
-    egui::Area::new(Id::new("search-card")).order(Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
+    egui::Area::new(Id::unique("search-card")).order(Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
         crate::widgets::overlay_frame(&t)
             .show(ui, |ui| {
                 ui.set_width(w);
@@ -176,11 +176,11 @@ pub fn show(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) {
                 widgets::paint_kbd(ui, Rect::from_center_size(pos2(rect.max.x - space::MD - kw / 2.0, rect.center().y), vec2(kw, size::KBD)), "Esc");
                 let er = Rect::from_min_max(pos2(rect.min.x + space::XXL + space::LG, rect.min.y), pos2(rect.max.x - space::XL - kw, rect.max.y));
                 let edit = egui::TextEdit::singleline(&mut query)
-                    .id(Id::new("search-input"))
+                    .id(Id::unique("search-input"))
                     .frame(egui::Frame::NONE)
                     .hint_text(egui::RichText::new("Search all terminal output and notes").color(t.faint))
                     .font(theme::regular(text::INPUT))
-                    .vertical_align(egui::Align::Center)
+                    .align(egui::Align2::LEFT_CENTER)
                     .desired_width(er.width());
                 let resp = ui.put(er, edit);
                 if focus {
@@ -279,7 +279,7 @@ pub fn show(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) {
                                 );
                             }
                             Item::Hit { session_name, ts, excerpt, matches, .. } => {
-                                let r = ui.interact(rect, Id::new(("search-hit", i)), Sense::click());
+                                let r = ui.interact(rect, Id::unique(("search-hit", i)), Sense::click());
                                 if r.hovered() {
                                     ui.painter().rect_filled(rect, CornerRadius::same(radius::md()), t.row_sel);
                                 }
@@ -297,14 +297,14 @@ pub fn show(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) {
                                 let g = ui.ctx().fonts_mut(|f| f.layout_job(job));
                                 ui.painter().galley(pos2(x, cy - g.size().y / 2.0), g, t.fg);
                                 r.widget_info(|| {
-                                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Search result: {session_name}: {excerpt}"))
+                                    egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Search result: {session_name}: {excerpt}"))
                                 });
                                 if r.clicked() {
                                     picked = Some(i);
                                 }
                             }
                             Item::Note { folder, excerpt, matches, .. } => {
-                                let r = ui.interact(rect, Id::new(("search-note", i)), Sense::click());
+                                let r = ui.interact(rect, Id::unique(("search-note", i)), Sense::click());
                                 if r.hovered() {
                                     ui.painter().rect_filled(rect, CornerRadius::same(radius::md()), t.row_sel);
                                 }
@@ -323,7 +323,7 @@ pub fn show(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) {
                                 let g = ui.ctx().fonts_mut(|f| f.layout_job(job));
                                 ui.painter().galley(pos2(x2, cy - g.size().y / 2.0), g, t.fg);
                                 r.widget_info(|| {
-                                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Search note: {folder}: {excerpt}"))
+                                    egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Search note: {folder}: {excerpt}"))
                                 });
                                 if r.clicked() {
                                     picked = Some(i);

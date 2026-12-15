@@ -20,7 +20,7 @@ use csm_core::addons::screen::{CodeContent, CodeView, DiffContent, DiffView, Doc
 use csm_core::diff::{FileStatus, LineKind, Patch, Side, align_split};
 use csm_services::highlight::{Span, TokenClass};
 use egui::text::{LayoutJob, TextFormat};
-use egui::{Align, Align2, Color32, CornerRadius, Id, Rect, Sense, Stroke, Ui, UiBuilder, WidgetInfo, WidgetType, pos2, vec2};
+use egui::{Align, Align2, Color32, CornerRadius, Id, Rect, Sense, Stroke, Ui, UiBuilder, WidgetInfo, Role, pos2, vec2};
 use serde_json::json;
 
 use super::hl::{Hl, Reason};
@@ -462,7 +462,7 @@ fn notice(ui: &mut Ui, cx: &Cx<'_>, w: &Withheld) {
         let r = ui.add(egui::Label::new(egui::RichText::new(&w.0).font(theme::regular(text::BODY)).color(t.muted)).wrap());
         r.widget_info({
             let l = w.0.clone();
-            move || WidgetInfo::labeled(WidgetType::Label, true, l.clone())
+            move || WidgetInfo::labeled(Role::Label, true, l.clone())
         });
     });
 }
@@ -622,7 +622,7 @@ fn show(ui: &mut Ui, cx: &mut Cx<'_>, key: &str, m: &Arc<Model>, overlay: &Overl
     inner.painter().rect_filled(outer, 0.0, t.bg);
     // A keyed node keeps its scroll position and focus; a node without a key (it sends nothing) is told apart by where it sits.
     let uniq = if key.is_empty() { ui.next_auto_id().value() } else { 0 };
-    let view_id = Id::new(("code-view", &instance, key, uniq));
+    let view_id = Id::unique(("code-view", &instance, key, uniq));
 
     let n = m.n_rows();
     let last_row = n.saturating_sub(1);
@@ -764,10 +764,10 @@ fn show(ui: &mut Ui, cx: &mut Cx<'_>, key: &str, m: &Arc<Model>, overlay: &Overl
                     // Banners carry names and headings from the plugin: shown with invisible characters marked.
                     let shown_txt = shown(txt);
                     painter.with_clip_rect(rrect).text(pos2(rrect.min.x + space::MD, rrect.center().y), Align2::LEFT_CENTER, &shown_txt, font, color);
-                    let r = ui.interact(rrect, Id::new((view_id, "banner", i)), Sense::hover());
+                    let r = ui.interact(rrect, Id::unique((view_id, "banner", i)), Sense::hover());
                     r.widget_info({
                         let l = shown_txt.clone();
-                        move || WidgetInfo::labeled(WidgetType::Label, true, l.clone())
+                        move || WidgetInfo::labeled(Role::Label, true, l.clone())
                     });
                 }
                 Row::Line(lr) => {
@@ -820,7 +820,7 @@ fn show(ui: &mut Ui, cx: &mut Cx<'_>, key: &str, m: &Arc<Model>, overlay: &Overl
                     if lr.no_eol {
                         painter.with_clip_rect(clip).text(pos2(clip.max.x - space::SM, rrect.center().y), Align2::RIGHT_CENTER, "no newline at end", theme::regular(text::TINY), t.muted);
                     }
-                    let r = ui.interact(Rect::from_min_max(pos2(tx, rrect.min.y), rrect.max), Id::new((view_id, "row", i)), Sense::hover());
+                    let r = ui.interact(Rect::from_min_max(pos2(tx, rrect.min.y), rrect.max), Id::unique((view_id, "row", i)), Sense::hover());
                     r.widget_info({
                         let kind = match lr.kind {
                             LineKind::Add => "Added: ",
@@ -828,7 +828,7 @@ fn show(ui: &mut Ui, cx: &mut Cx<'_>, key: &str, m: &Arc<Model>, overlay: &Overl
                             LineKind::Context => "",
                         };
                         let l = format!("{kind}{}", shown(line));
-                        move || WidgetInfo::labeled(WidgetType::Label, true, l.clone())
+                        move || WidgetInfo::labeled(Role::Label, true, l.clone())
                     });
                 }
                 Row::Pair(l, r) => {
@@ -867,7 +867,7 @@ fn show(ui: &mut Ui, cx: &mut Cx<'_>, key: &str, m: &Arc<Model>, overlay: &Overl
                                 if c.no_eol {
                                     painter.with_clip_rect(clip).text(pos2(clip.max.x - space::SM, half.center().y), Align2::RIGHT_CENTER, "no newline", theme::regular(text::TINY), t.muted);
                                 }
-                                let rr = ui.interact(Rect::from_min_max(pos2(tx, half.min.y), half.max), Id::new((view_id, "cell", i, side as u8)), Sense::hover());
+                                let rr = ui.interact(Rect::from_min_max(pos2(tx, half.min.y), half.max), Id::unique((view_id, "cell", i, side as u8)), Sense::hover());
                                 rr.widget_info({
                                     let kind = match c.kind {
                                         LineKind::Add => "Added: ",
@@ -875,7 +875,7 @@ fn show(ui: &mut Ui, cx: &mut Cx<'_>, key: &str, m: &Arc<Model>, overlay: &Overl
                                         LineKind::Context => "",
                                     };
                                     let l = format!("{kind}{}", shown(line));
-                                    move || WidgetInfo::labeled(WidgetType::Label, true, l.clone())
+                                    move || WidgetInfo::labeled(Role::Label, true, l.clone())
                                 });
                             }
                         }
@@ -888,7 +888,7 @@ fn show(ui: &mut Ui, cx: &mut Cx<'_>, key: &str, m: &Arc<Model>, overlay: &Overl
                     if let Some(list) = closed_at.get(&i) {
                         for k in list {
                             if let Some(th) = overlay.threads.get(*k) {
-                                badge(ui, &painter, &t, &geo, th.anchor.side, ry, row_h, th.count, Id::new((view_id, "thread", &th.key)), &th.key, key, &mut events);
+                                badge(ui, &painter, &t, &geo, th.anchor.side, ry, row_h, th.count, Id::unique((view_id, "thread", &th.key)), &th.key, key, &mut events);
                             }
                         }
                     }
@@ -900,7 +900,7 @@ fn show(ui: &mut Ui, cx: &mut Cx<'_>, key: &str, m: &Arc<Model>, overlay: &Overl
             {
                 for k in list {
                     if let Some(th) = overlay.threads.get(*k) {
-                        badge(ui, &painter, &t, &geo, Side::New, ry, row_h, th.count, Id::new((view_id, "thread", &th.key)), &th.key, key, &mut events);
+                        badge(ui, &painter, &t, &geo, Side::New, ry, row_h, th.count, Id::unique((view_id, "thread", &th.key)), &th.key, key, &mut events);
                     }
                 }
             }
@@ -1000,12 +1000,12 @@ fn show(ui: &mut Ui, cx: &mut Cx<'_>, key: &str, m: &Arc<Model>, overlay: &Overl
         let thumb_w = (track.width() * ratio).max(size::HBAR_MIN);
         let thumb_x = track.min.x + (track.width() - thumb_w) * (hscroll / max_h);
         let thumb = Rect::from_min_size(pos2(thumb_x, track.min.y), vec2(thumb_w, track.height()));
-        let resp = ui.interact(track, Id::new((view_id, "hbar")), Sense::drag());
+        let resp = ui.interact(track, Id::unique((view_id, "hbar")), Sense::drag());
         if resp.dragged() && track.width() > thumb_w {
             hscroll = (hscroll + resp.drag_delta().x * max_h / (track.width() - thumb_w)).clamp(0.0, max_h);
         }
         inner.painter().rect_filled(thumb, CornerRadius::same(radius::sm()), if resp.hovered() || resp.dragged() { t.surface2 } else { t.surface1 });
-        resp.widget_info(|| WidgetInfo::labeled(WidgetType::Slider, true, "Scroll sideways"));
+        resp.widget_info(|| WidgetInfo::labeled(Role::Slider, true, "Scroll sideways"));
     }
     cx.st.view.hscroll.insert(vkey.clone(), hscroll);
     match new_sel {
@@ -1067,7 +1067,7 @@ fn badge(ui: &mut Ui, painter: &egui::Painter, t: &Tokens, geo: &Geo, side: Side
     painter.text(r.center(), Align2::CENTER_CENTER, count.to_string(), theme::medium(text::TINY), t.fg);
     resp.widget_info({
         let l = format!("Open thread ({count})");
-        move || WidgetInfo::labeled(WidgetType::Button, true, l.clone())
+        move || WidgetInfo::labeled(Role::Button, true, l.clone())
     });
     if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
         events.push((EventKind::ThreadToggle, json!({"key": thread_key})));
@@ -1078,7 +1078,7 @@ fn badge(ui: &mut Ui, painter: &egui::Painter, t: &Tokens, geo: &Geo, side: Side
 #[allow(clippy::too_many_arguments)]
 fn gutter_hit(ui: &mut Ui, cx: &mut Cx<'_>, view_id: Id, sel: &mut Option<Sel>, layout: &RowLayout, top: f32, m: &Model, geo: &Geo, side: Side, no: u32, cell: Rect, row: usize) {
     let _ = (cx, row);
-    let id = Id::new((view_id, "gutter", side as u8, no));
+    let id = Id::unique((view_id, "gutter", side as u8, no));
     let resp = ui.interact(cell, id, Sense::click_and_drag());
     let label = match (geo.gutter, side) {
         (Gutter::Single, _) => format!("Line {no}"),
@@ -1087,7 +1087,7 @@ fn gutter_hit(ui: &mut Ui, cx: &mut Cx<'_>, view_id: Id, sel: &mut Option<Sel>, 
     };
     resp.widget_info({
         let l = label.clone();
-        move || WidgetInfo::labeled(WidgetType::Button, true, l.clone())
+        move || WidgetInfo::labeled(Role::Button, true, l.clone())
     });
     let shift = ui.input(|i| i.modifiers.shift);
     if resp.clicked() || resp.drag_started() {

@@ -719,7 +719,7 @@ fn find_theme<'a>(_kind: ThemeKind, id: &str, addons: &'a [csm_engine::addons::A
 }
 
 fn tokens_id() -> egui::Id {
-    egui::Id::new("csm-theme-tokens")
+    egui::Id::unique("csm-theme-tokens")
 }
 
 /// Gaps (the mock-up's `--g1 … --g7`).
@@ -1076,7 +1076,7 @@ pub fn mono(size: f32) -> FontId {
 struct InstalledFont(UiFont, u16);
 
 fn installed_font_id() -> egui::Id {
-    egui::Id::new("csm-theme-ui-font")
+    egui::Id::unique("csm-theme-ui-font")
 }
 
 /// Figtree (three weights) and JetBrains Mono, with egui's default fonts behind them for
@@ -1162,7 +1162,7 @@ fn apply_tokens(ctx: &egui::Context, t: Tokens, corner_percent: u16) {
     v.window_stroke = Stroke::new(size::HAIRLINE, t.surface1);
     v.extreme_bg_color = t.field;
     v.faint_bg_color = t.mantle;
-    v.code_bg_color = t.crust;
+    v.code.bg_color = t.crust;
     v.override_text_color = Some(t.fg);
     v.hyperlink_color = t.blue;
     v.warn_fg_color = t.peach;
@@ -1174,7 +1174,8 @@ fn apply_tokens(ctx: &egui::Context, t: Tokens, corner_percent: u16) {
     v.text_edit_bg_color = Some(t.field);
     v.selection.bg_fill = Tokens::tint(t.blue, 0.32);
     v.selection.stroke = Stroke::new(size::HAIRLINE, t.blue);
-    v.striped = false;
+    v.grid.striped = false;
+    v.table.striped = false;
     let w = &mut v.widgets;
     w.noninteractive.bg_fill = t.pop;
     w.noninteractive.weak_bg_fill = t.pop;

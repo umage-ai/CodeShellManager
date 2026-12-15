@@ -26,7 +26,7 @@ fn rows(h: &Harness<'static, csm_ui::CsmApp>) -> Vec<String> {
 
 /// Gives the keyboard focus to the session row `id`, as Tab or the arrows would.
 fn focus_row(h: &mut Harness<'static, csm_ui::CsmApp>, id: &str) {
-    h.ctx.memory_mut(|m| m.request_focus(Id::new(("session-row", id.to_owned()))));
+    h.ctx.memory_mut(|m| m.request_focus(Id::unique(("session-row", id.to_owned()))));
     settle(h);
 }
 
@@ -46,19 +46,19 @@ fn arrows_move_the_focus_down_and_up_the_session_rows_and_stop_at_the_ends() {
     focus_row(&mut h, &ids[0]);
     h.key_press(Key::ArrowDown);
     settle(&mut h);
-    assert_eq!(focused(&h), Some(Id::new(("session-row", ids[1].clone()))), "Down moves to the next row");
+    assert_eq!(focused(&h), Some(Id::unique(("session-row", ids[1].clone()))), "Down moves to the next row");
     h.key_press(Key::ArrowUp);
     settle(&mut h);
-    assert_eq!(focused(&h), Some(Id::new(("session-row", ids[0].clone()))), "Up moves back");
+    assert_eq!(focused(&h), Some(Id::unique(("session-row", ids[0].clone()))), "Up moves back");
     h.key_press(Key::ArrowUp);
     settle(&mut h);
-    assert_eq!(focused(&h), Some(Id::new(("session-row", ids[0].clone()))), "Up on the first row stays on it");
+    assert_eq!(focused(&h), Some(Id::unique(("session-row", ids[0].clone()))), "Up on the first row stays on it");
     h.key_press(Key::End);
     settle(&mut h);
-    assert_eq!(focused(&h), Some(Id::new(("session-row", ids.last().unwrap().clone()))), "End goes to the last row");
+    assert_eq!(focused(&h), Some(Id::unique(("session-row", ids.last().unwrap().clone()))), "End goes to the last row");
     h.key_press(Key::Home);
     settle(&mut h);
-    assert_eq!(focused(&h), Some(Id::new(("session-row", ids[0].clone()))), "Home goes to the first row");
+    assert_eq!(focused(&h), Some(Id::unique(("session-row", ids[0].clone()))), "Home goes to the first row");
 }
 
 #[test]
@@ -81,7 +81,7 @@ fn shift_arrow_extends_the_selection_to_the_row_the_focus_lands_on() {
     focus_row(&mut h, &ids[0]);
     h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowDown);
     settle(&mut h);
-    assert_eq!(focused(&h), Some(Id::new(("session-row", ids[1].clone()))), "Shift+Down still moves the focus");
+    assert_eq!(focused(&h), Some(Id::unique(("session-row", ids[1].clone()))), "Shift+Down still moves the focus");
     assert!(h.state().ui.selection.contains(&ids[1]), "and selects the row it lands on");
 }
 
@@ -105,8 +105,8 @@ fn f2_renames_the_focused_row_and_not_the_active_session() {
 fn the_rail_tabs_move_the_focus_along_the_rail() {
     let mut h = h();
     let group = h.state().model.groups.first().map(|g| g.id.clone()).expect("the demo has a group");
-    let all = Id::new(("rail-tab", Scope::All.key()));
-    let first_group = Id::new(("rail-tab", Scope::Group(group).key()));
+    let all = Id::unique(("rail-tab", Scope::All.key()));
+    let first_group = Id::unique(("rail-tab", Scope::Group(group).key()));
     h.ctx.memory_mut(|m| m.request_focus(all));
     settle(&mut h);
     h.key_press(Key::ArrowDown);
@@ -127,11 +127,11 @@ fn the_inbox_rows_move_with_the_arrows() {
     if needs.len() < 2 {
         return;
     }
-    h.ctx.memory_mut(|m| m.request_focus(Id::new(("inbox-row", needs[0].clone()))));
+    h.ctx.memory_mut(|m| m.request_focus(Id::unique(("inbox-row", needs[0].clone()))));
     settle(&mut h);
     h.key_press(Key::ArrowDown);
     settle(&mut h);
-    assert_eq!(focused(&h), Some(Id::new(("inbox-row", needs[1].clone()))), "Down moves to the next inbox row");
+    assert_eq!(focused(&h), Some(Id::unique(("inbox-row", needs[1].clone()))), "Down moves to the next inbox row");
 }
 
 #[test]
