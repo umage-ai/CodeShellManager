@@ -123,7 +123,7 @@ fn gauge(ui: &mut Ui, ratio: f64, level: FillLevel) {
     p.rect_filled(fill, rr, level_color(&t, level));
     p.vline(x_at(cu::CRITICAL_RATIO), rect.y_range(), Stroke::new(size::HAIRLINE, t.red));
     let label = format!("Context fill {:.0}%", ratio * 100.0);
-    resp.widget_info(move || egui::WidgetInfo::labeled(egui::WidgetType::ProgressIndicator, true, label.clone()));
+    resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, label.clone()));
 }
 
 fn kv(ui: &mut Ui, key: &str, value: &str, detail: &str) {

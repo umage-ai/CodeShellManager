@@ -38,7 +38,7 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     let stripe = Rect::from_center_size(pos2(head.min.x + space::MD + size::STRIPE / 2.0, cy), vec2(size::STRIPE, space::LG));
     ui.painter().rect_filled(stripe, CornerRadius::same(radius::sm() / 2), t.accent(s.accent));
     let close = Rect::from_center_size(pos2(head.max.x - space::SM - size::CONTROL_SM / 2.0, cy), Vec2::splat(size::CONTROL_SM));
-    if widgets::icon_button_at(ui, close, Id::new("insp-close"), "panelRClose", false, "Hide the inspector  Ctrl+I").clicked() {
+    if widgets::icon_button_at(ui, close, Id::unique("insp-close"), "panelRClose", false, "Hide the inspector  Ctrl+I").clicked() {
         actions.push(Action::Tool("inspector_show", json!({"tab": "hidden"})));
     }
     let label = s.status_text();
@@ -60,8 +60,8 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     ui.painter().hline(tabs.x_range(), tabs.max.y - size::HAIRLINE / 2.0, Stroke::new(size::HAIRLINE, t.surface0));
     let mut x = tabs.min.x + space::SM;
     // The arrow keys move along the tablist; Enter or Space selects the focused tab (a click).
-    let order: Vec<Id> = shown.iter().map(|tb| Id::new(("insp-tab", tb.id()))).collect();
-    let shown_tab = Id::new(("insp-tab", tab.id()));
+    let order: Vec<Id> = shown.iter().map(|tb| Id::unique(("insp-tab", tb.id()))).collect();
+    let shown_tab = Id::unique(("insp-tab", tab.id()));
     app.ui.region_items.extend(order.iter().map(|id| (crate::focus::FocusRegion::Inspector, *id, *id == shown_tab)));
     for id in &order {
         if crate::list_keys::move_from(ui.ctx(), *id, &order, crate::list_keys::Axis::Horizontal).is_some() {
@@ -77,7 +77,7 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         let w = if labelled { full_w(tb) } else { icon::MD + space::LG };
         let r = Rect::from_min_size(pos2(x, tabs.min.y), vec2(w, tabs.height()));
         x += w + space::XXS;
-        let resp = ui.interact(r, Id::new(("insp-tab", tb.id())), Sense::click());
+        let resp = ui.interact(r, Id::unique(("insp-tab", tb.id())), Sense::click());
         if resp.has_focus() {
             widgets::focus_ring(ui, r, radius::md());
         }
@@ -91,7 +91,7 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         if on {
             ui.painter().hline(r.x_range(), r.max.y - size::HAIRLINE, Stroke::new(size::RING, t.blue));
         }
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Inspector: {}", tb.label())));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Inspector: {}", tb.label())));
         let resp = if labelled { resp } else { resp.on_hover_text(tb.label()) };
         if resp.clicked() && !on {
             actions.push(Action::Tool("inspector_show", json!({"tab": tb.id()})));
@@ -168,14 +168,14 @@ fn notes(ui: &mut Ui, app: &mut CsmApp, s: &SessionView, actions: &mut Vec<Actio
             ui.add_sized(
                 vec2(ui.available_width(), h.max(size::CONTROL_LG * 3.0)),
                 egui::TextEdit::multiline(&mut buf)
-                    .id(Id::new(("notes", folder.clone())))
+                    .id(Id::unique(("notes", folder.clone())))
                     .frame(egui::Frame::NONE)
                     .font(theme::mono(text::SMALL))
                     .desired_rows(12),
             )
         })
         .inner;
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Notes for this folder"));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Notes for this folder"));
     if resp.changed() {
         last = now;
         ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(NOTE_DEBOUNCE_S));

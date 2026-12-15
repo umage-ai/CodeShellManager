@@ -701,7 +701,7 @@ fn menu_area(
         + space::SM;
     // The height the menu had last frame (its content, measured below) is the better guess; the estimate
     // is for the first frame only.
-    let height_key = Id::new(("menu-height", id));
+    let height_key = Id::unique(("menu-height", id));
     let last_h = ctx.data(|d| d.get_temp::<f32>(height_key)).unwrap_or(0.0);
     let guess_h = if last_h > 0.0 { last_h } else { est_h };
     let mut pos = at;
@@ -830,7 +830,7 @@ fn ask_worktrees(ctx: &egui::Context, app: &mut CsmApp, menu: &Menu, session: &s
     if app.ui.submenu.as_deref() != Some(SIBLING_WORKTREE) || !app.model.session(session).is_some_and(in_repo) {
         return;
     }
-    let key = Id::new("menu-worktrees-asked");
+    let key = Id::unique("menu-worktrees-asked");
     let tag = format!("{menu:?}");
     if ctx.data(|d| d.get_temp::<String>(key)).as_deref() == Some(tag.as_str()) {
         return;
@@ -1046,7 +1046,7 @@ fn sort_label(e: &Entry) -> &str {
 /// else under the title bar at the left (F10).
 pub fn main_menu_at(ctx: &egui::Context) -> Pos2 {
     let screen = ctx.content_rect();
-    match ctx.data(|d| d.get_temp::<Rect>(Id::new(crate::app::MAIN_ANCHOR))) {
+    match ctx.data(|d| d.get_temp::<Rect>(Id::unique(crate::app::MAIN_ANCHOR))) {
         Some(r) => pos2((r.max.x - size::MENU_W).max(screen.min.x), r.max.y + space::XS),
         None => screen.min + vec2(space::MD, size::TITLE_BAR),
     }
@@ -1194,7 +1194,7 @@ pub fn drop_plain_keys(ctx: &egui::Context) {
 
 /// The temporary flag that a menu key was pressed this frame (`menu_keys` sets it, the menus read it).
 fn menu_keys_id() -> Id {
-    Id::new("menu-keys-pressed")
+    Id::unique("menu-keys-pressed")
 }
 
 /// The open menu's keys, when it reads them (every list menu and the Recent menu; the grid does
@@ -1311,7 +1311,7 @@ fn intercept_quick_groups(app: &mut CsmApp, actions: &mut Vec<Action>) {
 pub fn show(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) {
     let Some(menu) = app.ui.menu.clone() else {
         // Closed: the next opening reads the worktrees again.
-        ctx.data_mut(|d| d.remove_temp::<String>(Id::new("menu-worktrees-asked")));
+        ctx.data_mut(|d| d.remove_temp::<String>(Id::unique("menu-worktrees-asked")));
         return;
     };
     if let Menu::Pane { session, .. } | Menu::Row { session, .. } = &menu {
@@ -1321,17 +1321,17 @@ pub fn show(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) {
         Menu::Grid { at } => vec![grid_popover(ctx, app, *at, actions)],
         Menu::Recent { at } => {
             let mut v = vec![crate::screens::recent::popup(ctx, app, *at, actions)];
-            v.extend(ctx.data(|d| d.get_temp::<Rect>(Id::new(crate::app::RECENT_ANCHOR).with("button"))));
+            v.extend(ctx.data(|d| d.get_temp::<Rect>(Id::unique(crate::app::RECENT_ANCHOR).with("button"))));
             v
         }
         _ => {
             let mut v = match listing(app, &menu) {
-                Some(l) => menu_area(ctx, app, Id::new(l.id), l.at, &l.entries, 0, false, actions),
+                Some(l) => menu_area(ctx, app, Id::unique(l.id), l.at, &l.entries, 0, false, actions),
                 None => Vec::new(),
             };
             // The title bar's button is not "outside" the main menu (see `MAIN_ANCHOR`).
             if matches!(menu, Menu::Main { .. }) {
-                v.extend(ctx.data(|d| d.get_temp::<Rect>(Id::new(crate::app::MAIN_ANCHOR))));
+                v.extend(ctx.data(|d| d.get_temp::<Rect>(Id::unique(crate::app::MAIN_ANCHOR))));
             }
             v
         }
@@ -1356,8 +1356,8 @@ fn grid_tile(ui: &mut egui::Ui, t: &Tokens, tile: Option<GridPreset>, on: bool, 
     // Interacted after the tile, so it sits on top and takes its own clicks.
     let forget = tile.filter(|_| forgettable).map(|g| {
         let x = Rect::from_min_size(pos2(rect.max.x - icon::LG - space::XXS, rect.min.y + space::XXS), Vec2::splat(icon::LG));
-        let f = ui.interact(x, ui.id().with(("grid-forget", g.cols, g.rows)), Sense::click());
-        f.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Forget grid {}", g.label())));
+        let f = ui.interact(x, ui.scope_id().with(("grid-forget", g.cols, g.rows)), Sense::click());
+        f.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Forget grid {}", g.label())));
         (x, f)
     });
     let hovered = r.hovered() || forget.as_ref().is_some_and(|(_, f)| f.hovered());
@@ -1398,7 +1398,7 @@ fn grid_tile(ui: &mut egui::Ui, t: &Tokens, tile: Option<GridPreset>, on: bool, 
         theme::regular(text::CAPTION),
         if on { t.fg } else { t.fg2 },
     );
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Grid {label}")));
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Grid {label}")));
     let forget = forget.map(|(x, f)| {
         if hovered {
             let over = f.hovered();
@@ -1414,7 +1414,7 @@ fn grid_popover(ctx: &egui::Context, app: &mut CsmApp, at: Pos2, actions: &mut V
     let t = Tokens::get(ctx);
     let scope = app.model.pane_scope();
     let lay = app.model.layout(&scope);
-    let resp = egui::Area::new(Id::new("grid-pop")).order(Order::Foreground).fixed_pos(at).show(ctx, |ui| {
+    let resp = egui::Area::new(Id::unique("grid-pop")).order(Order::Foreground).fixed_pos(at).show(ctx, |ui| {
         widgets::pop_frame(&t).inner_margin(egui::Margin::same(space::SM as i8)).show(ui, |ui| {
             let caption = |ui: &mut egui::Ui, s: &str| {
                 ui.label(egui::RichText::new(s).font(theme::regular(text::CAPTION)).color(t.muted));
@@ -1464,7 +1464,7 @@ fn grid_popover(ctx: &egui::Context, app: &mut CsmApp, at: Pos2, actions: &mut V
             }
             if app.ui.submenu.as_deref() == Some("custom-grid") {
                 ui.add_space(space::XS);
-                let key = Id::new("custom-grid-size");
+                let key = Id::unique("custom-grid-size");
                 let (mut c, mut r): (u8, u8) = ui.data(|d| d.get_temp(key)).unwrap_or((lay.grid.cols, lay.grid.rows));
                 ui.horizontal(|ui| {
                     ui.label("Columns");

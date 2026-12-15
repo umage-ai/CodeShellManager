@@ -472,7 +472,7 @@ pub fn indicator(ui: &Ui, app: &CsmApp, left: f32, right: f32, cy: f32, actions:
         return;
     }
     let rect = Rect::from_min_size(pos2(left, cy - size::CONTROL_SM / 2.0), vec2(width, size::CONTROL_SM));
-    let resp = ui.interact(rect, ui.id().with("tb-remote"), Sense::click());
+    let resp = ui.interact(rect, ui.scope_id().with("tb-remote"), Sense::click());
     let fill = Tokens::tint(color, if resp.hovered() { alpha::PILL * 2.0 } else { alpha::PILL });
     ui.painter().rect(rect, CornerRadius::same(radius::pill()), fill, Stroke::new(size::HAIRLINE, Tokens::tint(color, alpha::GAUGE_BAND)), egui::StrokeKind::Inside);
     let dot_c = pos2(rect.min.x + pad + dot / 2.0, rect.center().y);
@@ -483,7 +483,7 @@ pub fn indicator(ui: &Ui, app: &CsmApp, left: f32, right: f32, cy: f32, actions:
     let label = format!("Remote access: {}", p.label);
     resp.widget_info({
         let label = label.clone();
-        move || egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label.clone())
+        move || egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone())
     });
     if resp.on_hover_text(format!("{} \u{2014} click for devices and to turn it off", p.label)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
         actions.push(Action::OpenRemoteAccess);
@@ -637,22 +637,22 @@ fn relay_fields(ui: &mut Ui, app: &mut CsmApp, save: &mut bool, cancel: &mut boo
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new("Address").font(theme::regular(text::BODY)).color(t.fg));
         let edit = egui::TextEdit::singleline(&mut app.ui.remote.relay_form.url)
-            .id(Id::new("remote-relay-url"))
+            .id(Id::unique("remote-relay-url"))
             .hint_text(egui::RichText::new("wss://relay.example").color(t.faint))
             .font(theme::mono(text::MONO))
             .desired_width(size::FIELD_W);
-        ui.add(edit).widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Relay address"));
+        ui.add(edit).widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Relay address"));
     });
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new("Enrolment token").font(theme::regular(text::BODY)).color(t.fg));
         let hint = if saved_token { "saved: leave empty to keep it" } else { "only if the relay asks for one" };
         let edit = egui::TextEdit::singleline(&mut app.ui.remote.relay_form.token.0)
-            .id(Id::new("remote-relay-token"))
+            .id(Id::unique("remote-relay-token"))
             .password(true)
             .hint_text(egui::RichText::new(hint).color(t.faint))
             .font(theme::mono(text::MONO))
             .desired_width(size::FIELD_W);
-        ui.add(edit).widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Relay enrolment token"));
+        ui.add(edit).widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Relay enrolment token"));
     });
     caption(ui, "The token is kept in the OS keychain, never in a file. Leave it empty to keep the saved token for the same address.");
     ui.horizontal(|ui| {
@@ -766,12 +766,12 @@ fn setup_card(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                     ui.label(egui::RichText::new("Port").font(theme::regular(text::BODY)).color(t.fg));
                     let mut buf = setup.port.clone();
                     let edit = egui::TextEdit::singleline(&mut buf)
-                        .id(Id::new("remote-port"))
+                        .id(Id::unique("remote-port"))
                         .hint_text(egui::RichText::new(DEFAULT_PORT.to_string()).color(t.faint))
                         .font(theme::mono(text::MONO))
                         .desired_width(size::DATE_FIELD_W);
                     let r = ui.add(edit);
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Remote access port"));
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Remote access port"));
                     next.port = buf;
                     if port.is_none() {
                         ui.label(egui::RichText::new("A port from 1 to 65535").font(theme::regular(text::CAPTION)).color(t.red));
@@ -786,12 +786,12 @@ fn setup_card(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                         ui.label(egui::RichText::new("Other address").font(theme::regular(text::BODY)).color(t.fg));
                         let mut buf = setup.manual.clone();
                         let edit = egui::TextEdit::singleline(&mut buf)
-                            .id(Id::new("remote-manual"))
+                            .id(Id::unique("remote-manual"))
                             .hint_text(egui::RichText::new("a tunnel that is not up yet").color(t.faint))
                             .font(theme::mono(text::MONO))
                             .desired_width(size::FIELD_W / 2.0);
                         let r = ui.add(edit);
-                        r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Other address to listen on"));
+                        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Other address to listen on"));
                         next.manual = buf;
                     });
                     if widgets::toggle(
@@ -886,7 +886,7 @@ fn iface_row(ui: &mut Ui, i: &IfaceView, on: bool) -> egui::Response {
         ui.painter().text(chip.center(), Align2::CENTER_CENTER, tag, theme::medium(text::TINY), color);
     }
     let label = format!("Address: {} ({})", i.address, i.name);
-    resp.widget_info(move || egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, on, label.clone()));
+    resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, label.clone()));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -909,7 +909,7 @@ fn pairing_card(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                     .font(theme::mono(text::DISPLAY))
                     .color(t.yellow),
             )
-            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "Check code"));
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, "Check code"));
             caption(ui, "Allow only if the other screen shows the same four digits. At Full access a paired device can type into your sessions, like an SSH key to this machine.");
             const LEVELS: [(&str, &str); 3] = [("Full", "full"), ("Operator", "operator"), ("Viewer", "viewer")];
             let names: Vec<&str> = LEVELS.iter().map(|l| l.0).collect();
@@ -920,7 +920,7 @@ fn pairing_card(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
             caption(ui, "Viewer: only watches. Operator: watches and types into a session's terminal. Full: also runs the tools that change things (start sessions, upload files, change settings).");
             let mut trust = app.ui.remote.trust_new;
             let tr = ui.checkbox(&mut trust, "Trust this device (no prompts)");
-            tr.widget_info(move || egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, trust, "Trust this device (no prompts)"));
+            tr.widget_info(move || egui::WidgetInfo::selected(egui::Role::CheckBox, true, trust, "Trust this device (no prompts)"));
             app.ui.remote.trust_new = trust;
             caption(ui, "Trusted: it can type into your sessions and start programs without asking you here. Not trusted: each of those waits for your approval on this screen. Anyone who can use that device's user account can use its key.");
             ui.horizontal(|ui| {
@@ -1002,7 +1002,7 @@ pub(crate) fn paint_qr(ui: &mut Ui, t: &Tokens, n: usize, side: f32, dark: impl 
             p.rect_filled(Rect::from_min_size(origin + vec2((start as f32) * cell, y as f32 * cell), vec2((x - start) as f32 * cell, cell)), 0.0, ink);
         }
     }
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Image, true, label));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, label));
 }
 
 fn devices_card(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
@@ -1063,7 +1063,7 @@ fn devices_card(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
             let mut trusted = d.trusted;
             let tr = ui.scope_builder(egui::UiBuilder::new().max_rect(tb).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| ui.checkbox(&mut trusted, "Trusted")).inner;
             let tlabel = format!("Trust {} (no prompts)", d.name);
-            tr.widget_info(move || egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, trusted, tlabel.clone()));
+            tr.widget_info(move || egui::WidgetInfo::selected(egui::Role::CheckBox, true, trusted, tlabel.clone()));
             if tr.changed() {
                 actions.push(Action::Tool("peer_device_trust", json!({"device_id": d.id, "trusted": trusted})));
             }
@@ -1073,7 +1073,7 @@ fn devices_card(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                 })
                 .inner;
             let label = format!("Revoke {}", d.name);
-            resp.widget_info(move || egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label.clone()));
+            resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
             if resp.clicked() {
                 actions.push(Action::Tool("peer_device_revoke", json!({"id": d.id})));
             }

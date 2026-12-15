@@ -63,7 +63,7 @@ pub fn show(ui: &mut Ui, app: &CsmApp, actions: &mut Vec<Action>) {
     // Only where a tray icon exists to show it again (not on Linux, not if the OS refused one).
     if minimized && app.background.tray_available {
         let to_tray = app.ui.settings.bool("StartMinimizedToTray").unwrap_or(false);
-        ui.indent(Id::new("start-minimized-to-tray"), |ui| {
+        ui.indent(Id::unique("start-minimized-to-tray"), |ui| {
             let hint = "Only the tray icon shows; click it to open the window. Off: minimized to the taskbar.";
             if widgets::toggle(ui, to_tray, "Start in the tray (notification area)", Some(hint)).clicked() {
                 actions.push(Action::Tool("settings_set", json!({"key": "StartMinimizedToTray", "value": !to_tray})));

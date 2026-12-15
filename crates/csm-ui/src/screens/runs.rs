@@ -35,11 +35,11 @@ pub struct EditRow {
 }
 
 fn editor_id(session: &str) -> Id {
-    Id::new(("runs-editor", session.to_string()))
+    Id::unique(("runs-editor", session.to_string()))
 }
 
 fn selected_id(session: &str) -> Id {
-    Id::new(("runs-selected", session.to_string()))
+    Id::unique(("runs-selected", session.to_string()))
 }
 
 /// Selects a run in the Runs tab (shows its output).
@@ -220,14 +220,14 @@ fn run_row(ui: &mut Ui, t: &Tokens, s: &SessionView, r: &RunView, on: bool, acti
     } else if resp.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(radius::md()), t.row_hover);
     }
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Run command: {}", r.label)));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Run command: {}", r.label)));
     let running = r.state == RunState::Running;
     let b = Rect::from_min_size(pos2(rect.min.x + space::SM, rect.min.y + space::SM - space::XXS), Vec2::splat(size::CONTROL_SM));
     let tip = if running { "Stop" } else { "Run" };
     if widgets::icon_button_at(
         ui,
         b,
-        Id::new(("run-btn", s.id.clone(), r.id.clone())),
+        Id::unique(("run-btn", s.id.clone(), r.id.clone())),
         if running { "stop" } else { "play" },
         false,
         &format!("{tip} {}", r.label),
@@ -287,7 +287,7 @@ fn output(ui: &mut Ui, app: &mut CsmApp, t: &Tokens, s: &SessionView, r: &RunVie
     // Shared, not copied: the tail is up to 64 KB and is drawn every frame.
     let text: std::sync::Arc<str> = match app.backend.run_output(&s.id, &r.id) {
         Some(h) => {
-            let key = Id::new(("runs-output", s.id.clone(), r.id.clone()));
+            let key = Id::unique(("runs-output", s.id.clone(), r.id.clone()));
             let cached: Option<(u64, std::sync::Arc<str>)> = ui.ctx().data(|d| d.get_temp(key));
             match cached {
                 Some((g, txt)) if g == h.generation() => txt,
@@ -420,7 +420,7 @@ fn editor(ui: &mut Ui, s: &SessionView, mut rows: Vec<EditRow>, actions: &mut Ve
                                 .desired_width(
                                     (ui.available_width() - (size::CONTROL_SM + ui.spacing().item_spacing.x) * 4.0).max(size::CONTROL_LG * 2.0),
                                 )
-                                .id(Id::new(("run-label", s.id.clone(), i))),
+                                .id(Id::unique(("run-label", s.id.clone(), i))),
                         );
                         if ui.add_enabled(i > 0, egui::Button::new("↑").small()).on_hover_text("Move up").clicked() {
                             swap = Some((i, i.saturating_sub(1)));
@@ -429,7 +429,7 @@ fn editor(ui: &mut Ui, s: &SessionView, mut rows: Vec<EditRow>, actions: &mut Ve
                             swap = Some((i, i + 1));
                         }
                         let (del, _) = ui.allocate_exact_size(Vec2::splat(size::CONTROL_SM), Sense::hover());
-                        if widgets::icon_button_at(ui, del, Id::new(("run-del", s.id.clone(), i)), "trash", false, "Delete").clicked() {
+                        if widgets::icon_button_at(ui, del, Id::unique(("run-del", s.id.clone(), i)), "trash", false, "Delete").clicked() {
                             remove = Some(i);
                         }
                     });
@@ -438,11 +438,12 @@ fn editor(ui: &mut Ui, s: &SessionView, mut rows: Vec<EditRow>, actions: &mut Ve
                             .hint_text("Command line, e.g. npm run dev")
                             .font(theme::mono(text::MONO))
                             .desired_width(f32::INFINITY)
-                            .id(Id::new(("run-cmd", s.id.clone(), i))),
+                            .id(Id::unique(("run-cmd", s.id.clone(), i))),
                     );
                     ui.horizontal(|ui| {
-                        egui::ComboBox::from_id_salt(("run-mode", s.id.clone(), i))
-                            .selected_text(if r.powershell { "PowerShell" } else { "Process" })
+                        let mode = if r.powershell { "PowerShell" } else { "Process" };
+                        let pick = egui::ComboBox::from_id_salt(("run-mode", s.id.clone(), i))
+                            .selected_text(mode)
                             .show_ui(ui, |ui| {
                                 ui.selectable_value(&mut r.powershell, false, "Process")
                                     .on_hover_text("cmd /c on Windows, the login shell elsewhere");
@@ -452,11 +453,12 @@ fn editor(ui: &mut Ui, s: &SessionView, mut rows: Vec<EditRow>, actions: &mut Ve
                                     "pwsh: pipes, $env:, cmdlets. Without PowerShell installed, the login shell runs it."
                                 });
                             });
+                        pick.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, format!("Runs with: {mode}")));
                         ui.add(
                             egui::TextEdit::singleline(&mut r.post_run_url)
                                 .hint_text("URL, opened once the server listens (or after success): http://localhost:5173")
                                 .desired_width(f32::INFINITY)
-                                .id(Id::new(("run-url", s.id.clone(), i))),
+                                .id(Id::unique(("run-url", s.id.clone(), i))),
                         )
                         .on_hover_text(URL_HELP);
                     });

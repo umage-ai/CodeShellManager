@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 
 use csm_core::addons::screen::{FileEntry, FileRow, Kind, ScreenEvent, ScreenTree, file_rows, reveal};
 use csm_engine::{ScreenInfo, ScreenPhase};
-use egui::{Align2, CornerRadius, Id, Rect, Sense, Stroke, Ui, UiBuilder, ViewportBuilder, ViewportId, WidgetInfo, WidgetType, pos2, vec2};
+use egui::{Align2, CornerRadius, Id, Rect, Sense, Stroke, Ui, UiBuilder, ViewportBuilder, ViewportId, WidgetInfo, Role, pos2, vec2};
 use serde_json::{Value, json};
 
 use crate::app::{Action, CsmApp};
@@ -161,7 +161,7 @@ impl Cx<'_> {
     }
 }
 
-fn named(resp: &egui::Response, ty: WidgetType, label: impl Into<String>) {
+fn named(resp: &egui::Response, ty: Role, label: impl Into<String>) {
     let l = label.into();
     resp.widget_info(move || WidgetInfo::labeled(ty, true, l.clone()));
 }
@@ -195,7 +195,7 @@ pub fn strip(ui: &mut Ui, rect: Rect, infos: &[ScreenInfo], active: Option<&str>
     let mut x = rect.min.x + space::SM;
     let tab_h = size::CONTROL;
     // The tabs in order (Sessions, then each open screen): the arrow keys move along them.
-    let order: Vec<Id> = std::iter::once(Id::new("view-sessions")).chain(infos.iter().map(|i| Id::new(("view-screen", &i.instance)))).collect();
+    let order: Vec<Id> = std::iter::once(Id::unique("view-sessions")).chain(infos.iter().map(|i| Id::unique(("view-screen", &i.instance)))).collect();
     for id in &order {
         if crate::list_keys::move_from(ui.ctx(), *id, &order, crate::list_keys::Axis::Horizontal).is_some() {
             break;
@@ -235,20 +235,20 @@ pub fn strip(ui: &mut Ui, rect: Rect, infos: &[ScreenInfo], active: Option<&str>
                 ui.painter().rect_filled(cr, CornerRadius::same(radius::sm()), t.hover);
             }
             icons::paint(ui, cr, "x", icon::SM, if c.hovered() { t.fg } else { t.muted });
-            named(&c, WidgetType::Button, format!("Close {label}"));
+            named(&c, Role::Button, format!("Close {label}"));
             close_resp = Some(c.on_hover_cursor(egui::CursorIcon::PointingHand));
         }
         let tip = if popped { format!("{label} is in its own window. Click to dock it back.") } else { label.to_owned() };
         resp.widget_info({
             let n = name;
-            move || WidgetInfo::selected(WidgetType::RadioButton, true, on, n.clone())
+            move || WidgetInfo::selected(Role::RadioButton, true, on, n.clone())
         });
         if resp.has_focus() {
             widgets::focus_ring(ui, r, radius::md());
         }
         (resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip), close_resp)
     };
-    let (sessions, _) = tab(ui, &mut x, Id::new("view-sessions"), "Sessions", None, false, false, active.is_none(), false, "View: Sessions".into());
+    let (sessions, _) = tab(ui, &mut x, Id::unique("view-sessions"), "Sessions", None, false, false, active.is_none(), false, "View: Sessions".into());
     if sessions.clicked() {
         actions.push(Action::ScreenFocus(None));
     }
@@ -256,7 +256,7 @@ pub fn strip(ui: &mut Ui, rect: Rect, infos: &[ScreenInfo], active: Option<&str>
         let on = active == Some(i.instance.as_str()) && !i.popped_out;
         let ic = Some(i.icon.as_str()).filter(|n| !n.is_empty() && icons::exists(n));
         let title = tab_title(i);
-        let (resp, close) = tab(ui, &mut x, Id::new(("view-screen", &i.instance)), &title, ic, true, true, on, i.popped_out, format!("View: {title}"));
+        let (resp, close) = tab(ui, &mut x, Id::unique(("view-screen", &i.instance)), &title, ic, true, true, on, i.popped_out, format!("View: {title}"));
         if close.is_some_and(|c| c.clicked()) {
             actions.push(Action::Tool("screen_close", json!({"instance": i.instance})));
         } else if resp.clicked() {
@@ -278,8 +278,8 @@ pub fn show(ui: &mut Ui, rect: Rect, info: &ScreenInfo, tree: Option<&Arc<Screen
     let head = Rect::from_min_size(rect.min, vec2(rect.width(), size::PANE_HEADER));
     ui.painter().rect_filled(head, 0.0, t.mantle);
     ui.painter().hline(head.x_range(), head.max.y, Stroke::new(size::HAIRLINE, t.surface0));
-    let frame_resp = ui.interact(head, Id::new(("screen-frame", &info.instance)), Sense::hover());
-    named(&frame_resp, WidgetType::Label, format!("Add-on screen: {} ({})", info.title, info.addon_name));
+    let frame_resp = ui.interact(head, Id::unique(("screen-frame", &info.instance)), Sense::hover());
+    named(&frame_resp, Role::Label, format!("Add-on screen: {} ({})", info.title, info.addon_name));
     let cy = head.center().y;
     let mut x = head.min.x + space::MD;
     if !info.icon.is_empty() && icons::exists(&info.icon) {
@@ -296,7 +296,7 @@ pub fn show(ui: &mut Ui, rect: Rect, info: &ScreenInfo, tree: Option<&Arc<Screen
     let (tool, tip, ic) = if in_window { ("screen_dock", "Dock back into the main window", "dock") } else { ("screen_pop_out", "Pop out into its own window", "tear") };
     let br = Rect::from_center_size(pos2(right - size::CONTROL_SM / 2.0, cy), vec2(size::CONTROL_SM, size::CONTROL_SM));
     right = br.min.x - space::SM;
-    if widgets::icon_button_at(ui, br, Id::new(("screen-pop", &info.instance)), ic, false, tip).clicked() {
+    if widgets::icon_button_at(ui, br, Id::unique(("screen-pop", &info.instance)), ic, false, tip).clicked() {
         actions.push(Action::Tool(tool, json!({"instance": info.instance})));
     }
     let awaiting = st.awaiting.get(&info.instance).is_some_and(|a| a.rev == info.rev && now - a.at > AWAIT_SECS);
@@ -344,8 +344,8 @@ pub fn show(ui: &mut Ui, rect: Rect, info: &ScreenInfo, tree: Option<&Arc<Screen
             }
         }
         widgets::paint_text(ui, pos2(br.min.x + space::MD, br.center().y), Align2::LEFT_CENTER, &msg, theme::medium(text::BODY), t.fg, (bx - br.min.x - space::MD * 2.0).max(0.0));
-        let said = ui.interact(Rect::from_min_max(br.min, pos2(bx.max(br.min.x), br.max.y)), Id::new(("screen-bar", &info.instance)), Sense::hover());
-        named(&said, WidgetType::Label, msg.clone());
+        let said = ui.interact(Rect::from_min_max(br.min, pos2(bx.max(br.min.x), br.max.y)), Id::unique(("screen-bar", &info.instance)), Sense::hover());
+        named(&said, Role::Label, msg.clone());
         body.min.y = br.max.y + size::HAIRLINE;
     }
     let inner = body.shrink(space::MD);
@@ -400,8 +400,8 @@ fn placeholder(ui: &mut Ui, rect: Rect, info: &ScreenInfo, t: &Tokens, actions: 
         icons::request_spinner_repaint(ui);
     }
     ui.painter().text(pos2(c.x, c.y), Align2::CENTER_CENTER, &line, semibold(text::EMPH), t.fg);
-    let said = ui.interact(Rect::from_center_size(c, vec2(rect.width().min(560.0), size::CONTROL_LG)), Id::new(("screen-state", &info.instance)), Sense::hover());
-    named(&said, WidgetType::Label, line.clone());
+    let said = ui.interact(Rect::from_center_size(c, vec2(rect.width().min(560.0), size::CONTROL_LG)), Id::unique(("screen-state", &info.instance)), Sense::hover());
+    named(&said, Role::Label, line.clone());
     if let Some(d) = detail {
         widgets::paint_text(ui, pos2(c.x - rect.width() / 2.0 + space::XL, c.y + space::XL), Align2::LEFT_CENTER, &d, theme::regular(text::BODY), t.muted, rect.width() - space::XL * 2.0);
     }
@@ -497,7 +497,7 @@ struct PopState {
 }
 
 fn pop_state(ctx: &egui::Context) -> Arc<Mutex<PopState>> {
-    ctx.data_mut(|d| d.get_temp_mut_or_insert_with(Id::new("csm-screen-pop"), || Arc::new(Mutex::new(PopState::default()))).clone())
+    ctx.data_mut(|d| d.get_temp_mut_or_insert_with(Id::unique("csm-screen-pop"), || Arc::new(Mutex::new(PopState::default()))).clone())
 }
 
 /// The window an add-on screen pops out into.

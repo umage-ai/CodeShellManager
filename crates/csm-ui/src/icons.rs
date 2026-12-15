@@ -156,7 +156,7 @@ pub fn status(ui: &mut Ui, status: Status, size: f32) -> Response {
     if status == Status::Working {
         request_spinner_repaint(ui);
     }
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, status.label()));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, status.label()));
     resp.on_hover_text(status.label())
 }
 

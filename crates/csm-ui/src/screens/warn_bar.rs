@@ -4,7 +4,7 @@
 //! full disk and goes by itself when the cause is gone. Colours are theme tokens: red for a
 //! warning that data is not being saved, blue for an offer.
 
-use egui::{Rect, Sense, Stroke, Ui, UiBuilder, WidgetInfo, WidgetType, pos2, vec2};
+use egui::{Rect, Sense, Stroke, Ui, UiBuilder, WidgetInfo, Role, pos2, vec2};
 
 use crate::app::Action;
 use crate::model::{WarningButton, WarningRow};
@@ -49,7 +49,7 @@ pub fn show(ui: &mut Ui, rect: Rect, w: &WarningRow, actions: &mut Vec<Action>) 
     ui.painter().with_clip_rect(Rect::from_min_max(pos2(left, rect.min.y), pos2(right.max(left), rect.max.y))).galley(pos2(left, top), galley, t.fg);
     // The whole text is the accessible name, whatever the window's width.
     let text_rect = Rect::from_min_max(pos2(left, rect.min.y), pos2(right.max(left), rect.max.y));
-    let resp = ui.interact(text_rect, ui.id().with(("warn-bar", &w.id)), Sense::hover());
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, w.text.clone()));
+    let resp = ui.interact(text_rect, ui.scope_id().with(("warn-bar", &w.id)), Sense::hover());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, w.text.clone()));
     resp.on_hover_text(&w.text);
 }

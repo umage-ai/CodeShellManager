@@ -76,7 +76,7 @@ fn ui_for(source: Rec, pt: f32, cols: f32, rows: f32) -> (Harness<'static, Ui>, 
     let size = vec2((cols + 0.5) * m.cell_w + 2.0 * pad.x, (rows + 0.5) * m.cell_h + 2.0 * pad.y);
     let state = Ui {
         source,
-        view: TerminalView::new(Id::new("harden")),
+        view: TerminalView::new(Id::unique("harden")),
         renderer,
         rect: egui::Rect::from_min_size(egui::Pos2::ZERO, size),
         open_links: Vec::new(),

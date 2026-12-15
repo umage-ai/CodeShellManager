@@ -18,7 +18,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use egui::{Align2, CornerRadius, CursorIcon, Id, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType, pos2, vec2};
+use egui::{Align2, CornerRadius, CursorIcon, Id, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, Role, pos2, vec2};
 use serde_json::json;
 
 use crate::app::{Action, ConfirmState, Menu};
@@ -235,7 +235,7 @@ type ReadAt = (std::sync::Weak<Mutex<csm_term::Terminal>>, u64);
 pub fn screen_line(ctx: &egui::Context, id: &str, src: &dyn crate::terminal::TerminalSource) -> Option<String> {
     let term = src.terminal()?;
     let cache =
-        ctx.data_mut(|d| d.get_temp_mut_or_insert_with(Id::new("board-screen-lines"), || Arc::new(Mutex::new(ScreenLines::default()))).clone());
+        ctx.data_mut(|d| d.get_temp_mut_or_insert_with(Id::unique("board-screen-lines"), || Arc::new(Mutex::new(ScreenLines::default()))).clone());
     let mut cache = crate::terminal::lock(&cache);
     let known = cache.0.get(id).filter(|((p, _), _)| p.as_ptr() == Arc::as_ptr(&term));
     // The source's lock-free count: unchanged means the same screen, no lock at all.
@@ -263,7 +263,7 @@ pub fn screen_line(ctx: &egui::Context, id: &str, src: &dyn crate::terminal::Ter
 /// More sessions than this in the cache: it starts over (closed sessions are not tracked).
 const SCREEN_LINES_MAX: usize = 512;
 
-fn named(resp: &egui::Response, ty: WidgetType, label: impl Into<String>) {
+fn named(resp: &egui::Response, ty: Role, label: impl Into<String>) {
     let l = label.into();
     resp.widget_info(move || WidgetInfo::labeled(ty, true, l.clone()));
 }
@@ -296,7 +296,7 @@ pub fn show(ui: &mut Ui, area: Rect, model: &UiModel, scope: &Scope, last_line: 
     if let (Some(drag), Some(pos)) = (egui::DragAndDrop::payload::<TaskDrag>(ui.ctx()), ui.ctx().pointer_latest_pos())
         && let Some(task) = model.tasks.iter().find(|x| x.id == drag.0)
     {
-        let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::new("board-drag")));
+        let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::unique("board-drag")));
         let r = Rect::from_min_size(pos + vec2(space::SM, space::SM), vec2(col_w - space::LG, size::BOARD_LINE + space::SM * 2.0));
         painter.rect(r, CornerRadius::same(radius::md()), t.pop, Stroke::new(size::HAIRLINE, t.blue), StrokeKind::Inside);
         let g = ui.ctx().fonts_mut(|f| {
@@ -329,12 +329,12 @@ fn column(
     let cy = head.center().y;
     let lr = ui.painter().text(pos2(head.min.x + space::MD, cy), Align2::LEFT_CENTER, c.label().to_uppercase(), semibold(text::CAPS), t.muted);
     widgets::paint_count(ui, pos2(lr.max.x + space::SM + size::COUNT / 2.0, cy), count, true, size::COUNT);
-    let hr = ui.interact(head, Id::new(("board-col", c.label(), scope.key())), Sense::hover());
-    named(&hr, WidgetType::Label, format!("Board column: {} ({count})", c.label()));
+    let hr = ui.interact(head, Id::unique(("board-col", c.label(), scope.key())), Sense::hover());
+    named(&hr, Role::Label, format!("Board column: {} ({count})", c.label()));
     if c == Column::Backlog {
         let br = Rect::from_center_size(pos2(head.max.x - space::SM - size::CONTROL_SM / 2.0, cy), Vec2::splat(size::CONTROL_SM));
-        let resp = widgets::icon_button_at(ui, br, Id::new(("board-new-task", scope.key())), "plus", false, "New task");
-        named(&resp, WidgetType::Button, "New task");
+        let resp = widgets::icon_button_at(ui, br, Id::unique(("board-new-task", scope.key())), "plus", false, "New task");
+        named(&resp, Role::Button, "New task");
         if resp.clicked() {
             actions.push(Action::NewTaskPrompt { project: default_project(model, scope), assign_to: None });
         }
@@ -395,7 +395,7 @@ fn agent_card(
     let sub = s.subagents.as_deref().map(|r| super::board_agents::rows(r, model.now_ms)).unwrap_or_default();
     let h = size::BOARD_LINE * lines + space::SM * 2.0 + super::board_agents::height(sub.len());
     let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
-    named(&resp, WidgetType::Button, format!("Agent: {}", s.name));
+    named(&resp, Role::Button, format!("Agent: {}", s.name));
     let hover_drop = dragging && resp.dnd_hover_payload::<TaskDrag>().is_some();
     let stroke = if hover_drop {
         Stroke::new(size::RING, t.blue)
@@ -425,8 +425,8 @@ fn agent_card(
         let label = "+ task";
         let bw = widgets::text_width(ui, label, theme::medium(text::CAPTION)) + space::SM * 2.0;
         let br = Rect::from_min_size(pos2(x1 - bw, line(1.0) - size::BOARD_LINE / 2.0), vec2(bw, size::BOARD_LINE));
-        let b = ui.interact(br, Id::new(("board-add-task", s.id.as_str())), Sense::click());
-        named(&b, WidgetType::Button, format!("New task for {}", s.name));
+        let b = ui.interact(br, Id::unique(("board-add-task", s.id.as_str())), Sense::click());
+        named(&b, Role::Button, format!("New task for {}", s.name));
         ui.painter().rect_filled(br, CornerRadius::same(radius::sm()), if b.hovered() { t.row_sel } else { t.field });
         ui.painter().text(br.center(), Align2::CENTER_CENTER, label, theme::medium(text::CAPTION), t.fg2);
         if b.clicked() {
@@ -488,7 +488,7 @@ fn task_card(ui: &mut Ui, w: f32, model: &UiModel, task: &Task, c: Column, actio
     let h = size::BOARD_LINE * 2.0 + space::SM * 2.0 + if review { size::CONTROL_SM + space::XS } else { 0.0 };
     let sense = if task.state == TaskState::Backlog { Sense::click_and_drag() } else { Sense::click() };
     let (rect, resp) = ui.allocate_exact_size(vec2(w, h), sense);
-    named(&resp, WidgetType::Button, format!("Task: {}", task.title));
+    named(&resp, Role::Button, format!("Task: {}", task.title));
     if task.state == TaskState::Backlog {
         resp.dnd_set_drag_payload(TaskDrag(task.id.clone()));
     }
@@ -523,8 +523,8 @@ fn task_card(ui: &mut Ui, w: f32, model: &UiModel, task: &Task, c: Column, actio
             let bw = widgets::text_width(ui, label, theme::medium(text::SMALL)) + space::ROW_X * 2.0;
             let br = Rect::from_min_size(pos2(x, y), vec2(bw, size::CONTROL_SM));
             x = br.max.x + space::XS;
-            let b = ui.interact(br, Id::new((label, task.id.as_str())), Sense::click());
-            named(&b, WidgetType::Button, format!("{label} {}", task.id));
+            let b = ui.interact(br, Id::unique((label, task.id.as_str())), Sense::click());
+            named(&b, Role::Button, format!("{label} {}", task.id));
             let (bg, fg) = if primary { (t.blue, t.on_accent) } else { (if b.hovered() { t.row_sel } else { t.field }, t.fg) };
             ui.painter().rect(br, CornerRadius::same(radius::md()), bg, Stroke::new(size::HAIRLINE, t.surface0), StrokeKind::Inside);
             ui.painter().text(br.center(), Align2::CENTER_CENTER, label, theme::medium(text::SMALL), fg);
@@ -559,10 +559,10 @@ fn task_card(ui: &mut Ui, w: f32, model: &UiModel, task: &Task, c: Column, actio
 /// The asleep sessions, folded into one row under Idle; a click unfolds them (widget state).
 fn asleep_row(ui: &mut Ui, w: f32, asleep: &[&SessionView], scope: &Scope, actions: &mut Vec<Action>) {
     let t = Tokens::get(ui.ctx());
-    let key = Id::new(("board-asleep-open", scope.key()));
+    let key = Id::unique(("board-asleep-open", scope.key()));
     let open = ui.ctx().data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, size::BOARD_LINE + space::SM), Sense::click());
-    named(&resp, WidgetType::Button, format!("{} asleep", asleep.len()));
+    named(&resp, Role::Button, format!("{} asleep", asleep.len()));
     if resp.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(radius::sm()), t.row_hover);
     }
@@ -586,7 +586,7 @@ fn asleep_row(ui: &mut Ui, w: f32, asleep: &[&SessionView], scope: &Scope, actio
     if open {
         for s in asleep {
             let (r, row) = ui.allocate_exact_size(vec2(w, size::BOARD_LINE), Sense::click());
-            named(&row, WidgetType::Button, format!("Agent: {}", s.name));
+            named(&row, Role::Button, format!("Agent: {}", s.name));
             if row.hovered() {
                 ui.painter().rect_filled(r, CornerRadius::same(radius::sm()), t.row_hover);
             }

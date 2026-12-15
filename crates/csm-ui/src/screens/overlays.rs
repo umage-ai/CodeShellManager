@@ -69,12 +69,12 @@ pub fn dialog_controls(app: &CsmApp) -> Option<(Id, Controls)> {
             let buttons = 2 + usize::from(c.also.is_some());
             // A question an agent or a plugin caused has "no" as its default: Enter declines.
             let default = if c.safe_default { buttons - 1 } else { 0 };
-            Some((Id::new(CONFIRM_ID), Controls { field: Field::None, buttons, default: Some(default) }))
+            Some((Id::unique(CONFIRM_ID), Controls { field: Field::None, buttons, default: Some(default) }))
         }
-        Overlay::Busy => Some((Id::new(BUSY_ID), Controls { field: Field::Checkbox, buttons: 2, default: Some(0) })),
-        Overlay::Help => Some((Id::new(HELP_ID), Controls { field: Field::None, buttons: 0, default: None })),
-        Overlay::CloseAsk => Some((Id::new(CLOSE_ID), Controls { field: Field::Checkbox, buttons: 2, default: Some(0) })),
-        Overlay::Prompt => app.ui.prompt.as_ref().map(|_| (Id::new(PROMPT_ID), Controls { field: Field::Text, buttons: 2, default: None })),
+        Overlay::Busy => Some((Id::unique(BUSY_ID), Controls { field: Field::Checkbox, buttons: 2, default: Some(0) })),
+        Overlay::Help => Some((Id::unique(HELP_ID), Controls { field: Field::None, buttons: 0, default: None })),
+        Overlay::CloseAsk => Some((Id::unique(CLOSE_ID), Controls { field: Field::Checkbox, buttons: 2, default: Some(0) })),
+        Overlay::Prompt => app.ui.prompt.as_ref().map(|_| (Id::unique(PROMPT_ID), Controls { field: Field::Text, buttons: 2, default: None })),
         _ => None,
     }
 }
@@ -84,8 +84,8 @@ pub fn dialog_controls(app: &CsmApp) -> Option<(Id, Controls)> {
 pub fn take_keys(ctx: &egui::Context, app: &CsmApp) -> bool {
     let open = dialog_controls(app);
     for id in DIALOG_IDS {
-        if open.as_ref().is_none_or(|(o, _)| *o != Id::new(id)) {
-            dialog_keys::forget(ctx, Id::new(id));
+        if open.as_ref().is_none_or(|(o, _)| *o != Id::unique(id)) {
+            dialog_keys::forget(ctx, Id::unique(id));
         }
     }
     if app.ui.overlay != Overlay::QuickOpen {
@@ -98,7 +98,7 @@ pub fn take_keys(ctx: &egui::Context, app: &CsmApp) -> bool {
 /// Forgets the focus, the presses and the arm timer of every dialog: the next one starts afresh.
 pub fn forget_dialogs(ctx: &egui::Context) {
     for id in DIALOG_IDS {
-        dialog_keys::forget(ctx, Id::new(id));
+        dialog_keys::forget(ctx, Id::unique(id));
     }
 }
 
@@ -106,7 +106,7 @@ pub fn forget_dialogs(ctx: &egui::Context) {
 /// dialog stored earlier must not reach the dialog.
 pub fn clear_presses(ctx: &egui::Context) {
     for id in DIALOG_IDS {
-        dialog_keys::clear_pressed(ctx, Id::new(id));
+        dialog_keys::clear_pressed(ctx, Id::unique(id));
     }
 }
 
@@ -126,7 +126,7 @@ pub fn dialog_button(ui: &mut Ui, id: Id, idx: usize, default: Option<usize>, ki
 
 /// The button a dialog's keys pressed this frame, if any.
 pub fn pressed_button(ctx: &egui::Context, id: &str) -> Option<usize> {
-    match dialog_keys::pressed(ctx, Id::new(id)) {
+    match dialog_keys::pressed(ctx, Id::unique(id)) {
         Some(Pressed::Button(b)) => Some(b),
         _ => None,
     }
@@ -143,14 +143,14 @@ fn confirm_dialog(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Actio
     };
     let t = Tokens::get(ctx);
     scrim(ctx, "confirm-scrim");
-    let id = Id::new(CONFIRM_ID);
+    let id = Id::unique(CONFIRM_ID);
     let no = 1 + usize::from(c.also.is_some());
     let def = if c.safe_default { no } else { 0 };
     let mut picked = pressed_button(ctx, CONFIRM_ID);
     let armed = dialog_keys::armed(ctx, id, arm_delay(app));
     let screen = ctx.content_rect();
     let body_h = size::DIALOG_BODY_H.min((screen.height() - size::PALETTE_TOP * 2.0).max(size::MENU_W));
-    egui::Area::new(Id::new("confirm")).order(Order::Foreground).pivot(Align2::CENTER_CENTER).fixed_pos(screen.center()).show(ctx, |ui| {
+    egui::Area::new(Id::unique("confirm")).order(Order::Foreground).pivot(Align2::CENTER_CENTER).fixed_pos(screen.center()).show(ctx, |ui| {
         widgets::pop_frame(&t).inner_margin(egui::Margin::same((space::LG + space::XS) as i8)).show(ui, |ui| {
             ui.set_width(size::DIALOG_W);
             ui.spacing_mut().item_spacing.y = space::MD;
@@ -200,13 +200,13 @@ fn confirm_dialog(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Actio
 fn close_dialog(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) {
     let t = Tokens::get(ctx);
     scrim(ctx, "close-scrim");
-    let id = Id::new(CLOSE_ID);
+    let id = Id::unique(CLOSE_ID);
     let mut picked = pressed_button(ctx, CLOSE_ID);
     if dialog_keys::pressed(ctx, id) == Some(Pressed::Toggle) {
         app.ui.close_remember = !app.ui.close_remember;
     }
     let screen = ctx.content_rect();
-    egui::Area::new(Id::new("close-ask")).order(Order::Foreground).pivot(Align2::CENTER_CENTER).fixed_pos(screen.center()).show(ctx, |ui| {
+    egui::Area::new(Id::unique("close-ask")).order(Order::Foreground).pivot(Align2::CENTER_CENTER).fixed_pos(screen.center()).show(ctx, |ui| {
         widgets::pop_frame(&t).inner_margin(egui::Margin::same((space::LG + space::XS) as i8)).show(ui, |ui| {
             ui.set_width(size::DIALOG_W);
             ui.spacing_mut().item_spacing.y = space::MD;
@@ -296,14 +296,14 @@ pub fn shortcut_rows(map: &Keymap) -> Vec<(String, String)> {
 fn help(ctx: &egui::Context, keymap: &Keymap, actions: &mut Vec<Action>) {
     let t = Tokens::get(ctx);
     let screen = ctx.content_rect();
-    egui::Area::new(Id::new("help-scrim")).order(Order::Middle).fixed_pos(screen.min).show(ctx, |ui| {
+    egui::Area::new(Id::unique("help-scrim")).order(Order::Middle).fixed_pos(screen.min).show(ctx, |ui| {
         let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
         ui.painter().rect_filled(rect, 0.0, t.scrim);
         if resp.clicked() {
             actions.push(Action::CloseOverlays);
         }
     });
-    egui::Area::new(Id::new("help")).order(Order::Foreground).pivot(Align2::CENTER_CENTER).fixed_pos(screen.center()).show(ctx, |ui| {
+    egui::Area::new(Id::unique("help")).order(Order::Foreground).pivot(Align2::CENTER_CENTER).fixed_pos(screen.center()).show(ctx, |ui| {
         widgets::pop_frame(&t).inner_margin(egui::Margin::same((space::LG + space::XS) as i8)).show(ui, |ui| {
             ui.set_width(size::HELP_W);
             ui.horizontal(|ui| {
@@ -328,7 +328,7 @@ fn help(ctx: &egui::Context, keymap: &Keymap, actions: &mut Vec<Action>) {
                         });
                         let r = ui.label(egui::RichText::new(&what).font(theme::regular(text::BODY)).color(t.fg2));
                         let label = format!("Shortcut: {keys}: {what}");
-                        r.widget_info(move || egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label.clone()));
+                        r.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, label.clone()));
                         ui.end_row();
                     }
                 });
@@ -353,7 +353,7 @@ fn toasts(ctx: &egui::Context, app: &mut CsmApp) {
     let screen = ctx.content_rect();
     let mut y = screen.max.y - space::LG - space::XS;
     for (i, toast) in app.ui.toasts.iter().enumerate().rev() {
-        let resp = egui::Area::new(Id::new(("toast", i)))
+        let resp = egui::Area::new(Id::unique(("toast", i)))
             .order(Order::Tooltip)
             .interactable(false)
             .pivot(Align2::CENTER_BOTTOM)
@@ -386,7 +386,7 @@ fn open_with_offer(ctx: &egui::Context, app: &CsmApp, actions: &mut Vec<Action>)
         return bottom;
     }
     let t = Tokens::get(ctx);
-    let resp = egui::Area::new(Id::new("open-with-offer"))
+    let resp = egui::Area::new(Id::unique("open-with-offer"))
         .order(Order::Foreground)
         .pivot(Align2::RIGHT_BOTTOM)
         .fixed_pos(pos2(screen.max.x - space::LG, bottom))
@@ -450,7 +450,7 @@ fn star_nudge_card(ctx: &egui::Context, app: &CsmApp, actions: &mut Vec<Action>,
     }
     let screen = ctx.content_rect();
     let t = Tokens::get(ctx);
-    let resp = egui::Area::new(Id::new("star-nudge"))
+    let resp = egui::Area::new(Id::unique("star-nudge"))
         .order(Order::Foreground)
         .pivot(Align2::RIGHT_BOTTOM)
         .fixed_pos(pos2(screen.max.x - space::LG, bottom))
@@ -615,7 +615,7 @@ fn consent_cards(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action
     // tool, a tool that turns on an extension).
     let always =
         req["always"]["label"].as_str().map(|label| format!("Always for clients named “{}” in {}", clean_label(&client, 24), clean_label(label, 32)));
-    let card_id = Id::new(("consent", id));
+    let card_id = Id::unique(("consent", id));
     let armed = dialog_keys::armed(ctx, card_id, delay);
     egui::Area::new(card_id).order(Order::Foreground).pivot(Align2::RIGHT_BOTTOM).fixed_pos(pos2(screen.max.x - space::LG, start_y)).show(
         ctx,
@@ -716,7 +716,7 @@ fn card_box(ui: &mut Ui, t: &Tokens, id: (&str, u64), body: &str) {
 fn scrim(ctx: &egui::Context, id: &str) {
     let t = Tokens::get(ctx);
     let screen = ctx.content_rect();
-    egui::Area::new(Id::new(id)).order(Order::Middle).fixed_pos(screen.min).show(ctx, |ui| {
+    egui::Area::new(Id::unique(id)).order(Order::Middle).fixed_pos(screen.min).show(ctx, |ui| {
         let (rect, _) = ui.allocate_exact_size(screen.size(), Sense::click());
         ui.painter().rect_filled(rect, 0.0, t.scrim);
     });
@@ -727,7 +727,7 @@ fn busy_dialog(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>)
     scrim(ctx, "busy-scrim");
     // Enter and Esc both keep running; the keys come from `dialog_keys` like every dialog's, so
     // the terminal behind never also gets the Enter.
-    let id = Id::new(BUSY_ID);
+    let id = Id::unique(BUSY_ID);
     let mut picked = pressed_button(ctx, BUSY_ID);
     if dialog_keys::pressed(ctx, id) == Some(Pressed::Toggle) {
         app.ui.dont_warn = !app.ui.dont_warn;
@@ -735,7 +735,7 @@ fn busy_dialog(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>)
     let ids = app.busy_session_ids();
     let busy: Vec<_> = app.model.sessions.iter().filter(|s| ids.contains(&s.id)).cloned().collect();
     let screen = ctx.content_rect();
-    egui::Area::new(Id::new("busy")).order(Order::Foreground).pivot(Align2::CENTER_CENTER).fixed_pos(screen.center()).show(ctx, |ui| {
+    egui::Area::new(Id::unique("busy")).order(Order::Foreground).pivot(Align2::CENTER_CENTER).fixed_pos(screen.center()).show(ctx, |ui| {
         widgets::pop_frame(&t).inner_margin(egui::Margin::same((space::LG + space::XS) as i8)).show(ui, |ui| {
             ui.set_width(size::DIALOG_W);
             ui.spacing_mut().item_spacing.y = space::MD;
@@ -847,9 +847,9 @@ fn shutdown_board(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Actio
     let width = size::BOARD_W.min(screen.width() - 2.0 * (space::LG + pad)).max(size::MENU_W);
     let max_h = (screen.height() - 2.0 * (space::LG + pad)).max(size::ROW * 2.0);
     // The footer's height from the last frame, so the list leaves room for it.
-    let footer_id = Id::new("shutdown-footer-h");
+    let footer_id = Id::unique("shutdown-footer-h");
     let footer_h = ctx.data(|d| d.get_temp::<f32>(footer_id)).unwrap_or(size::CONTROL_LG + size::ROW);
-    egui::Area::new(Id::new("shutdown")).order(Order::Foreground).pivot(Align2::CENTER_CENTER).fixed_pos(screen.center()).show(ctx, |ui| {
+    egui::Area::new(Id::unique("shutdown")).order(Order::Foreground).pivot(Align2::CENTER_CENTER).fixed_pos(screen.center()).show(ctx, |ui| {
         widgets::pop_frame(&t).inner_margin(egui::Margin::same(pad as i8)).show(ui, |ui| {
             ui.set_width(width);
             ui.set_max_height(max_h);

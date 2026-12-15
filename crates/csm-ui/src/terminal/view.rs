@@ -112,7 +112,7 @@ fn inset(rect: Rect, opts: &ViewOptions) -> Rect {
 /// The smallest scale a preview is drawn at (Overview mini-terminals).
 /// Set each frame by the app: a dialog or overlay is open, so no terminal takes the keyboard.
 pub fn modal_id() -> Id {
-    Id::new("terminal-modal-open")
+    Id::unique("terminal-modal-open")
 }
 
 const PREVIEW_MIN_ZOOM: f32 = 0.66;
@@ -749,7 +749,7 @@ impl TerminalView {
             resp.request_focus();
         }
         if false {
-            resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "terminal"));
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, true, "terminal"));
         }
         ViewResponse {
             response: resp,

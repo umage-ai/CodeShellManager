@@ -42,7 +42,7 @@ fn render_terminal_offscreen() {
     }
     bytes.extend(b"\x1b[0m\r\n$ ");
     let source = StaticTerminal::new(GridSize::new(70, 14), &bytes);
-    let state = State { source, view: TerminalView::new(Id::new("offscreen")), renderer: TerminalRenderer::new(fonts) };
+    let state = State { source, view: TerminalView::new(Id::unique("offscreen")), renderer: TerminalRenderer::new(fonts) };
     let mut h = Harness::builder().with_size(vec2(760.0, 330.0)).with_pixels_per_point(1.5).wgpu().build_ui_state(
         |ui, s: &mut State| {
             let rect = ui.max_rect();

@@ -69,10 +69,10 @@ fn tab_moves_to_no_and_enter_presses_it_without_running_yes() {
     open_confirm(&mut h, false);
     h.key_press(Key::Tab);
     settle(&mut h);
-    assert_eq!(dialog_keys::current(&h.ctx, Id::new(CONFIRM_ID)), Some(Slot::Button(0)), "the first Tab reaches yes");
+    assert_eq!(dialog_keys::current(&h.ctx, Id::unique(CONFIRM_ID)), Some(Slot::Button(0)), "the first Tab reaches yes");
     h.key_press(Key::Tab);
     settle(&mut h);
-    assert_eq!(dialog_keys::current(&h.ctx, Id::new(CONFIRM_ID)), Some(Slot::Button(1)), "the second Tab reaches no");
+    assert_eq!(dialog_keys::current(&h.ctx, Id::unique(CONFIRM_ID)), Some(Slot::Button(1)), "the second Tab reaches no");
     h.key_press(Key::Enter);
     settle(&mut h);
     assert_eq!(h.state().ui.overlay, Overlay::None, "Enter on no closes the dialog");
@@ -86,7 +86,7 @@ fn shift_tab_from_the_start_reaches_the_last_button() {
     h.key_press_modifiers(egui::Modifiers::SHIFT, Key::Tab);
     settle(&mut h);
     // With "also" the buttons are yes, also, no: Shift+Tab from nothing lands on no.
-    assert_eq!(dialog_keys::current(&h.ctx, Id::new(CONFIRM_ID)), Some(Slot::Button(2)));
+    assert_eq!(dialog_keys::current(&h.ctx, Id::unique(CONFIRM_ID)), Some(Slot::Button(2)));
     h.key_press(Key::Enter);
     settle(&mut h);
     assert_eq!(h.state().ui.overlay, Overlay::None);
@@ -112,17 +112,17 @@ fn a_dialog_closed_by_keys_forgets_its_focus() {
     h.key_press(Key::Escape);
     settle(&mut h);
     open_confirm(&mut h, false);
-    assert_eq!(dialog_keys::current(&h.ctx, Id::new(CONFIRM_ID)), None, "a new dialog starts with no focus, so Enter takes the default");
+    assert_eq!(dialog_keys::current(&h.ctx, Id::unique(CONFIRM_ID)), None, "a new dialog starts with no focus, so Enter takes the default");
 }
 
 #[test]
 fn prompt_tab_moves_from_the_field_to_ok_and_enter_submits() {
     let mut h = h();
     open_prompt(&mut h, "Clients");
-    assert_eq!(dialog_keys::current(&h.ctx, Id::new(PROMPT_ID)), Some(Slot::Field), "a prompt opens in its text field");
+    assert_eq!(dialog_keys::current(&h.ctx, Id::unique(PROMPT_ID)), Some(Slot::Field), "a prompt opens in its text field");
     h.key_press(Key::Tab);
     settle(&mut h);
-    assert_eq!(dialog_keys::current(&h.ctx, Id::new(PROMPT_ID)), Some(Slot::Button(0)), "Tab from the field reaches OK");
+    assert_eq!(dialog_keys::current(&h.ctx, Id::unique(PROMPT_ID)), Some(Slot::Button(0)), "Tab from the field reaches OK");
     h.key_press(Key::Enter);
     settle(&mut h);
     assert_eq!(h.state().ui.overlay, Overlay::None, "OK closes the prompt");
@@ -147,7 +147,7 @@ fn prompt_cancel_is_reached_by_tab_and_closes_without_a_group() {
     h.key_press(Key::Tab);
     h.key_press(Key::Tab);
     settle(&mut h);
-    assert_eq!(dialog_keys::current(&h.ctx, Id::new(PROMPT_ID)), Some(Slot::Button(1)), "the second Tab reaches Cancel");
+    assert_eq!(dialog_keys::current(&h.ctx, Id::unique(PROMPT_ID)), Some(Slot::Button(1)), "the second Tab reaches Cancel");
     h.key_press(Key::Enter);
     settle(&mut h);
     assert_eq!(h.state().ui.overlay, Overlay::None, "Cancel closes the prompt");
@@ -162,7 +162,7 @@ fn a_prompt_tab_cycle_comes_back_to_the_field() {
         h.key_press(Key::Tab);
         settle(&mut h);
     }
-    assert_eq!(dialog_keys::current(&h.ctx, Id::new(PROMPT_ID)), Some(Slot::Field), "Tab goes field, OK, Cancel, field");
+    assert_eq!(dialog_keys::current(&h.ctx, Id::unique(PROMPT_ID)), Some(Slot::Field), "Tab goes field, OK, Cancel, field");
 }
 
 #[test]
@@ -172,7 +172,7 @@ fn space_toggles_the_remember_checkbox_of_the_close_dialog() {
     let before = h.state().ui.close_remember;
     h.key_press(Key::Tab);
     settle(&mut h);
-    assert_eq!(dialog_keys::current(&h.ctx, Id::new(CLOSE_ID)), Some(Slot::Field), "the first Tab reaches the checkbox");
+    assert_eq!(dialog_keys::current(&h.ctx, Id::unique(CLOSE_ID)), Some(Slot::Field), "the first Tab reaches the checkbox");
     h.key_press(Key::Space);
     settle(&mut h);
     assert_ne!(h.state().ui.close_remember, before, "Space toggles it");
@@ -196,7 +196,7 @@ fn open_quick(h: &mut Harness<'static, csm_ui::CsmApp>) {
 }
 
 fn quick_focus(h: &Harness<'static, csm_ui::CsmApp>) -> Option<Slot> {
-    dialog_keys::current(&h.ctx, Id::new(csm_ui::screens::palette::QUICK_ID))
+    dialog_keys::current(&h.ctx, Id::unique(csm_ui::screens::palette::QUICK_ID))
 }
 
 // The Tab stops of the New session dialog, in the order they read on screen (the demo has no

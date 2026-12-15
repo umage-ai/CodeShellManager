@@ -109,7 +109,7 @@ fn link(ui: &mut Ui, cx: &mut Cx<'_>, href: &Href, kids: &[Inline], st: Style) {
     let name = format!("Link: {label}");
     resp.widget_info({
         let name = name.clone();
-        move || egui::WidgetInfo::labeled(egui::WidgetType::Link, true, name.clone())
+        move || egui::WidgetInfo::labeled(egui::Role::Link, true, name.clone())
     });
     if resp.clicked() {
         cx.clicked = Some(href.clone());

@@ -12,7 +12,7 @@ use csm_core::addons::screen::{
 };
 use csm_core::qr::Matrix;
 use egui::text::{LayoutJob, TextFormat};
-use egui::{Align2, Color32, CornerRadius, Id, Layout, Rect, Sense, Stroke, TextWrapMode, Ui, UiBuilder, WidgetInfo, WidgetType, pos2, vec2};
+use egui::{Align2, Color32, CornerRadius, Id, Layout, Rect, Sense, Stroke, TextWrapMode, Ui, UiBuilder, WidgetInfo, Role, pos2, vec2};
 use serde_json::{Value, json};
 
 use super::{Cx, Out, md};
@@ -47,7 +47,7 @@ fn gap_px(g: Gap) -> f32 {
     }
 }
 
-fn named(resp: &egui::Response, ty: WidgetType, label: impl Into<String>) {
+fn named(resp: &egui::Response, ty: Role, label: impl Into<String>) {
     let l = label.into();
     resp.widget_info(move || WidgetInfo::labeled(ty, true, l.clone()));
 }
@@ -154,7 +154,7 @@ pub(super) fn node(ui: &mut Ui, cx: &mut Cx<'_>, n: &Node) {
                     }
                     resp.widget_info({
                         let l = format!("Tab: {}", tab.label);
-                        move || WidgetInfo::selected(WidgetType::RadioButton, true, on, l.clone())
+                        move || WidgetInfo::selected(Role::RadioButton, true, on, l.clone())
                     });
                     if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !on {
                         cx.event(&key, EventKind::Select, json!({"key": tab.key}));
@@ -184,7 +184,7 @@ pub(super) fn node(ui: &mut Ui, cx: &mut Cx<'_>, n: &Node) {
             }
             ui.painter().hline(rect.x_range(), rect.max.y, Stroke::new(size::HAIRLINE, t.surface0));
             if *collapsible {
-                named(&resp, WidgetType::Button, format!("Section: {title}"));
+                named(&resp, Role::Button, format!("Section: {title}"));
                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     cx.st.sections.insert(id, !folded);
                 }
@@ -275,13 +275,15 @@ pub(super) fn node(ui: &mut Ui, cx: &mut Cx<'_>, n: &Node) {
         }
         Kind::Select { options, selected } => {
             let cur = options.iter().find(|o| &o.value == selected).map_or("", |o| o.label.as_str()).to_owned();
-            egui::ComboBox::from_id_salt((cx.info.instance.clone(), "select", key.clone())).selected_text(cur).show_ui(ui, |ui| {
+            let name = if cur.is_empty() { format!("Choice: {key}") } else { format!("Choice: {cur}") };
+            let r = egui::ComboBox::from_id_salt((cx.info.instance.clone(), "select", key.clone())).selected_text(cur).show_ui(ui, |ui| {
                 for o in options {
                     if ui.selectable_label(&o.value == selected, &o.label).clicked() && &o.value != selected {
                         cx.event(&key, EventKind::Select, json!({"value": o.value}));
                     }
                 }
             });
+            r.response.widget_info(move || WidgetInfo::labeled(Role::ComboBox, true, name.clone()));
         }
         Kind::Segmented { options, selected } => segmented(ui, cx, &key, options, selected),
         Kind::List { items, selected } => list(ui, cx, &key, items, selected.as_deref()),
@@ -331,7 +333,7 @@ pub(super) fn chip(ui: &mut Ui, t: &Tokens, b: &Badge) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(w, size::CHIP), Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::same(radius::pill()), if b.tone == Tone::Default { t.surface0 } else { Tokens::tint(color, alpha::PILL) });
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, &b.text, font, if b.tone == Tone::Default { t.fg2 } else { color });
-    named(&resp, WidgetType::Label, format!("Badge: {}", b.text));
+    named(&resp, Role::Label, format!("Badge: {}", b.text));
     resp
 }
 
@@ -418,7 +420,7 @@ fn text_input(ui: &mut Ui, cx: &mut Cx<'_>, key: &str, value: &str, placeholder:
         egui::TextEdit::singleline(&mut draft.text).desired_width(f32::INFINITY)
     };
     let resp = ui.add(widget.hint_text(egui::RichText::new(placeholder).color(t.faint)).font(theme::regular(text::BODY)).char_limit(max_len).id_salt(("addon-input", &cx.info.instance, key)));
-    named(&resp, WidgetType::TextEdit, if placeholder.is_empty() { format!("Input: {key}") } else { placeholder.to_owned() });
+    named(&resp, Role::TextInput, if placeholder.is_empty() { format!("Input: {key}") } else { placeholder.to_owned() });
     let changed = draft.text != before;
     if changed && on_change {
         draft.change_at = Some(now + 0.3);
@@ -467,7 +469,7 @@ fn secret_input(ui: &mut Ui, cx: &mut Cx<'_>, key: &str, placeholder: &str, o: &
     }
     let widget = egui::TextEdit::singleline(&mut draft.text).password(true).desired_width(f32::INFINITY);
     let resp = ui.add(widget.hint_text(egui::RichText::new(placeholder).color(t.faint)).font(theme::regular(text::BODY)).char_limit(o.max_len).id_salt(("addon-input", &cx.info.instance, key)));
-    named(&resp, WidgetType::TextEdit, if placeholder.is_empty() { format!("Secret input: {key}") } else { placeholder.to_owned() });
+    named(&resp, Role::TextInput, if placeholder.is_empty() { format!("Secret input: {key}") } else { placeholder.to_owned() });
     let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
     let mut submit = enter && !draft.text.is_empty();
     if let Some(label) = o.submit_label {
@@ -506,7 +508,7 @@ fn split(ui: &mut Ui, cx: &mut Cx<'_>, key: &str, children: &[Node], ratio: f32,
     let left = Rect::from_min_max(full.min, pos2(full.min.x + left_w - size::DIVIDER / 2.0, full.max.y));
     let right = Rect::from_min_max(pos2(full.min.x + left_w + size::DIVIDER / 2.0, full.min.y), full.max);
     let grip = Rect::from_min_max(pos2(left.max.x, full.min.y), pos2(right.min.x, full.max.y));
-    let resp = ui.interact(grip, Id::new(("addon-split", &id.0, &id.1)), Sense::drag());
+    let resp = ui.interact(grip, Id::unique(("addon-split", &id.0, &id.1)), Sense::drag());
     if resp.dragged() && full.width() > 1.0 {
         let next = ((left_w + resp.drag_delta().x) / full.width()).clamp(0.15, 0.85);
         cx.st.splits.insert(id, next);
@@ -516,7 +518,7 @@ fn split(ui: &mut Ui, cx: &mut Cx<'_>, key: &str, children: &[Node], ratio: f32,
     if resp.hovered() || resp.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
     }
-    named(&resp, WidgetType::Button, "Resize split");
+    named(&resp, Role::Button, "Resize split");
     for (c, rect) in children.iter().zip([left, right]) {
         let mut child = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::top_down(egui::Align::Min)));
         child.set_clip_rect(rect.intersect(ui.clip_rect()));
@@ -618,7 +620,7 @@ fn list(ui: &mut Ui, cx: &mut Cx<'_>, key: &str, items: &[ListItem], selected: O
                 widgets::paint_text(ui, pos2(x, rect.center().y - space::SM), Align2::LEFT_CENTER, &visible(&item.title), theme::medium(text::BODY), t.fg, w);
                 widgets::paint_text(ui, pos2(x, rect.center().y + space::SM), Align2::LEFT_CENTER, &visible(&item.subtitle), theme::regular(text::CAPTION), t.muted, w);
             }
-            named(&resp, WidgetType::Button, format!("Item: {}", item.title));
+            named(&resp, Role::Button, format!("Item: {}", item.title));
             let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             if resp.clicked() {
                 cx.event(key, EventKind::Select, json!({"key": item.key}));
@@ -685,7 +687,7 @@ fn file_list(ui: &mut Ui, cx: &mut Cx<'_>, key: &str, files: &[FileEntry], tree:
             let right = row_badges(ui, &t, rect, badges);
             let name = visible(&row.name);
             widgets::paint_text(ui, pos2(x, rect.center().y), Align2::LEFT_CENTER, &name, if row.dir { semibold(text::BODY) } else { theme::regular(text::BODY) }, if row.dir { t.fg2 } else { t.fg }, (right - x - space::SM).max(0.0));
-            named(&resp, WidgetType::Button, format!("{}: {}", if row.dir { "Folder" } else { "File" }, row.path));
+            named(&resp, Role::Button, format!("{}: {}", if row.dir { "Folder" } else { "File" }, row.path));
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 if row.dir {
                     toggled = Some(row.path.clone());

@@ -73,7 +73,7 @@ pub fn show(ui: &Ui, model: &UiModel, panes: &[(SessionId, Rect)], actions: &mut
     let t = Tokens::get(ctx);
     let name = model.session(&id).map(|s| s.name.clone()).unwrap_or_default();
     let what = if hovered == 1 { "Drop to insert the path".to_string() } else { format!("Drop to insert the {hovered} paths") };
-    egui::Area::new(Id::new("file-drop-overlay")).order(Order::Foreground).interactable(false).fixed_pos(rect.min).show(ctx, |ui| {
+    egui::Area::new(Id::unique("file-drop-overlay")).order(Order::Foreground).interactable(false).fixed_pos(rect.min).show(ctx, |ui| {
         let p = ui.painter();
         p.rect_filled(rect, CornerRadius::same(radius::md()), Tokens::tint(t.blue, alpha::DROP));
         p.rect_stroke(rect.shrink(size::RING / 2.0), CornerRadius::same(radius::md()), Stroke::new(size::RING, t.blue), StrokeKind::Inside);

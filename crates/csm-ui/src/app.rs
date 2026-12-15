@@ -795,7 +795,7 @@ pub struct PaneHost {
 
 impl PaneHost {
     pub fn view(&mut self, key: &str) -> &mut TerminalView {
-        self.views.entry(key.to_string()).or_insert_with(|| TerminalView::new(egui::Id::new(("csm-pane", key.to_string()))))
+        self.views.entry(key.to_string()).or_insert_with(|| TerminalView::new(egui::Id::unique(("csm-pane", key.to_string()))))
     }
 }
 
@@ -1780,7 +1780,7 @@ impl CsmApp {
                 if matches!(self.ui.overlay, Overlay::Palette | Overlay::Help) {
                     self.ui.overlay = Overlay::None;
                 }
-                let at = ctx.data(|d| d.get_temp::<egui::Pos2>(egui::Id::new(RECENT_ANCHOR))).unwrap_or_else(|| {
+                let at = ctx.data(|d| d.get_temp::<egui::Pos2>(egui::Id::unique(RECENT_ANCHOR))).unwrap_or_else(|| {
                     let r = ctx.content_rect();
                     pos2(r.max.x - theme::space::SM, r.min.y + size::TITLE_BAR)
                 });
@@ -1873,7 +1873,7 @@ impl CsmApp {
                 let at = match &self.ui.menu {
                     Some(Menu::Pane { at, .. } | Menu::Row { at, .. }) => *at,
                     _ => ctx
-                        .data(|d| d.get_temp::<egui::Pos2>(egui::Id::new(("pane-more-at", session.clone()))))
+                        .data(|d| d.get_temp::<egui::Pos2>(egui::Id::unique(("pane-more-at", session.clone()))))
                         .unwrap_or_else(|| ctx.content_rect().center()),
                 };
                 self.ui.submenu = None;
@@ -2568,7 +2568,7 @@ impl CsmApp {
             // Ctrl+.: the active pane's ⋯ menu, where its button was last drawn.
             if self.bound(ctx, "ui.pane_menu") {
                 let at =
-                    ctx.data(|d| d.get_temp::<egui::Pos2>(egui::Id::new(("pane-more-at", a.clone())))).unwrap_or_else(|| ctx.content_rect().center());
+                    ctx.data(|d| d.get_temp::<egui::Pos2>(egui::Id::unique(("pane-more-at", a.clone())))).unwrap_or_else(|| ctx.content_rect().center());
                 self.run(ctx, Action::OpenMenu(Menu::Pane { session: a, at }));
             }
         }
@@ -2760,9 +2760,9 @@ impl CsmApp {
             FocusRegion::SidebarList => {
                 let focused = ctx.memory(|m| m.focused());
                 // A focused group header opens its group's menu (its anchor is recorded when it is drawn).
-                let header = |g: &GroupId| focused == Some(egui::Id::new(("group-header", g.clone())));
+                let header = |g: &GroupId| focused == Some(egui::Id::unique(("group-header", g.clone())));
                 if let Some(group) = self.model.groups.iter().map(|g| g.id.clone()).find(|g| header(g)) {
-                    let key = egui::Id::new(("group-menu-at", group.clone()));
+                    let key = egui::Id::unique(("group-menu-at", group.clone()));
                     let at = ctx.data(|d| d.get_temp::<egui::Pos2>(key)).unwrap_or_else(|| ctx.content_rect().center());
                     return Some(Menu::Group { group, at });
                 }
@@ -2770,10 +2770,10 @@ impl CsmApp {
                     .model
                     .sessions
                     .iter()
-                    .find(|s| focused == Some(egui::Id::new(("session-row", s.id.clone()))))
+                    .find(|s| focused == Some(egui::Id::unique(("session-row", s.id.clone()))))
                     .map(|s| s.id.clone())
                     .or_else(|| self.model.active.clone())?;
-                let key = egui::Id::new(("row-menu-at", session.clone()));
+                let key = egui::Id::unique(("row-menu-at", session.clone()));
                 let at = ctx.data(|d| d.get_temp::<egui::Pos2>(key)).unwrap_or_else(|| ctx.content_rect().center());
                 Some(Menu::Row { session, at })
             }
@@ -2816,7 +2816,7 @@ impl CsmApp {
     /// dialog's field) ends the region, so no ring stays on a list while the keys go elsewhere.
     fn sync_region_to_focus(&mut self, ctx: &egui::Context) {
         let frame = ctx.cumulative_pass_nr();
-        let key = egui::Id::new("region-sync");
+        let key = egui::Id::unique("region-sync");
         let (prev, last_press): (Option<egui::Id>, u64) = ctx.data(|d| d.get_temp(key)).unwrap_or((None, 0));
         let press_frame = if ctx.input(|i| i.pointer.any_pressed()) { frame } else { last_press };
         let focus = ctx.memory(|m| m.focused());
@@ -3019,8 +3019,8 @@ impl CsmApp {
             // both sides); a double click resets it.
             if let Some((insp, w, max_w)) = inspector_rect {
                 let grip = Rect::from_center_size(pos2(insp.min.x, insp.center().y), egui::vec2(size::SPLIT_GRIP, insp.height()));
-                let resp = ui.interact(grip, egui::Id::new("inspector-split"), egui::Sense::click_and_drag());
-                resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Inspector edge"));
+                let resp = ui.interact(grip, egui::Id::unique("inspector-split"), egui::Sense::click_and_drag());
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, true, "Inspector edge"));
                 if resp.dragged() || resp.hovered() {
                     let t = theme::Tokens::get(ui.ctx());
                     ui.painter().vline(insp.min.x, insp.y_range(), egui::Stroke::new(size::RING, t.blue));

@@ -330,7 +330,7 @@ fn shift_f10_on_a_focused_group_header_opens_that_groups_menu() {
         settle(&mut h);
     }
     // Walk the sidebar up to the first group header (the demo lists its groups above their rows).
-    let target = egui::Id::new(("group-header", groups[0].clone()));
+    let target = egui::Id::unique(("group-header", groups[0].clone()));
     for _ in 0..80 {
         if h.ctx.memory(|m| m.focused()) == Some(target) {
             break;

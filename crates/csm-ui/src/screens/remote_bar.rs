@@ -3,7 +3,7 @@
 //! own. Its colours are theme tokens: blue when connected, muted while connecting, yellow while the
 //! host is offline and the window retries, red when the host refused this laptop.
 
-use egui::{Align2, Sense, Stroke, Ui, WidgetInfo, WidgetType, pos2};
+use egui::{Align2, Sense, Stroke, Ui, WidgetInfo, Role, pos2};
 
 use crate::remote_window::{RemoteLink, RemoteStatus};
 use crate::theme::{self, Tokens, size, space, text};
@@ -25,8 +25,8 @@ pub fn show(ui: &mut Ui, status: &RemoteStatus) {
     let label = status.bar_text();
     p.text(pos2(rect.min.x + space::MD + space::SM + space::XXS, rect.center().y), Align2::LEFT_CENTER, &label, theme::medium(text::CAPTION), text_color);
     // The whole text is the accessible name, whatever the window's width.
-    let resp = ui.interact(rect, ui.id().with("remote-bar"), Sense::hover());
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, label.clone()));
+    let resp = ui.interact(rect, ui.scope_id().with("remote-bar"), Sense::hover());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, label.clone()));
 }
 
 #[cfg(test)]

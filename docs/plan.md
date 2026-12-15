@@ -8,7 +8,7 @@
 > | Item in this plan | What happened |
 > |---|---|
 > | Phase 0 terminal spike and the Tauri fallback | Passed on egui, so the fallback was not used. The spike is in [phase0-spike.md](phase0-spike.md). |
-> | egui 0.37 move (section 7) | Not done: the app is on upstream egui 0.36 (`Cargo.lock`). |
+> | egui 0.37 move (section 7) | Not done: the app is on upstream egui 0.38 (`Cargo.lock`). |
 > | Phases 1 to 5 | Built. The plan's "1.0" is the 2.0 release. |
 > | Layouts (section 4) | Focus, Side by side, Overview, Grid and Free as planned, plus **Board** (agents and tasks in columns). |
 > | One status vocabulary (section 4) | Built, with one more value than planned: **Starting** (launching: waiting for the first measured size, the Claude stagger or the process). **Exited** is also separate from Error. |
@@ -44,7 +44,7 @@ There are two ways it could help. Only the second one is worth doing.
 
 | Need in CSM | Available in the Craft ecosystem | Verdict |
 |---|---|---|
-| Cross-platform GUI, GPU-rendered | eframe/egui 0.36 + wgpu, running on Win/macOS/Linux | adopt |
+| Cross-platform GUI, GPU-rendered | eframe/egui 0.38 + wgpu, running on Win/macOS/Linux | adopt |
 | Design system (tokens, scale, control sizes, contrast tests) | `craft-anything/crates/ui-egui/src/theme.rs`, `widgets.rs`, `icons.rs`, `docs/design-system.md` | copy the approach; license allows it |
 | Icon buttons, tabs, split geometry, resize handles, docking | `craft-libs/craft-ui` | adopt |
 | Settings: load-never-fails, atomic save, backup, migrations | `craft-libs/craft-settings` + `craft-atomic` | adopt (replaces StateService/#88 work) |

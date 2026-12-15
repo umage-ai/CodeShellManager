@@ -71,7 +71,7 @@ fn harness_of(interactive: bool, grid: GridSize) -> Harness<'static, State> {
     let mode = t.shared_mode();
     let source = Arc::new(Counted { term: Arc::new(Mutex::new(t)), mode, generation: AtomicU64::new(1) });
     let renderer = TerminalRenderer::new(FontSet::new(embedded_mono().unwrap(), Vec::new(), 13.0, true));
-    let state = State { source, view: TerminalView::new(Id::new("locks")), renderer };
+    let state = State { source, view: TerminalView::new(Id::unique("locks")), renderer };
     Harness::builder().with_size(vec2(420.0, 160.0)).with_step_dt(1.0 / 60.0).with_pixels_per_point(1.0).build_ui_state(
         move |ui, s: &mut State| {
             let opts = ViewOptions { interactive, ..ViewOptions::default() };
@@ -200,7 +200,7 @@ fn a_restarted_terminal_at_the_old_address_is_drawn_anew() {
             view: TerminalView,
             renderer: TerminalRenderer,
         }
-        let state = S { source, view: TerminalView::new(Id::new("swap")), renderer };
+        let state = S { source, view: TerminalView::new(Id::unique("swap")), renderer };
         let mut h = Harness::builder().with_size(vec2(420.0, 160.0)).with_step_dt(1.0 / 60.0).with_pixels_per_point(1.0).build_ui_state(
             move |ui, s: &mut S| {
                 let opts = ViewOptions { interactive, ..ViewOptions::default() };

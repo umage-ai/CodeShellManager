@@ -94,7 +94,7 @@ pub fn move_from(ctx: &Context, id: Id, order: &[Id], axis: Axis) -> Option<(usi
 }
 
 fn follow_id() -> Id {
-    Id::new("list-keys-follow")
+    Id::unique("list-keys-follow")
 }
 
 /// Scrolls the focused row into view, once, after the keys moved the focus to it.

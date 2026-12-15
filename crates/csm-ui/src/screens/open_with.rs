@@ -24,7 +24,7 @@ pub struct EditorState {
 }
 
 fn key() -> Id {
-    Id::new("open-with-editor")
+    Id::unique("open-with-editor")
 }
 
 /// Opens the editor on a copy of the list (`Action::OpenWithEditor`).
@@ -77,7 +77,7 @@ pub fn show(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) {
     let mut open = true;
     let mut close = false;
     egui::Window::new("Open with")
-        .id(Id::new("open-with-window"))
+        .id(Id::unique("open-with-window"))
         .open(&mut open)
         .collapsible(false)
         .resizable(true)
@@ -102,7 +102,7 @@ pub fn show(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) {
                             if ui.radio(r.is_default, "").on_hover_text("The default: the { } button opens it").clicked() {
                                 make_default = Some(i);
                             }
-                            changed |= ui.add(egui::TextEdit::singleline(&mut r.label).hint_text("Label").desired_width(size::MENU_W).id(Id::new(("ow-label", i)))).changed();
+                            changed |= ui.add(egui::TextEdit::singleline(&mut r.label).hint_text("Label").desired_width(size::MENU_W).id(Id::unique(("ow-label", i)))).changed();
                             if ui.add_enabled(i > 0, egui::Button::new("↑").small()).on_hover_text("Move up").clicked() {
                                 swap = Some((i, i.saturating_sub(1)));
                             }
@@ -110,7 +110,7 @@ pub fn show(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) {
                                 swap = Some((i, i + 1));
                             }
                             let (del, _) = ui.allocate_exact_size(Vec2::splat(size::CONTROL_SM), egui::Sense::hover());
-                            if widgets::icon_button_at(ui, del, Id::new(("ow-del", i)), "trash", false, "Delete").clicked() {
+                            if widgets::icon_button_at(ui, del, Id::unique(("ow-del", i)), "trash", false, "Delete").clicked() {
                                 remove = Some(i);
                             }
                         });
@@ -120,19 +120,19 @@ pub fn show(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) {
                             };
                             k(ui, "Program");
                             changed |= ui
-                                .add(egui::TextEdit::singleline(&mut r.executable).hint_text(r"C:\Program Files\Editor\editor.exe").font(theme::mono(text::MONO)).desired_width(f32::INFINITY).id(Id::new(("ow-exe", i))))
+                                .add(egui::TextEdit::singleline(&mut r.executable).hint_text(r"C:\Program Files\Editor\editor.exe").font(theme::mono(text::MONO)).desired_width(f32::INFINITY).id(Id::unique(("ow-exe", i))))
                                 .changed();
                             ui.end_row();
                             k(ui, "Local");
-                            changed |= text_opt(ui, &mut r.local_args, "{folder}", Id::new(("ow-local", i)));
+                            changed |= text_opt(ui, &mut r.local_args, "{folder}", Id::unique(("ow-local", i)));
                             ui.end_row();
                             if Os::current().has_wsl() {
                                 k(ui, "WSL");
-                                changed |= text_opt(ui, &mut r.wsl_args, "--folder-uri vscode-remote://wsl+{distro:uri}{linuxPath:uri}", Id::new(("ow-wsl", i)));
+                                changed |= text_opt(ui, &mut r.wsl_args, "--folder-uri vscode-remote://wsl+{distro:uri}{linuxPath:uri}", Id::unique(("ow-wsl", i)));
                                 ui.end_row();
                             }
                             k(ui, "SSH");
-                            changed |= text_opt(ui, &mut r.ssh_args, "--folder-uri vscode-remote://ssh-remote+{userAtHost:uri}{remoteFolder:uri}", Id::new(("ow-ssh", i)));
+                            changed |= text_opt(ui, &mut r.ssh_args, "--folder-uri vscode-remote://ssh-remote+{userAtHost:uri}{remoteFolder:uri}", Id::unique(("ow-ssh", i)));
                             ui.end_row();
                         });
                         if changed {

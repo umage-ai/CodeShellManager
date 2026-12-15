@@ -154,6 +154,7 @@ fn the_pane_menu_copies_the_last_reply_and_the_picker_a_code_block() {
     let ctx = h.ctx.clone();
     h.state_mut().app.run(&ctx, Action::OpenMenu(Menu::Pane { session: id.clone(), at: pos2(900.0, 120.0) }));
     h.step();
+    h.step(); // a popup's first frame only measures it: nothing to find or click yet
     assert!(h.query_by_label("Copy reply…").is_some());
     h.get_by_label("Copy last reply").click();
     until(&mut h, "the copy", |h| !h.state().copied.is_empty());
@@ -255,7 +256,7 @@ fn view(opts: ViewOptions) -> (Harness<'static, View>, egui::Rect, f32, f32) {
     let size = vec2(80.5 * cw + 2.0 * pad.x, 10.5 * ch + 2.0 * pad.y);
     let bytes = SCREEN.replace('\n', "\r\n");
     let source = StaticTerminal::new(GridSize::new(80, 10), bytes.as_bytes());
-    let state = View { source, view: TerminalView::new(Id::new("claude-view")), renderer, opts, copied: Vec::new(), copy_reply: false, rect: egui::Rect::from_min_size(egui::Pos2::ZERO, size) };
+    let state = View { source, view: TerminalView::new(Id::unique("claude-view")), renderer, opts, copied: Vec::new(), copy_reply: false, rect: egui::Rect::from_min_size(egui::Pos2::ZERO, size) };
     let mut h = Harness::builder().with_size(size + vec2(40.0, 40.0)).with_pixels_per_point(1.0).build_ui_state(
         |ui, s: &mut View| {
             let rect = s.rect;

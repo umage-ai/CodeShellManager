@@ -45,8 +45,8 @@ fn the_new_session_dialog_stays_above_its_scrim_after_a_click_outside_closed_it(
     let mut h = fresh();
     for round in 0..3 {
         open(&mut h, Action::OpenQuickOpen { group: None });
-        assert_eq!(layer_at(&h, IN_CARD), Some(Id::new("quick-open")), "round {round}: the card is what a click in it reaches");
-        assert_eq!(layer_at(&h, ON_SCRIM), Some(Id::new("quick-scrim")));
+        assert_eq!(layer_at(&h, IN_CARD), Some(Id::unique("quick-open")), "round {round}: the card is what a click in it reaches");
+        assert_eq!(layer_at(&h, ON_SCRIM), Some(Id::unique("quick-scrim")));
         click(&mut h, ON_SCRIM);
         settle(&mut h);
         assert_ne!(h.state().ui.overlay, csm_ui::app::Overlay::QuickOpen, "round {round}: the scrim click closed it");
@@ -58,7 +58,7 @@ fn the_palette_stays_above_its_scrim_after_a_click_outside_closed_it() {
     let mut h = fresh();
     for round in 0..3 {
         open(&mut h, Action::OpenPalette);
-        assert_eq!(layer_at(&h, IN_CARD), Some(Id::new("palette")), "round {round}");
+        assert_eq!(layer_at(&h, IN_CARD), Some(Id::unique("palette")), "round {round}");
         click(&mut h, ON_SCRIM);
         settle(&mut h);
     }
@@ -71,5 +71,5 @@ fn a_press_on_the_scrim_that_does_not_close_it_does_not_cover_the_dialog() {
     h.event(Event::PointerButton { pos: ON_SCRIM, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
     h.step();
     h.step();
-    assert_eq!(layer_at(&h, IN_CARD), Some(Id::new("quick-open")));
+    assert_eq!(layer_at(&h, IN_CARD), Some(Id::unique("quick-open")));
 }

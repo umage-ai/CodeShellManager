@@ -7,7 +7,7 @@
 //! session is `session_focus` (it switches the rail tab to the session's group and wakes it when
 //! asleep); picking a closed one is `session_reopen_closed`.
 
-use egui::{Align2, CornerRadius, Id, Order, Pos2, Rect, Sense, Vec2, WidgetInfo, WidgetType, pos2, vec2};
+use egui::{Align2, CornerRadius, Id, Order, Pos2, Rect, Sense, Vec2, WidgetInfo, Role, pos2, vec2};
 use serde_json::json;
 
 use crate::app::{Action, CsmApp};
@@ -72,7 +72,7 @@ pub fn popup(ctx: &egui::Context, app: &mut CsmApp, at: Pos2, actions: &mut Vec<
     let list = items(&model);
     let sessions = list.iter().filter(|i| matches!(i, Item::Session(_))).count();
     let sel = app.ui.menu_sel.first().copied();
-    let resp = egui::Area::new(Id::new("menu-recent")).order(Order::Foreground).pivot(Align2::RIGHT_TOP).fixed_pos(at).show(ctx, |ui| {
+    let resp = egui::Area::new(Id::unique("menu-recent")).order(Order::Foreground).pivot(Align2::RIGHT_TOP).fixed_pos(at).show(ctx, |ui| {
         widgets::pop_frame(&t).show(ui, |ui| {
             ui.set_width(size::RECENT_W);
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -159,7 +159,7 @@ fn row(ui: &mut egui::Ui, t: &Tokens, item: &Item<'_>, i: usize, selected: bool,
     if !sub.is_empty() && sub != name && left > space::XL {
         widgets::paint_text(ui, pos2(nr.max.x + space::SM, cy), Align2::LEFT_CENTER, sub, theme::regular(text::CAPTION), t.muted, left);
     }
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label.clone()));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label.clone()));
     if let Item::Session(s) = item
         && !s.folder.is_empty()
     {

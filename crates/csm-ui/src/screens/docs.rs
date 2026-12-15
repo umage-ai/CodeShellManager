@@ -65,13 +65,15 @@ fn picker(ui: &mut Ui, list: &DocList, on: &DocEntry) -> Option<String> {
         return widgets::segmented(ui, "Doc", &labels, selected).and_then(|i| list.entries.get(i)).map(|e| e.rel.clone());
     }
     let mut picked = None;
-    egui::ComboBox::from_id_salt(("docs-pick", list.folder.as_str())).selected_text(on.label()).width(ui.available_width()).show_ui(ui, |ui| {
+    let r = egui::ComboBox::from_id_salt(("docs-pick", list.folder.as_str())).selected_text(on.label()).width(ui.available_width()).show_ui(ui, |ui| {
         for e in &list.entries {
             if ui.selectable_label(e.rel == on.rel, e.label()).clicked() {
                 picked = Some(e.rel.clone());
             }
         }
     });
+    let name = format!("Doc: {}", on.label());
+    r.response.widget_info(move || egui::WidgetInfo::labeled(egui::Role::ComboBox, true, name.clone()));
     picked
 }
 

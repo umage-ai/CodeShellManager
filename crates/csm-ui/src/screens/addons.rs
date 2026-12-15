@@ -40,12 +40,12 @@ pub fn title_dot(ui: &Ui, tone: Tone, text: &str, x: f32, cy: f32, actions: &mut
     let t = Tokens::get(ui.ctx());
     let d = size::STATUS_DOT;
     let rect = Rect::from_min_size(pos2(x, cy - d), Vec2::new(d, d * 2.0));
-    let resp = ui.interact(rect, ui.id().with("tb-addon-status"), Sense::click());
+    let resp = ui.interact(rect, ui.scope_id().with("tb-addon-status"), Sense::click());
     ui.painter().circle_filled(pos2(x + d / 2.0, cy), d / 2.0, tone_color(&t, tone));
     let label = format!("Add-on status: {text}");
     resp.widget_info({
         let label = label.clone();
-        move || egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label.clone())
+        move || egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone())
     });
     if resp.on_hover_text(&label).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
         actions.push(Action::OpenAddonSettings);
