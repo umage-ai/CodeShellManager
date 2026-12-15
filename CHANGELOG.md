@@ -6,6 +6,8 @@ Release notes for 0.x (the WPF app, up to 0.11) are on the
 
 ## Unreleased
 
+- **Sort your groups.** Drag a group's tab up or down the rail, or right-click a group for Move
+  group up / Move group down.
 - **The pane header's editor button shows your editor's own icon** instead of `{ }`, so it is
   easier to spot. The icon is read from the installed program (Windows: the program's icon
   resource; Linux: the PNG its `.desktop` file names in the icon theme), never bundled.
