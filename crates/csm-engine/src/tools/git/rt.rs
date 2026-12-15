@@ -208,7 +208,9 @@ fn apply_probe(ctx: &mut Ctx<'_>, id: &str, folder: &str, status: Option<GitRepo
     e.inflight = false;
     let wsl = run::is_wsl_folder(folder);
     let mut changed = false;
+    let mut found_root = None;
     if let Some(l) = loc {
+        found_root = l.root.clone();
         e.located = true;
         changed |= e.repo_root != l.root || e.worktree_of != l.worktree_of;
         e.repo_root = l.root;
@@ -236,6 +238,15 @@ fn apply_probe(ctx: &mut Ctx<'_>, id: &str, folder: &str, status: Option<GitRepo
     if e.status != status {
         e.status = status;
         changed = true;
+    }
+    // Remembered with the session: its accent is the repository's, asleep too. A probe that finds
+    // none (git failed, the folder is away for a moment) leaves what was known.
+    if let Some(root) = found_root
+        && let Some(s) = ctx.state.app.sessions.iter_mut().find(|s| s.id == id && s.working_folder == folder && s.repo_root != root)
+    {
+        s.repo_root = root;
+        changed = true;
+        ctx.state.persist();
     }
     if changed {
         ctx.state.touch();

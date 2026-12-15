@@ -435,6 +435,7 @@ fn apply_connection(
     ssh: Option<SshParams>,
     wsl: Option<WslParams>,
 ) -> Result<(), ToolError> {
+    let before = s.working_folder.clone();
     match kind {
         KindParam::Local => {
             s.kind = SessionKind::Local;
@@ -509,6 +510,10 @@ fn apply_connection(
             }
             s.working_folder = csm_services::wsl::to_unc_path(&s.wsl_distro, &s.wsl_working_folder);
         }
+    }
+    // Another folder: its repository is for git to say.
+    if s.working_folder != before {
+        s.repo_root.clear();
     }
     Ok(())
 }
