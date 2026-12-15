@@ -1,0 +1,224 @@
+name: Publish to npm
+
+# Publishes a FINAL CodeShellManager release (vMAJOR.MINOR.PATCH, MAJOR >= 2) to npm from the files
+# on its GitHub release; it compiles nothing (packaging/npm/build.mjs repackages the archives):
+#
+#   codeshellmanager                              the launcher package (bins `codeshell`, `csm`)
+#   @umage.ai/codeshellmanager-win32-x64          the Windows zip
+#   @umage.ai/codeshellmanager-linux-x64          the x86_64 tarball
+#   @umage.ai/codeshellmanager-linux-arm64        the aarch64 tarball
+#   @umage.ai/codeshellmanager-darwin-universal   the signed, notarized .app from the macOS zip
+#
+# npm trusted publishing (OIDC): no npm token is stored anywhere. npm accepts a publish only from
+# this file, in this repository, in the `package-publish` environment; each of the five packages
+# has that trusted publisher entry on npmjs.com, with "Allow npm publish" ticked (without it npm
+# allows only staged publishes and a publish fails with 403). Provenance is recorded by itself.
+# docs/distribution.md ("npm") has the whole setup.
+#
+# Triggers (workflow_dispatch only, so this file is always the workflow a run starts from, the
+# name npm checks; GitHub lets a workflow's own token start a dispatch, not other events):
+#   - release-v2-unix.yml dispatches it on a final tag, on the tag itself, once its files are on
+#     the release: `gh workflow run npm.yml --ref vX.Y.Z -f tag=vX.Y.Z`.
+#   - By hand, the same command, to publish (again) after a failure. Versions already on npm are
+#     skipped, so a re-run finishes what is missing.
+#   - A dry run, from any ref (e.g. `--ref main`) and of any published final release:
+#     `gh workflow run npm.yml --ref main -f tag=v2.0.0 -f dry_run=true`. It builds and packs the
+#     five packages and keeps them as a workflow artifact; it never reaches the publish job.
+# Like winget.yml, GitHub dispatches only a workflow that exists on the default branch (main).
+#
+# Two jobs. `build` has no environment and no identity token: it checks the tag, downloads and
+# verifies the archives, and packs the five tarballs. `publish` runs in `package-publish` with
+# `id-token: write`, checks out nothing and runs nothing from the repository: it publishes the
+# packed tarballs. A real publish must run on the tag itself, and the tag must still name the commit
+# a tag run of release-v2-unix.yml built (SEC-93), so the packaging code is the release's own.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (e.g. v2.0.0; final releases only)'
+        required: true
+        type: string
+      dry_run:
+        description: 'Build and pack only; publish nothing'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: npm-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read   # find the release run that built the tag
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag }}
+      DRY_RUN: ${{ inputs.dry_run }}
+    steps:
+      # The tag is input from whoever dispatches: validated before any other use.
+      - name: Check the tag
+        id: ver
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! [[ "$TAG" =~ ^v([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,5})$ ]] || (( 10#${BASH_REMATCH[1]} < 2 )); then
+            echo "::error::'$TAG' is not a final release tag vMAJOR.MINOR.PATCH with MAJOR >= 2"; exit 1
+          fi
+          read -r type obj < <(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '"\(.object.type) \(.object.sha)"')
+          # An annotated tag points at a tag object: follow it (bounded) to the commit.
+          for _ in 1 2 3 4 5; do
+            [ "$type" = "tag" ] || break
+            read -r type obj < <(gh api "repos/$GITHUB_REPOSITORY/git/tags/$obj" --jq '"\(.object.type) \(.object.sha)"')
+          done
+          [ "$type" = "commit" ] || { echo "::error::$TAG does not resolve to a commit"; exit 1; }
+          # SEC-93: only a commit that a tag run of release-v2-unix.yml built (that run dispatches
+          # this one and is still in progress, which the list includes).
+          built="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release-v2-unix.yml/runs?event=push&branch=$TAG&per_page=100" \
+                     --jq '.workflow_runs[] | "\(.head_branch) \(.head_sha)"' | awk -v t="$TAG" '$1 == t { print $2 }' | sort -u)"
+          if ! grep -qx "$obj" <<< "$built"; then
+            echo "::error::$TAG resolves to $obj, which no tag run of release-v2-unix.yml built (built: ${built:-none})."; exit 1
+          fi
+          # A real publish runs this file and the packaging code as the release has them.
+          if [ "$DRY_RUN" != "true" ] && { [ "$GITHUB_REF" != "refs/tags/$TAG" ] || [ "$GITHUB_SHA" != "$obj" ]; }; then
+            echo "::error::Publish on the tag itself: gh workflow run npm.yml --ref $TAG -f tag=$TAG (this run is on $GITHUB_REF)."; exit 1
+          fi
+          rel="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '"\(.draft) \(.prerelease)"')"
+          [ "$rel" = "false false" ] || { echo "::error::The $TAG release is a draft or a pre-release."; exit 1; }
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "$TAG is $obj"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      # release-v2-unix.yml dispatches this once its own files are attached; the Windows zip comes
+      # from release-v2.yml, whose upload may still be finishing.
+      - name: Wait for the Windows zip
+        shell: bash
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          zip="CodeShellManager-${VERSION}-win-x64.zip"
+          for _ in $(seq 1 60); do
+            names="$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null || true)"
+            if grep -qx "$zip" <<< "$names"; then
+              echo "$zip is on the release."; exit 0
+            fi
+            sleep 30
+          done
+          echo "::error::$zip did not appear on the $TAG release within 30 minutes (did release-v2.yml fail?)."
+          exit 1
+
+      - name: Build and pack the packages
+        shell: bash
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D dl \
+            -p "CodeShellManager-${VERSION}-win-x64.zip" \
+            -p "CodeShellManager-${VERSION}-linux-x86_64.tar.gz" -p "CodeShellManager-${VERSION}-linux-aarch64.tar.gz" \
+            -p "CodeShellManager-${VERSION}-macos-universal.zip" \
+            -p SHA256SUMS-linux-x86_64.txt -p SHA256SUMS-linux-aarch64.txt -p SHA256SUMS-macos.txt
+          ( cd dl
+            for a in x86_64 aarch64; do grep " CodeShellManager-${VERSION}-linux-${a}.tar.gz\$" "SHA256SUMS-linux-${a}.txt" | sha256sum -c -; done
+            grep " CodeShellManager-${VERSION}-macos-universal.zip\$" SHA256SUMS-macos.txt | sha256sum -c - )
+          mkdir -p in/win32-x64 in/linux in/darwin-universal
+          # Refuse archive entries that would land outside the target folder.
+          if unzip -Z1 "dl/CodeShellManager-${VERSION}-win-x64.zip" | grep -E '(^/|\.\.|\\)'; then echo "::error::unexpected path in the Windows zip"; exit 1; fi
+          if unzip -Z1 "dl/CodeShellManager-${VERSION}-macos-universal.zip" | grep -E '(^/|\.\.)'; then echo "::error::unexpected path in the macOS zip"; exit 1; fi
+          unzip -q "dl/CodeShellManager-${VERSION}-win-x64.zip" -d in/win32-x64
+          unzip -q "dl/CodeShellManager-${VERSION}-macos-universal.zip" -d in/darwin-universal
+          for a in x86_64 aarch64; do tar -xzf "dl/CodeShellManager-${VERSION}-linux-${a}.tar.gz" -C in/linux; done
+          node packaging/npm/build.mjs --version "$VERSION" --out npm-out \
+            --win32-x64 in/win32-x64 \
+            --linux-x64 "in/linux/CodeShellManager-${VERSION}-linux-x86_64" \
+            --linux-arm64 "in/linux/CodeShellManager-${VERSION}-linux-aarch64" \
+            --darwin-universal in/darwin-universal
+          # Packed here, so the publish job needs no checkout and the tarballs keep the programs'
+          # executable bits (an artifact of loose files would lose them). Named <order>-<dir>.tgz:
+          # platform packages first, as the launcher's optional dependencies must exist before it.
+          mkdir packed
+          n=1
+          for d in win32-x64 linux-x64 linux-arm64 darwin-universal codeshellmanager; do
+            f="$(cd "npm-out/$d" && npm pack --ignore-scripts --pack-destination "$GITHUB_WORKSPACE/packed" --json | node -e 'let s="";process.stdin.on("data",c=>s+=c).on("end",()=>console.log(JSON.parse(s)[0].filename))')"
+            mv "packed/$f" "packed/$n-$d.tgz"
+            n=$((n + 1))
+          done
+          ls -la packed
+
+      - name: Keep the packed packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: npm-packages-${{ steps.ver.outputs.version }}
+          path: packed/*.tgz
+          if-no-files-found: error
+          retention-days: 14
+
+  # NPM_PUBLISH unset or not `true`: npm publishing is switched off (a dry run still packs).
+  paused:
+    needs: build
+    if: ${{ !inputs.dry_run && vars.NPM_PUBLISH != 'true' }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Publishing is switched off
+        run: echo "::notice::The repository variable NPM_PUBLISH is not 'true'; nothing was published to npm."
+
+  publish:
+    needs: build
+    if: ${{ !inputs.dry_run && vars.NPM_PUBLISH == 'true' }}
+    # npm's trusted publisher entries name this environment; it should allow `v*` tags only
+    # (docs/release.md, "Manual hardening").
+    environment: package-publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write   # the OIDC token npm exchanges for a one-off publish credential
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      # No checkout: this job runs nothing from the repository.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: npm-packages-${{ needs.build.outputs.version }}
+          path: packed
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      # Trusted publishing needs npm 11.5.1 or later; one exact version, not whatever is newest.
+      - name: npm 11.21.3
+        run: npm install -g npm@11.21.3 --ignore-scripts && npm --version
+
+      # "latest" only for the highest final version: a hotfix on an older line (2.0.1 after 2.1.0)
+      # goes under the tag release-<major>.<minor> instead, like the GitHub release's "latest".
+      # A version already on npm is skipped, so a re-run finishes the rest.
+      - name: Publish
+        shell: bash
+        run: |
+          set -euo pipefail
+          highest="$( { npm view codeshellmanager versions --json 2>/dev/null | node -e 'let s="";process.stdin.on("data",c=>s+=c).on("end",()=>{let v=[];try{v=[].concat(JSON.parse(s))}catch{}console.log(v.join("\n"))})'; echo "$VERSION"; } \
+                      | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
+          if [ "$highest" = "$VERSION" ]; then tag=latest; else tag="release-$(cut -d. -f1-2 <<< "$VERSION")"; fi
+          echo "Publishing $VERSION with the npm tag $tag (highest final: $highest)."
+          for f in packed/*.tgz; do
+            name="$(tar -xOzf "$f" package/package.json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).name')"
+            if npm view "${name}@${VERSION}" version > /dev/null 2>&1; then
+              echo "::notice::${name}@${VERSION} is already on npm; skipped."; continue
+            fi
+            npm publish "$f" --access public --tag "$tag"
+          done

@@ -9,11 +9,11 @@ const path = require('path');
 
 // process.platform-process.arch -> the platform package. macOS has one universal package.
 const PACKAGES = {
-  'win32-x64': '@umage-ai/codeshellmanager-win32-x64',
-  'linux-x64': '@umage-ai/codeshellmanager-linux-x64',
-  'linux-arm64': '@umage-ai/codeshellmanager-linux-arm64',
-  'darwin-arm64': '@umage-ai/codeshellmanager-darwin-universal',
-  'darwin-x64': '@umage-ai/codeshellmanager-darwin-universal',
+  'win32-x64': '@umage.ai/codeshellmanager-win32-x64',
+  'linux-x64': '@umage.ai/codeshellmanager-linux-x64',
+  'linux-arm64': '@umage.ai/codeshellmanager-linux-arm64',
+  'darwin-arm64': '@umage.ai/codeshellmanager-darwin-universal',
+  'darwin-x64': '@umage.ai/codeshellmanager-darwin-universal',
 };
 
 function fail(message) {

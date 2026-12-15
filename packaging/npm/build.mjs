@@ -29,7 +29,7 @@ const PLATFORMS = {
     must: ['CodeShellManager.app/Contents/MacOS/codeshell', 'CodeShellManager.app/Contents/MacOS/csm'],
   },
 };
-const SCOPE = '@umage-ai';
+const SCOPE = '@umage.ai';
 const EXECUTABLES = ['codeshell', 'csm', 'csm-review', 'csm-session-summary'];
 
 function args() {
