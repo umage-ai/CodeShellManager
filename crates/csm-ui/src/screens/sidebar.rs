@@ -5,7 +5,8 @@
 //! Drag and drop: a live row drags onto a rail tab or a group header (`session_move_to_group`
 //! into that group), or between rows, where an insertion line shows the slot. The slot is an
 //! anchor ("before X" / "after Y", `csm_core::sidebar_drop`), never an index, so it means the
-//! same place in the sidebar, the panes and `state.json`. Renaming (F2), renaming a group and
+//! same place in the sidebar, the panes and `state.json`. Dropped on a pane of a tiled layout,
+//! the session shows there (`panes::row_drop`). Renaming (F2), renaming a group and
 //! naming a new one happen in place.
 
 use csm_core::sidebar_drop::{self, SidebarRow, SidebarRowKind};
