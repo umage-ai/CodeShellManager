@@ -1181,8 +1181,12 @@ pub fn close_action(s: &SessionView, quiet: bool) -> Action {
 
 /// What the ✕ and Ctrl+W do to a live `s` when `CloseButtonSleeps` is on: `session_sleep`, asking
 /// first when it is busy (sleeping ends the process as closing does) unless that warning is off.
-pub fn sleep_action(s: &SessionView, quiet: bool) -> Action {
-    let busy = matches!(s.status, Status::Working | Status::Approval | Status::Question);
+/// `cut_off`: ending it now would cut off work its status may not show (a build in a plain shell,
+/// see `CsmApp::busy_session_ids`). `session_sleep` has no guard of its own, as `session_close` has.
+pub fn sleep_action(s: &SessionView, cut_off: bool, quiet: bool) -> Action {
+    let by_status = matches!(s.status, Status::Working | Status::Approval | Status::Question);
+    let busy = by_status || cut_off;
+    let doing = if by_status { s.status_text().to_lowercase() } else { "producing output".to_owned() };
     let sleep = Action::Tool("session_sleep", json!({"session_id": s.id}));
     if busy && !quiet {
         Action::Confirm(crate::app::ConfirmState {
@@ -1190,9 +1194,8 @@ pub fn sleep_action(s: &SessionView, quiet: bool) -> Action {
             also: None,
             title: format!("Put {} to sleep?", s.name),
             body: format!(
-                "{} is busy ({}). Sleeping ends the process and cuts that off; the session stays in the sidebar to wake later.",
-                s.name,
-                s.status_text().to_lowercase()
+                "{} is busy ({doing}). Sleeping ends the process and cuts that off; the session stays in the sidebar to wake later.",
+                s.name
             ),
             yes_label: "Sleep anyway".into(),
             no_label: "Keep it running".into(),

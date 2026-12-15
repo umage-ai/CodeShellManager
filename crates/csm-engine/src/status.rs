@@ -146,8 +146,17 @@ pub(crate) fn is_busy(status: Status, live: bool, reports_status: bool, last_out
 
 /// What the program says it is doing. A task left running in the background after the turn (a dev
 /// server) is not work in progress; a subagent is, and `subagents_running` tells them apart.
-pub(crate) fn program_summary(rt: &SessionRt, subagents_running: usize) -> csm_core::program_status_records::ProgramStatusSummary {
-    if subagents_running > 0 { rt.records.summarize() } else { rt.records.summarize_turn() }
+/// `None` (see [`subagents_running`]): nothing can, so whatever is reported working counts.
+pub(crate) fn program_summary(rt: &SessionRt, subagents_running: Option<usize>) -> csm_core::program_status_records::ProgramStatusSummary {
+    if subagents_running == Some(0) { rt.records.summarize_turn() } else { rt.records.summarize() }
+}
+
+/// How many subagents session `id` runs now, or `None` when the app cannot tell: only a Claude
+/// session whose transcript is followed (a local one) shows its subagents on disk. A session
+/// over SSH or in WSL, or another program, does not.
+pub(crate) fn subagents_running(state: &crate::state::State, id: &str) -> Option<usize> {
+    let followed = state.rt.claude_transcripts.contains_key(id);
+    followed.then(|| state.rt.subagents.get(id).map_or(0, |r| r.running))
 }
 
 /// The unified status of a session plus its progress and message.
@@ -156,7 +165,7 @@ pub(crate) fn derive(
     restarting: bool,
     rt: Option<&SessionRt>,
     mark: Option<&crate::plugins::PluginMark>,
-    subagents_running: usize,
+    subagents_running: Option<usize>,
 ) -> (Status, Option<u8>, Option<String>) {
     if is_dormant {
         return (Status::Asleep, None, None);

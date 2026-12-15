@@ -292,7 +292,7 @@ pub(crate) fn layout_key(state: &State) -> String {
 /// Builds a session's view (also updates when it entered the inbox).
 pub(crate) fn session_view(state: &State, s: &csm_core::models::ShellSession) -> SessionView {
     let rt = state.rt.sessions.get(&s.id);
-    let subagents_running = state.rt.subagents.get(&s.id).map_or(0, |r| r.running);
+    let subagents_running = status::subagents_running(state, &s.id);
     let (st, progress, message) =
         status::derive(s.is_dormant, state.rt.restarting.contains(&s.id), rt, state.rt.plugin_marks.get(&s.id), subagents_running);
     // Lost its connection and connecting again by itself: that is its status until it is back.
@@ -361,7 +361,7 @@ pub(crate) fn session_view(state: &State, s: &csm_core::models::ShellSession) ->
         open_with: crate::tools::open::targets(&state.app.settings.open_with, s),
         look: Some(csm_core::look::Look::from_session(s)).filter(|l| !l.is_empty()),
         reconnect,
-        subagents_running,
+        subagents_running: state.rt.subagents.get(&s.id).map_or(0, |r| r.running),
         subagents_total: state.rt.subagents.get(&s.id).map_or(0, |r| r.total()),
         subagents: state.rt.subagents.get(&s.id).cloned(),
     }

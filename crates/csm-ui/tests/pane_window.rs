@@ -515,6 +515,31 @@ fn with_close_button_sleeps_the_x_and_ctrl_w_sleep_and_the_menus_close_still_clo
 }
 
 #[test]
+fn sleeping_by_the_close_button_asks_when_a_quiet_status_hides_a_build() {
+    for quiet in [false, true] {
+        let mut b = backend(ThemeKind::Mocha);
+        b.model_mut().sessions.iter_mut().find(|s| s.id == "webps").unwrap().status = Status::Idle;
+        b.printing = vec!["webps".into()];
+        b.publish();
+        let mut h = harness(app_with(b));
+        settle(&mut h);
+        h.state_mut().prefs.close_button_sleeps = true;
+        h.state_mut().prefs.warn_on_close_when_busy = !quiet;
+        let ctx = h.ctx.clone();
+        let before = h.state().submitted().len();
+        h.state_mut().run(&ctx, Action::CloseButton("webps".into()));
+        settle(&mut h);
+        if !quiet {
+            assert!(calls_since(&h, before, "session_sleep").is_empty(), "asked first");
+            assert!(h.query_by_label_contains("producing output").is_some(), "and says why");
+            h.get_by_label_contains("Sleep anyway").click();
+            settle(&mut h);
+        }
+        assert_eq!(calls_since(&h, before, "session_sleep"), vec![json!({"session_id": "webps"})]);
+    }
+}
+
+#[test]
 fn ctrl_w_follows_the_close_button_setting() {
     for (sleeps, tool) in [(false, "session_close"), (true, "session_sleep")] {
         let mut h = h();

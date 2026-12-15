@@ -1944,7 +1944,8 @@ impl CsmApp {
                 self.ui.menu = None;
                 let Some(s) = self.model.session(&id) else { return };
                 let next = if self.prefs.close_button_sleeps && s.status.is_live() {
-                    screens::panes::sleep_action(s, !self.prefs.warn_on_close_when_busy)
+                    let cut_off = self.busy_session_ids().contains(&id);
+                    screens::panes::sleep_action(s, cut_off, !self.prefs.warn_on_close_when_busy)
                 } else {
                     Action::CloseSession(id)
                 };

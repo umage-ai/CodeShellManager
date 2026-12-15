@@ -180,26 +180,21 @@ fn unsubmitted_text_into_a_program_without_bracketed_paste_never_carries_an_ente
 }
 
 #[test]
-fn a_site_left_running_in_the_background_does_not_keep_the_session_working() {
+fn background_work_counts_when_the_app_cannot_tell_a_subagent_from_a_site() {
+    // No transcript is followed here, as for Claude over SSH or in WSL: the working child may be a
+    // subagent, so the session stays working and a close still asks.
     let h = H::new();
     let id = h.session("claude");
     let pty = h.pty(0);
     pty.emit(&osc7501("state=working"));
     h.wait_status(&id, Status::Working);
-    pty.emit(&osc7501("state=working:id=server"));
+    pty.emit(&osc7501("state=working:id=agent"));
     pty.emit(&osc7501("state=done"));
-    let v = h.wait_status(&id, Status::DoneUnseen);
-    assert_eq!(v.inbox, vec![id.clone()], "the finished turn is reported");
-    h.ok("session_focus", json!({"session_id": id}));
-    h.wait_status(&id, Status::Idle);
-    assert_eq!(h.ok("session_get", json!({"session_id": id})).data["busy"], Value::Null);
-    // The next turn, and one that asks, show as always.
-    pty.emit(&osc7501("state=working"));
-    h.wait_status(&id, Status::Working);
-    pty.emit(&osc7501("state=blocked:kind=permission"));
-    h.wait_status(&id, Status::NeedsYouApproval);
-    pty.emit(&osc7501("state=idle"));
-    h.wait_status(&id, Status::Idle);
+    h.wait_until("both reports", |_| h.ok("session_get", json!({"session_id": id})).data["program_status"]["records"] == 2);
+    assert_eq!(h.engine.view().session(&id).unwrap().status, Status::Working);
+    assert!(matches!(h.ui("session_close", json!({"session_id": id})), Err(ToolError::Refused(_))));
+    pty.emit(&osc7501("state=done:id=agent"));
+    h.wait_status(&id, Status::DoneUnseen);
 }
 
 #[test]

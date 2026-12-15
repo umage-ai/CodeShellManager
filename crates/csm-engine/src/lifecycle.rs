@@ -1379,7 +1379,7 @@ pub(crate) fn busy_reason(state: &State, id: &str) -> Option<String> {
     if matches!(rt.phase, Phase::Exited { .. }) {
         return None;
     }
-    let sum = crate::status::program_summary(rt, state.rt.subagents.get(id).map_or(0, |r| r.running));
+    let sum = crate::status::program_summary(rt, crate::status::subagents_running(state, id));
     csm_core::busy_rules::reason(rt.has_program_status, sum.state, sum.progress, 0, rt.io.last_output(), now_ms())
 }
 
