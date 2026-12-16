@@ -25,6 +25,9 @@ Release notes for 0.x (the WPF app, up to 0.11) are on the
   group up / Move group down.
 - **A one-time "Star on GitHub" card** shows at the bottom right after seven days of use. It never takes
   the keyboard; *Later* asks again after seven more days of use, *Don't ask again* never does.
+- **Windows: Ctrl+V pastes an image into Claude**, as it already did in a remote window. Claude
+  Code on Windows reads an image from the clipboard on Alt+V, not Ctrl+V, so Ctrl+V with a
+  screenshot did nothing. Alt+V still works. Sessions in WSL and over SSH are unchanged.
 - **The pane header's editor button shows your editor's own icon** instead of `{ }`, so it is
   easier to spot. The icon is read from the installed program (Windows: the program's icon
   resource; Linux: the PNG its `.desktop` file names in the icon theme), never bundled.

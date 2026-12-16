@@ -235,7 +235,7 @@ files to the same GitHub release. `docs/distribution.md` explains every file and
 a warning; a final tag fails. Check them without a tag:
 `git push origin <tag>:refs/heads/release-macos/<tag>`, then delete the branch.
 
-**Once, before 2.0.0 final:** the npm organisation and `NPM_TOKEN`, `umage-ai/homebrew-tap` and
+**Once, before 2.0.0 final:** `umage-ai/homebrew-tap` and
 `HOMEBREW_TAP_TOKEN`, the AUR account and `AUR_SSH_PRIVATE_KEY` (`docs/distribution.md`,
 section 6, in that order). Each package job is skipped with a notice while its secret is missing.
 
@@ -269,15 +269,20 @@ On every tag (beta, rc or final):
    build. `spctl --assess --type execute --verbose /Applications/CodeShellManager.app` says
    "Notarized Developer ID". **Settings > Add-ons > Install samples** installs `theme-fun` with its
    fonts. `/Applications/CodeShellManager.app/Contents/MacOS/csm app-info` reaches the app.
-5. **Final tags only: the package managers.** `publish-packages.yml` runs as the last job of the
-   Linux and macOS run (it never runs for `-beta`/`-rc`):
+5. **Final tags only: the package managers.** `publish-packages.yml` (Homebrew, AUR) runs as a
+   job of the Linux and macOS run, and that run's `npm` job starts `npm.yml`, a run of its own (*Publish
+   to npm*). Neither runs for `-beta`/`-rc`:
    - **Homebrew:** a commit `codeshellmanager <ver>` in `umage-ai/homebrew-tap`; on a Mac,
      `brew update && brew install --cask umage-ai/tap/codeshellmanager` (or `brew upgrade --cask`),
      then `which csm`.
    - **AUR:** a new commit on `aur.archlinux.org/codeshellmanager-bin`; on Arch,
      `yay -S codeshellmanager-bin`.
-   - **npm:** `npm view codeshellmanager version` shows `<ver>`, and the package page shows the
-     provenance badge; `npm install -g codeshellmanager && csm --help` on each platform you have.
+   - **npm** (only while the repository variable `NPM_PUBLISH` is `true`; set it before the tag):
+     the *Publish to npm* run is green; `npm view codeshellmanager dist-tags` shows
+     `latest: <ver>`, and the package page shows the provenance badge;
+     `npm install -g codeshellmanager && csm --help` on each platform you have. A failed run: fix
+     the cause, then `gh workflow run npm.yml --ref v<ver> -f tag=v<ver>` (on the tag itself; it
+     refuses another ref). It skips what npm already has.
    - **Scoop** (from the first release after 2.0.0): the bucket's Excavator picks the release up
      within hours; or run `.\bin\checkver.ps1 -App codeshellmanager -Update` in the bucket.
    A job that was skipped (missing secret) or failed: fix the cause, then
@@ -304,9 +309,9 @@ working branch since #220 (2026-12-14); `v2` is frozen. The list below is kept a
 - `ci.yml` runs only when asked, on a push to a `ci/**` branch (Linux) or `ci-full/**` (all three
   platforms), to keep Actions minutes down; after the merge, keep it that way (do not add `main`).
 - A `v2.*` tag builds Windows (`release-v2.yml`), and Linux and macOS (`release-v2-unix.yml`), into
-  one GitHub release; a final tag then runs `publish-packages.yml` (Homebrew, AUR, npm). Copy
-  `release-v2-unix.yml` and `publish-packages.yml` to `main` with the others (they must be on the
-  default branch to be dispatched by hand).
+  one GitHub release; a final tag then runs `publish-packages.yml` (Homebrew, AUR) and starts
+  `npm.yml` (npm). All three must be on the default branch to be dispatched, by hand or by the
+  release.
 - Until the merge, a `v2.*` tag on a v2 commit runs only v2's workflows (a tag runs the files of
   the commit it points at), so betas are safe to tag now.
 
@@ -750,9 +755,11 @@ environments protect nothing. Only a repository admin can do them, in this order
      `AZURE_SIGNING_ENDPOINT`, `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_PROFILE`,
      `APPLE_CERTIFICATE_P12`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`,
      `APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID`, `APPLE_API_KEY_P8`.
-   - `package-publish`: `CHOCO_API_KEY`, `WINGET_TOKEN`, `NPM_TOKEN`, `AUR_SSH_PRIVATE_KEY`,
+   - `package-publish`: `CHOCO_API_KEY`, `WINGET_TOKEN`, `AUR_SSH_PRIVATE_KEY`,
      `HOMEBREW_TAP_TOKEN`. (`release-v2-unix.yml` still passes the repository secrets to
-     `publish-packages.yml`; once those are gone the called jobs read the environment's.)
+     `publish-packages.yml`; once those are gone the called jobs read the environment's.) npm has
+     no secret: its trusted publishers name this environment, so the tags-only rule of step 3 is
+     what keeps a run from a branch from publishing to npm.
 5. **A bot account for `WINGET_TOKEN`** (SEC-89). komac needs a *classic* token (`public_repo`
    and `workflow`; it cannot open the winget-pkgs pull request with a fine-grained one), and those
    scopes reach every public repository the account can write to. So: create a dedicated GitHub
@@ -784,11 +791,6 @@ Follow-ups (described, not implemented):
   `subscription-id` or `allow-no-subscriptions: true`, no secret) and let
   `azure/trusted-signing-action` use the Azure CLI credential (drop its `azure-client-secret`
   input). No long-lived signing secret is then stored anywhere.
-- **npm trusted publishing.** On npmjs.com, add this repository and `publish-packages.yml` (and the
-  `package-publish` environment) as a trusted publisher for `codeshellmanager` and each
-  `@umage-ai/codeshellmanager-*` package; `npm publish` then authenticates with the job's OIDC
-  token (`id-token: write`, already granted), and `NPM_TOKEN` can be deleted. Needs npm 11.5 or
-  later on the runner.
 - **Dependabot** (`.github/dependabot.yml`) already updates the pinned action SHAs weekly; review
   those pull requests like code (the diff is the new commit). komac is not covered: bump
   `KOMAC_VERSION` and `KOMAC_SHA256` in `winget.yml` by hand.

@@ -348,12 +348,12 @@ fn usage_report_reads_the_history_and_drills_down() {
     let week = h.ok("usage_report", json!({"from": "7d"}));
     let days = week.data["days"].as_array().unwrap();
     assert_eq!(days.len(), 7);
-    assert_eq!(days[6]["day"], json!(jiff::Zoned::now().date().to_string()));
+    assert_eq!(days[6]["day"], json!(jiff::ZonedDateTime::now().date().to_string()));
     let hit = week.data["total"]["cache_hit_rate"].as_f64().unwrap();
     assert!((hit - 40_000.0 / (100.0 + 40_000.0 + 10.0 + 40_000.0 + 1_000.0 + 5.0 + 700.0)).abs() < 1e-9, "{hit}");
     assert!(week.data["total"]["cache_miss_cost_usd"].as_f64().unwrap() > 0.0);
     // A custom range: just the day ten days ago.
-    let ten = (jiff::Zoned::now().date() - jiff::Span::new().days(10)).to_string();
+    let ten = (jiff::ZonedDateTime::now().date() - jiff::Span::new().days(10)).to_string();
     let custom = h.ok("usage_report", json!({"from": ten, "to": ten}));
     assert_eq!(custom.data["total"]["requests"], 1);
     assert_eq!(custom.data["days"].as_array().unwrap().len(), 1);

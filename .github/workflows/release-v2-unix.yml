@@ -2,8 +2,8 @@ name: Release (v2, Linux and macOS)
 
 # CodeShellManager (version 2) for Linux and macOS: release builds and packages. On a release tag
 # the files are attached to the tag's GitHub release (the one release-v2.yml creates for the
-# Windows MSI and zip), and a final tag then bumps Homebrew, the AUR and npm
-# (publish-packages.yml). docs/distribution.md is the plan; docs/release.md the checklist.
+# Windows MSI and zip), and a final tag then bumps Homebrew and the AUR (publish-packages.yml),
+# starts the npm publish (npm.yml) and updates the apt repository (apt-repo.yml). docs/distribution.md is the plan; docs/release.md the checklist.
 #
 # Triggers:
 #   - a `vMAJOR.MINOR.PATCH[-beta.N|-rc.N]` tag with MAJOR >= 2 (e.g. v2.0.0-rc.1; the same rule
@@ -55,7 +55,8 @@ name: Release (v2, Linux and macOS)
 # Without them the app is ad-hoc signed: it runs, but Gatekeeper blocks the first launch of a
 # downloaded copy (System Settings > Privacy & Security > Open Anyway).
 # Package managers (final tags only; each job is skipped with a notice when its secret is missing):
-#   HOMEBREW_TAP_TOKEN, AUR_SSH_PRIVATE_KEY, NPM_TOKEN: see publish-packages.yml.
+#   HOMEBREW_TAP_TOKEN, AUR_SSH_PRIVATE_KEY: see publish-packages.yml. npm needs no secret
+#   (trusted publishing, npm.yml).
 
 on:
   push:
@@ -167,7 +168,7 @@ jobs:
           persist-credentials: false
 
       # The gate's toolchain (see ci.yml).
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.97"
       # The Linux job holds no secrets (read-only token, artifacts only), so a dry run may use the
@@ -439,7 +440,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.97"
           targets: aarch64-apple-darwin,x86_64-apple-darwin
@@ -774,7 +775,7 @@ jobs:
       # updates the release that workflow created, and with no body and generate_release_notes on,
       # the action would append a second copy of the generated notes to the existing text.
       - name: Attach to the GitHub release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: ${{ github.ref_name }}
           prerelease: ${{ needs.version.outputs.prerelease == 'true' }}
@@ -785,14 +786,13 @@ jobs:
           files: upload/*
 
 
-  # ── Package managers (final releases only): Homebrew tap, AUR, npm ───────────────────────
+  # ── Package managers (final releases only): Homebrew tap, AUR ─────────────────────────────
   packages:
     needs: [version, github-release]
     if: needs.version.outputs.final == 'true'
     uses: ./.github/workflows/publish-packages.yml
     permissions:
       contents: read
-      id-token: write   # npm provenance
       actions: read     # publish-packages.yml checks which run built the tag (a dispatch)
     with:
       tag: ${{ github.ref_name }}
@@ -802,7 +802,30 @@ jobs:
     secrets:
       HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
       AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
-      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  # ── npm (final releases only): started, not called ───────────────────────────────────────
+  # npm trusted publishing accepts the workflow a run STARTS from, so npm.yml is dispatched (on the
+  # tag itself) rather than called from here: its name is then the same whether this release or a
+  # person starts it. It publishes from the files now on the release, and waits for the Windows zip.
+  npm:
+    needs: [version, github-release]
+    # The deliberate switch: npm is published only while the repository variable NPM_PUBLISH is
+    # `true` (Settings > Secrets and variables > Actions > Variables). Unset, this job is skipped.
+    if: needs.version.outputs.final == 'true' && vars.NPM_PUBLISH == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write    # dispatch npm.yml (this job only)
+    env:
+      GH_TOKEN: ${{ github.token }}
+      # Validated by the version job (strict regex) before this job can run.
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: Start npm.yml on the tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh workflow run npm.yml -R "$GITHUB_REPOSITORY" --ref "$TAG" -f tag="$TAG"
+          echo "::notice::npm.yml started for $TAG: see the Publish to npm workflow's runs."
 
   # ── The apt repository on GitHub Pages (final releases only) ─────────────────────────────
   apt:
