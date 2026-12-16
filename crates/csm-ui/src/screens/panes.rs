@@ -19,7 +19,7 @@ use crate::app::{Action, ConfirmState, CsmApp, Menu, PaneHost};
 use crate::icons;
 use crate::model::{Kind, Layout, LayoutMode, Scope, SessionId, SessionView, SplitDir, SplitNode, Status, UiModel};
 use crate::screens::sidebar::kind_badge;
-use crate::terminal::view::{PASTE_MAX_BYTES, PasteRequest};
+use crate::terminal::view::{PASTE_MAX_BYTES, PasteRequest, image_paste_key};
 use crate::terminal::{SourceState, TerminalSource, TerminalView, ViewOptions, lock};
 use crate::theme::{self, Tokens, alpha, icon, radius, semibold, size, space, text};
 use crate::widgets::{self, ButtonKind};
@@ -1242,6 +1242,7 @@ pub fn pane(
             shift_enter_newline: *shift_enter_newline,
             option_as_meta: *option_as_meta,
             remote: model.remote,
+            image_key: image_paste_key(cfg!(windows), claude, s.kind == Kind::Local),
             ..opts
         };
         let view = views.entry(view_key.clone()).or_insert_with(|| TerminalView::new(Id::new(("csm-pane", view_key.clone()))));

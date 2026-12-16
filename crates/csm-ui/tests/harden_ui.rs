@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use csm_term::alacritty_terminal::term::TermMode;
 use csm_term::{GridSize, ReplySink, TermConfig, Terminal, load_mode};
 use csm_ui::terminal::fonts::{FontSet, Style, embedded_mono, face_from_bytes, validate_face};
-use csm_ui::terminal::view::{PASTE_MAX_BYTES, PasteRequest, plan_paste};
+use csm_ui::terminal::view::{PASTE_MAX_BYTES, PasteRequest, image_paste_key, plan_paste};
 use csm_ui::terminal::{SourceState, TerminalRenderer, TerminalSource, TerminalView, ViewOptions};
 use egui::{Event, Id, Modifiers, PointerButton, pos2, vec2};
 use egui_kittest::Harness;
@@ -24,6 +24,7 @@ struct Rec {
     mode: Arc<AtomicU32>,
     mouse: Mutex<Vec<Vec<u8>>>,
     pasted: Mutex<Vec<String>>,
+    keys: Mutex<Vec<Vec<u8>>>,
 }
 
 impl Rec {
@@ -31,7 +32,7 @@ impl Rec {
         let mut t = Terminal::new(grid, TermConfig::default(), Arc::new(Discard));
         t.advance(feed);
         let mode = t.shared_mode();
-        Self { term: Arc::new(Mutex::new(t)), mode, mouse: Mutex::new(Vec::new()), pasted: Mutex::new(Vec::new()) }
+        Self { term: Arc::new(Mutex::new(t)), mode, mouse: Mutex::new(Vec::new()), pasted: Mutex::new(Vec::new()), keys: Mutex::new(Vec::new()) }
     }
 }
 
@@ -49,6 +50,9 @@ impl TerminalSource for Rec {
         }
     }
     fn write(&self, _: &[u8]) {}
+    fn send_key(&self, bytes: &[u8]) {
+        self.keys.lock().unwrap().push(bytes.to_vec());
+    }
     fn send_mouse(&self, bytes: &[u8]) {
         self.mouse.lock().unwrap().push(bytes.to_vec());
     }
@@ -67,6 +71,7 @@ struct Ui {
     rect: egui::Rect,
     open_links: Vec<String>,
     pastes: Vec<PasteRequest>,
+    image_key: &'static [u8],
 }
 
 fn ui_for(source: Rec, pt: f32, cols: f32, rows: f32) -> (Harness<'static, Ui>, f32, f32) {
@@ -81,10 +86,11 @@ fn ui_for(source: Rec, pt: f32, cols: f32, rows: f32) -> (Harness<'static, Ui>, 
         rect: egui::Rect::from_min_size(egui::Pos2::ZERO, size),
         open_links: Vec::new(),
         pastes: Vec::new(),
+        image_key: ViewOptions::default().image_key,
     };
     let mut h = Harness::builder().with_size(size + vec2(10.0, 10.0)).with_pixels_per_point(1.0).build_ui_state(
         |ui, s: &mut Ui| {
-            let opts = ViewOptions { request_focus: true, ..ViewOptions::default() };
+            let opts = ViewOptions { request_focus: true, image_key: s.image_key, ..ViewOptions::default() };
             let rect = s.rect;
             let r = s.view.show(ui, &s.source, &mut s.renderer, rect, &opts);
             s.open_links.extend(r.open_link);
@@ -163,6 +169,19 @@ fn the_view_holds_a_multi_line_paste_back_for_a_yes() {
     h.step();
     assert_eq!(h.state().source.pasted.lock().unwrap().len(), 1);
     assert!(h.state().pastes.is_empty());
+}
+
+/// Ctrl+V with an image on the clipboard: egui delivers only the V's release.
+#[test]
+fn an_image_paste_sends_the_panes_image_key() {
+    for key in [image_paste_key(true, true, true), image_paste_key(true, false, true)] {
+        let (mut h, _, _) = small(b"$ ");
+        h.state_mut().image_key = key;
+        h.step();
+        h.event(Event::Key { key: egui::Key::V, physical_key: None, pressed: false, repeat: false, modifiers: egui::Modifiers::COMMAND });
+        h.step();
+        assert_eq!(*h.state().source.keys.lock().unwrap(), vec![key.to_vec()]);
+    }
 }
 
 // ── COR-12 ──────────────────────────────────────────────────────────────────────────────────
