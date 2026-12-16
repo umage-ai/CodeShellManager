@@ -76,6 +76,9 @@ pub struct ViewOptions {
     /// The pane belongs to a remote window: a pasted image is not passed on (the office's clipboard
     /// is not the laptop's; [`ViewResponse::image_paste`] says so instead).
     pub remote: bool,
+    /// The key a pasted image (Ctrl+V with no text on the clipboard) is sent as; see
+    /// [`image_paste_key`]. Not used by a `remote` pane.
+    pub image_key: &'static [u8],
     /// `OptionAsMeta` (macOS only): Option+letter sends ESC+letter, as Alt does elsewhere. Off,
     /// Option types the character the keyboard layout gives it (`@`, `[`, `{` on many layouts).
     pub option_as_meta: bool,
@@ -94,9 +97,20 @@ impl Default for ViewOptions {
             clean_copy: false,
             shift_enter_newline: true,
             remote: false,
+            image_key: CTRL_V,
             option_as_meta: false,
         }
     }
+}
+
+/// `^V`, what a terminal passes on for a Ctrl+V it has no text for.
+const CTRL_V: &[u8] = &[0x16];
+
+/// The key that makes the program in a pane read an image off the clipboard. `^V`, except for
+/// Claude Code running on Windows itself: there its image paste is Alt+V (`ESC v`) and `^V` does
+/// nothing. Claude in WSL or over SSH runs on Linux (or a Mac), where it is `^V`.
+pub fn image_paste_key(windows: bool, claude: bool, local: bool) -> &'static [u8] {
+    if windows && claude && local { b"\x1bv" } else { CTRL_V }
 }
 
 /// The cell area inside `rect`: the session's edges when it has them, else the symmetric padding.
@@ -300,6 +314,7 @@ pub struct TerminalView {
     alt_meta: bool,
     /// This frame's [`ViewOptions::remote`], and whether an image paste was refused this frame.
     remote: bool,
+    image_key: &'static [u8],
     image_paste: bool,
     /// A paste to pass up this frame ([`ViewResponse::paste`]).
     paste_req: Option<PasteRequest>,
@@ -447,6 +462,7 @@ impl TerminalView {
             shift_enter_newline: true,
             alt_meta: true,
             remote: false,
+            image_key: CTRL_V,
             image_paste: false,
             paste_req: None,
             copy_reply: false,
@@ -573,6 +589,7 @@ impl TerminalView {
         self.alt_meta = alt_is_meta(cfg!(target_os = "macos"), opts.option_as_meta);
         self.copy_reply = false;
         self.remote = opts.remote;
+        self.image_key = opts.image_key;
         self.image_paste = false;
         self.paste_req = None;
         if opts.interactive
@@ -798,13 +815,13 @@ impl TerminalView {
         let mut open_link = None;
         let mut typed = false;
         if focused && self.paste.step(&events, ui.input(|i| i.modifiers)) {
-            // A paste of something that isn't text (an image): pass the raw ^V through, as a
-            // terminal does, so the program (Claude Code) reads the clipboard itself. A remote
+            // A paste of something that isn't text (an image): send the program's own image-paste
+            // key (`image_paste_key`), so it (Claude Code) reads the clipboard itself. A remote
             // pane cannot: the office would read its own clipboard, so nothing is sent.
             if self.remote {
                 self.image_paste = true;
             } else {
-                source.send_key(&[0x16]);
+                source.send_key(self.image_key);
                 typed = true;
             }
         }
@@ -1139,6 +1156,15 @@ mod tests {
         let ctrl = egui::Modifiers { ctrl: true, ..Default::default() };
         let (k, m) = map_key(egui::Key::C, ctrl, false).unwrap();
         assert_eq!(input::encode_key_with(k, m, TermMode::empty(), true).unwrap().0, vec![0x03]);
+    }
+
+    #[test]
+    fn an_image_paste_is_alt_v_only_for_claude_on_windows_itself() {
+        assert_eq!(image_paste_key(true, true, true), b"\x1bv");
+        // Claude in WSL or over SSH, other programs, and Claude on Linux or a Mac: ^V.
+        assert_eq!(image_paste_key(true, true, false), [0x16]);
+        assert_eq!(image_paste_key(true, false, true), [0x16]);
+        assert_eq!(image_paste_key(false, true, true), [0x16]);
     }
 
     #[test]
