@@ -36,13 +36,10 @@ pub struct PaneOpts {
     /// Overview mini-terminal: a preview, click focuses.
     pub mini: bool,
     pub floating: bool,
-    /// Shown because it is active but not pinned while others are (Side by side: "Not pinned").
-    pub preview: bool,
     /// In its own OS window.
     pub torn: bool,
     pub active: bool,
     pub focus: bool,
-    pub pinned: bool,
     /// Filling the whole canvas (`pane_maximize`); the window bar offers Restore.
     pub maximized: bool,
 }
@@ -77,50 +74,91 @@ pub fn grid_cells(area: Rect, cols: usize, rows: usize, gap: f32) -> Vec<Rect> {
         .collect()
 }
 
-/// Side by side with nothing pinned shows at most this many live sessions.
-pub const SIDE_UNPINNED_MAX: usize = 4;
+/// Side by side shows at most this many panes.
+pub const SIDE_MAX: usize = 4;
 
-/// Which sessions a layout shows, and where. `companion` is the unpinned session used last in
-/// this scope (Side by side keeps it beside the pins while a pinned one is active).
-/// The unpinned Side by side panes, kept in place from one frame to the next: sessions that are
-/// no longer live leave their pane to the next live one (sidebar order), and an active session
-/// that is not shown takes the pane of the session used longest ago (`last_used`, missing =
-/// never), so the panes being worked in never move.
-pub fn side_slots(prev: &[SessionId], live: &[SessionId], active: Option<&str>, last_used: &HashMap<SessionId, f64>) -> Vec<SessionId> {
-    let cap = SIDE_UNPINNED_MAX.min(live.len());
-    let mut slots: Vec<Option<SessionId>> = prev.iter().take(cap).map(|s| live.contains(s).then(|| s.clone())).collect();
-    // Holes and missing panes take the active session first, then live ones in sidebar order.
-    let mut spare = active.filter(|a| live.iter().any(|l| l == a)).map(str::to_owned).into_iter().chain(live.iter().cloned());
-    let mut next = |slots: &Vec<Option<SessionId>>| spare.find(|c| !slots.iter().flatten().any(|s| s == c));
-    for i in 0..slots.len() {
-        if slots[i].is_none() {
-            slots[i] = next(&slots);
-        }
+/// How many panes a tiled layout (Side by side, Grid) has room for; `None` for the others.
+pub fn tile_cap(layout: &Layout) -> Option<usize> {
+    match layout.mode {
+        LayoutMode::Side => Some(SIDE_MAX),
+        LayoutMode::Grid => Some(layout.grid.cells()),
+        _ => None,
     }
-    while slots.len() < cap {
-        match next(&slots) {
-            Some(c) => slots.push(Some(c)),
-            None => break,
-        }
-    }
-    let mut slots: Vec<SessionId> = slots.into_iter().flatten().collect();
-    if let Some(a) = active
-        && live.iter().any(|l| l == a)
-        && !slots.iter().any(|s| s == a)
-    {
-        let used = |s: &SessionId| last_used.get(s).copied().unwrap_or(f64::NEG_INFINITY);
-        let oldest = slots.iter().enumerate().min_by(|x, y| used(x.1).total_cmp(&used(y.1))).map(|(i, _)| i);
-        match oldest {
-            Some(i) => slots[i] = a.to_owned(),
-            None => slots.push(a.to_owned()),
-        }
-    }
-    slots
 }
 
-/// `slots` is the unpinned Side by side panes as kept across frames ([`side_slots`]); `None` takes
-/// the first live sessions in sidebar order.
-pub fn plan(model: &UiModel, scope: &Scope, layout: &Layout, area: Rect, companion: Option<&str>, slots: Option<&[SessionId]>) -> Vec<(SessionId, Rect, PaneOpts)> {
+/// The panes of a tiled layout (Side by side, Grid), kept from one frame to the next (UI-only
+/// state, per scope; [`tiles`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Tiles {
+    /// The sessions in the panes, in pane order.
+    pub shown: Vec<SessionId>,
+    /// The scope's live sessions, in list order, when `shown` was last worked out.
+    pub order: Vec<SessionId>,
+    /// The session that was active then (the focused pane).
+    pub active: Option<SessionId>,
+}
+
+/// Which sessions a tiled layout shows, in pane order. The rules, and nothing cleverer:
+///
+/// - The panes show the session list's order: at first (and whenever the list is reordered) the
+///   first `cap` live sessions of the list. Swapping two shown sessions in the list (a pane
+///   dragged onto another, Move left / right) swaps their panes.
+/// - A session that goes (closed, asleep, minimized) leaves its pane to the next one in the list.
+/// - An active session that is not shown (a click in the sidebar) takes the pane that was focused
+///   before it; every other pane stays where it is.
+pub fn tiles(prev: &Tiles, live: &[SessionId], active: Option<&str>, cap: usize) -> Tiles {
+    let cap = cap.max(1);
+    let rank = |id: &SessionId| live.iter().position(|l| l == id).unwrap_or(usize::MAX);
+    let mut shown: Vec<SessionId> = prev.shown.iter().filter(|s| live.contains(s)).cloned().collect();
+    // The list was reordered: the panes follow it.
+    let before: Vec<&SessionId> = prev.order.iter().filter(|s| live.contains(s)).collect();
+    let now: Vec<&SessionId> = live.iter().filter(|s| prev.order.contains(s)).collect();
+    if before != now {
+        let moved: Vec<usize> = (0..before.len().min(now.len())).filter(|&i| before.get(i) != now.get(i)).collect();
+        let pair = match moved.as_slice() {
+            [i, j] => before.get(*i).zip(before.get(*j)).filter(|(a, b)| now.get(*i) == Some(b) && now.get(*j) == Some(a)),
+            _ => None,
+        };
+        let at = |id: &SessionId, v: &[SessionId]| v.iter().position(|x| x == id);
+        match pair.and_then(|(a, b)| at(a, &shown).zip(at(b, &shown))) {
+            // Two shown sessions traded places in the list: their panes trade places.
+            Some((x, y)) => shown.swap(x, y),
+            // Anything else: the top of the list again.
+            None => shown.clear(),
+        }
+    }
+    shown.truncate(cap);
+    // Room left: the next live sessions in list order (in place, while the panes are in it).
+    let in_order = shown.windows(2).all(|w| rank(&w[0]) < rank(&w[1]));
+    for id in live {
+        if shown.len() >= cap {
+            break;
+        }
+        if !shown.contains(id) {
+            shown.push(id.clone());
+        }
+    }
+    if in_order {
+        shown.sort_by_key(|s| rank(s));
+    }
+    // The active session is always shown: in the pane that was focused, else the last one.
+    if let Some(a) = active.filter(|a| live.iter().any(|l| l == a) && !shown.iter().any(|s| s == a)) {
+        let focused = prev.active.as_ref().and_then(|p| shown.iter().position(|s| s == p));
+        match focused.or(shown.len().checked_sub(1)) {
+            Some(i) => {
+                if let Some(slot) = shown.get_mut(i) {
+                    *slot = a.to_owned();
+                }
+            }
+            None => shown.push(a.to_owned()),
+        }
+    }
+    Tiles { shown, order: live.to_vec(), active: active.map(str::to_owned) }
+}
+
+/// Which sessions a layout shows, and where. `tiled` is what a tiled layout (Side by side, Grid)
+/// shows, as kept across frames ([`tiles`]); `None` takes the first live sessions in list order.
+pub fn plan(model: &UiModel, scope: &Scope, layout: &Layout, area: Rect, tiled: Option<&[SessionId]>) -> Vec<(SessionId, Rect, PaneOpts)> {
     let gap = space::PANE_GAP;
     // Minimized panes are in the strip under the canvas, not on it.
     let live: Vec<&SessionView> = model
@@ -137,6 +175,13 @@ pub fn plan(model: &UiModel, scope: &Scope, layout: &Layout, area: Rect, compani
         out.push((m.to_string(), area, o));
         return out;
     }
+    // Side by side and Grid: the tiled sessions (else the top of the list), in pane order.
+    let tiled_ids = |cap: usize| -> Vec<SessionId> {
+        match tiled {
+            Some(t) => t.iter().filter(|id| is_live(id)).take(cap).cloned().collect(),
+            None => live.iter().take(cap).map(|s| s.id.clone()).collect(),
+        }
+    };
     match layout.mode {
         LayoutMode::Focus => {
             if let Some(a) = active.or_else(|| live.first().map(|s| s.id.clone())) {
@@ -144,35 +189,7 @@ pub fn plan(model: &UiModel, scope: &Scope, layout: &Layout, area: Rect, compani
             }
         }
         LayoutMode::Side => {
-            let mut ids: Vec<SessionId> = layout.pinned.iter().filter(|p| is_live(p)).cloned().collect();
-            let mut preview = None;
-            if ids.is_empty() {
-                // Nothing pinned: the live sessions themselves, at most SIDE_UNPINNED_MAX, always
-                // including the active one. The panes keep their places across clicks (`slots`);
-                // without them, the first live sessions in sidebar order. Pinning switches to
-                // "pinned + the active one".
-                ids = match slots {
-                    Some(s) => s.iter().filter(|id| is_live(id)).take(SIDE_UNPINNED_MAX).cloned().collect(),
-                    None => live.iter().take(SIDE_UNPINNED_MAX).map(|s| s.id.clone()).collect(),
-                };
-                if let Some(a) = &active
-                    && !ids.contains(a)
-                {
-                    ids.pop();
-                    ids.push(a.clone());
-                }
-            } else {
-                // Pins plus one unpinned session: the active one, or (while a pinned one is
-                // active) the unpinned one used last, so clicking a pin doesn't hide it.
-                let extra = active
-                    .clone()
-                    .filter(|a| !ids.contains(a))
-                    .or_else(|| companion.filter(|c| is_live(c) && !ids.iter().any(|p| p == c)).map(str::to_owned));
-                if let Some(a) = extra {
-                    preview = Some(a.clone());
-                    ids.push(a);
-                }
-            }
+            let ids = tiled_ids(SIDE_MAX);
             let (cols, rows, span) = side_tiling(ids.len());
             let cells = grid_cells(area, cols, rows, gap);
             let mut slot = 0;
@@ -188,12 +205,7 @@ pub fn plan(model: &UiModel, scope: &Scope, layout: &Layout, area: Rect, compani
                 if span && slot == cols {
                     slot += 1;
                 }
-                let pinned = layout.pinned.contains(&id);
-                out.push((
-                    id.clone(),
-                    r,
-                    PaneOpts { mode: Some(LayoutMode::Side), preview: preview.as_deref() == Some(id.as_str()), pinned, ..PaneOpts::default() },
-                ));
+                out.push((id, r, PaneOpts { mode: Some(LayoutMode::Side), ..PaneOpts::default() }));
             }
         }
         LayoutMode::Overview => {
@@ -206,31 +218,17 @@ pub fn plan(model: &UiModel, scope: &Scope, layout: &Layout, area: Rect, compani
         }
         LayoutMode::Grid => {
             let g = layout.grid;
-            let mut ids: Vec<SessionId> = live.iter().map(|s| s.id.clone()).collect();
-            if let Some(a) = &active
-                && let Some(i) = ids.iter().position(|x| x == a)
-                && i >= g.cells()
-            {
-                ids.remove(i);
-                ids.insert(0, a.clone());
-            }
+            let ids = tiled_ids(g.cells());
             for (id, r) in ids.into_iter().zip(grid_cells(area, usize::from(g.cols), usize::from(g.rows), gap)) {
                 out.push((id, r, PaneOpts { mode: Some(LayoutMode::Grid), ..PaneOpts::default() }));
             }
         }
         LayoutMode::Free => {
-            let floating: Vec<&str> = layout.floats.iter().map(|f| f.session.as_str()).collect();
-            let tree = layout.tree.clone().or_else(|| {
-                let ids: Vec<SessionId> = if layout.pinned.is_empty() { live.iter().map(|s| s.id.clone()).collect() } else { layout.pinned.clone() };
-                SplitNode::row(&ids)
-            });
-            if let Some(tree) = tree {
+            if let Some(tree) = SplitNode::fitted(layout.tree.as_ref(), &free_docked(layout, &live)) {
                 let mut leaves = Vec::new();
                 layout_tree(&tree, area, gap, &mut Vec::new(), &mut leaves, &mut Vec::new());
                 for (id, r) in leaves {
-                    if is_live(&id) && !floating.contains(&id.as_str()) {
-                        out.push((id, r, PaneOpts { mode: Some(LayoutMode::Free), ..PaneOpts::default() }));
-                    }
+                    out.push((id, r, PaneOpts { mode: Some(LayoutMode::Free), ..PaneOpts::default() }));
                 }
             }
         }
@@ -241,6 +239,11 @@ pub fn plan(model: &UiModel, scope: &Scope, layout: &Layout, area: Rect, compani
         o.active = model.active.as_deref() == Some(id.as_str());
     }
     out
+}
+
+/// Free mode: the live sessions that sit in the split tree (not floating), in list order.
+fn free_docked(layout: &Layout, live: &[&SessionView]) -> Vec<SessionId> {
+    live.iter().filter(|s| !layout.floats.iter().any(|f| f.session == s.id)).map(|s| s.id.clone()).collect()
 }
 
 /// A divider of the split tree: where it is, which split it belongs to and which pair it moves.
@@ -302,6 +305,8 @@ pub fn layout_tree(node: &SplitNode, rect: Rect, gap: f32, path: &mut Vec<usize>
 pub fn workspace(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     let t = Tokens::get(ui.ctx());
     let rect = ui.max_rect();
+    // Nothing here draws outside the work area (over the sidebar or the inspector).
+    ui.set_clip_rect(rect.intersect(ui.clip_rect()));
     let bar = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.min.y + size::GROUP_BAR));
     ui.scope_builder(UiBuilder::new().max_rect(bar), |ui| group_bar(ui, app, actions));
     // Add-on screens add a strip of views above the pane area (`Sessions | <screen> ...`); the
@@ -365,8 +370,15 @@ pub fn workspace(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     // The Board draws cards instead of panes.
     if layout.mode == LayoutMode::Board {
         let backend = &app.backend;
-        let last = |id: &str| backend.terminal(id).and_then(|src| super::board::screen_line(src.as_ref()));
+        let read = std::cell::RefCell::new(Vec::new());
+        let ctx = ui.ctx().clone();
+        let last = |id: &str| {
+            read.borrow_mut().push(id.to_string());
+            backend.terminal(id).and_then(|src| super::board::screen_line(&ctx, id, src.as_ref()))
+        };
         super::board::show(ui, inner, &model, &scope, &last, actions);
+        // The cards' "doing now" lines follow these screens' output.
+        app.ui.watched_screens.extend(read.into_inner());
         return;
     }
     // Minimized panes get a strip under the canvas, a chip each.
@@ -383,47 +395,34 @@ pub fn workspace(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         minimized_strip(ui, strip, &minimized, &scope, actions);
         Rect::from_min_max(inner.min, pos2(inner.max.x, strip.min.y - space::PANE_GAP))
     };
-    // Side by side remembers the unpinned session used last (UI-only state, per scope).
-    let companion_id = Id::new(("side-companion", scope.key()));
-    if let Some(a) = model.active.as_deref()
-        && !layout.pinned.iter().any(|p| p == a)
-        && model.scope_sessions(&scope).iter().any(|s| s.id == a)
-    {
-        let a = a.to_owned();
-        ui.ctx().data_mut(|d| d.insert_temp(companion_id, a));
-    }
-    let companion: Option<String> = ui.ctx().data(|d| d.get_temp(companion_id));
-    // Unpinned Side by side keeps its panes in place and puts a newly shown session in the pane
-    // used longest ago (UI-only state, per scope; `side_slots`).
     let live: Vec<SessionId> = model
         .scope_sessions(&scope)
         .into_iter()
         .filter(|s| s.status.is_live() && !layout.torn.contains(&s.id) && !layout.is_minimized(&s.id))
         .map(|s| s.id.clone())
         .collect();
-    let slots = if layout.mode == LayoutMode::Side && !layout.pinned.iter().any(|p| live.contains(p)) {
-        let used_id = Id::new(("side-used", scope.key()));
-        let slots_id = Id::new(("side-slots", scope.key()));
-        let now = ui.ctx().input(|i| i.time);
-        let mut used: HashMap<SessionId, f64> = ui.ctx().data(|d| d.get_temp(used_id)).unwrap_or_default();
-        if let Some(a) = model.active.as_ref() {
-            used.insert(a.clone(), now);
-        }
-        used.retain(|id, _| live.contains(id));
-        let prev: Vec<SessionId> = ui.ctx().data(|d| d.get_temp(slots_id)).unwrap_or_default();
-        let slots = side_slots(&prev, &live, model.active.as_deref(), &used);
-        ui.ctx().data_mut(|d| {
-            d.insert_temp(used_id, used);
-            d.insert_temp(slots_id, slots.clone());
-        });
-        Some(slots)
-    } else {
-        None
-    };
-    let planned = plan(&model, &scope, &layout, inner, companion.as_deref(), slots.as_deref());
+    // Side by side and Grid keep their panes from one frame to the next (UI-only state, per
+    // scope; `tiles`).
+    let tiled = tile_cap(&layout).map(|cap| {
+        let id = Id::new(("tiles", scope.key()));
+        let prev: Tiles = ui.ctx().data(|d| d.get_temp(id)).unwrap_or_default();
+        let next = tiles(&prev, &live, model.active.as_deref(), cap);
+        ui.ctx().data_mut(|d| d.insert_temp(id, next.clone()));
+        next.shown
+    });
+    // Free: the tree as drawn, every docked pane in it (`SplitNode::fitted`). The dividers, a
+    // drop and Move left / right work on this one, and save it.
+    if layout.mode == LayoutMode::Free {
+        let docked: Vec<SessionId> = live.iter().filter(|id| !layout.floats.iter().any(|f| &f.session == *id)).cloned().collect();
+        layout.tree = SplitNode::fitted(layout.tree.as_ref(), &docked);
+    }
+    app.ui.pane_tree = if layout.mode == LayoutMode::Free { layout.tree.clone() } else { None };
+    let planned = plan(&model, &scope, &layout, inner, tiled.as_deref());
     let maxed = planned.iter().any(|(_, _, o)| o.maximized);
     // The panes drawn this frame, for the backend (a remote window subscribes their terminals).
-    app.ui.shown_panes.extend(planned.iter().filter(|(id, _, o)| !o.mini && model.session(id).is_some_and(|s| s.status.is_live())).map(|(id, _, _)| id.clone()));
+    // Overview's previews count too: without a subscription a remote window has nothing to draw
+    // in them ("No terminal."). A preview never sets the grid, so it never resizes the host's PTY.
+    app.ui.shown_panes.extend(planned.iter().filter(|(id, _, _)| model.session(id).is_some_and(|s| s.status.is_live())).map(|(id, _, _)| id.clone()));
     if planned.is_empty() {
         let msg = if model.scope_sessions(&scope).is_empty() {
             "No sessions here yet. Ctrl+T starts one."
@@ -432,7 +431,7 @@ pub fn workspace(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         } else {
             "Every session here is asleep. Click one in the sidebar to wake it."
         };
-        ui.painter().text(inner.center(), Align2::CENTER_CENTER, msg, theme::regular(text::BODY), t.muted);
+        ui.painter().text(inner.center(), Align2::CENTER_CENTER, crate::keys::os_label(msg), theme::regular(text::BODY), t.muted);
     }
     // Files dragged over the window go to a live pane: floats (on top) first.
     let mut drop_panes: Vec<(SessionId, Rect)> = Vec::new();
@@ -464,7 +463,8 @@ pub fn workspace(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
             let Some(s) = model.session(&id) else { continue };
             let src = app.backend.terminal(&id);
             let head = pane(ui, &mut host, &model, s, src.as_deref(), r, o, &scope, actions);
-            if head.drag_started() && layout.mode == LayoutMode::Free {
+            // A header dragged onto another pane swaps them (Free: an edge splits that pane).
+            if head.drag_started() && !maxed {
                 app.ui.drags.pane = Some(id.clone());
             }
         }
@@ -496,10 +496,11 @@ pub fn workspace(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                 }
             }
         }
-        // Free: the dividers, a header being dragged onto an edge, then the floating panes on top.
+        // A header being dragged onto another pane: swap (Free: split on an edge).
+        pane_drag(ui, app, &layout, &planned, &scope, actions);
+        // Free: the dividers, then the floating panes on top.
         if layout.mode == LayoutMode::Free && !maxed {
             dividers(ui, app, &layout, inner, &scope, actions);
-            split_drag(ui, app, &layout, &planned, &scope, actions);
             for f in &layout.floats {
                 let Some(s) = model.session(&f.session) else { continue };
                 if !s.status.is_live() || layout.is_minimized(&s.id) {
@@ -518,6 +519,9 @@ pub fn workspace(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                 let mut drag = None;
                 let mut resized = None;
                 egui::Area::new(area_id).order(egui::Order::Middle).fixed_pos(r.min).show(ui.ctx(), |ui| {
+                    // An Area draws on its own layer, unclipped: a float partly off the canvas
+                    // (a window made smaller) is cut at the panes area, never drawn over the sidebar.
+                    ui.set_clip_rect(area);
                     let rr = Rect::from_min_size(r.min, r.size());
                     ui.painter().rect_filled(rr.expand(size::HAIRLINE), CornerRadius::same(radius::md()), t.surface2);
                     let shadow = egui::Shadow { offset: [0, 10], blur: 28, spread: 0, color: t.shadow };
@@ -579,7 +583,7 @@ fn first_run(ui: &mut Ui, model: &UiModel, area: Rect, actions: &mut Vec<Action>
             ui.spacing_mut().item_spacing.y = space::SM;
             ui.label(egui::RichText::new("No sessions yet").font(semibold(text::TITLE)).color(t.fg));
             ui.label(
-                egui::RichText::new("Open a folder and Claude (or a shell) starts there. Ctrl+T works from anywhere.")
+                egui::RichText::new(crate::keys::os_label("Open a folder and Claude (or a shell) starts there. Ctrl+T works from anywhere."))
                     .font(theme::regular(text::BODY))
                     .color(t.fg2),
             );
@@ -785,16 +789,21 @@ fn dividers(ui: &mut Ui, app: &mut CsmApp, layout: &Layout, area: Rect, scope: &
     layout_tree(&tree, area, space::PANE_GAP, &mut Vec::new(), &mut Vec::new(), &mut divs);
     for d in divs {
         let id = Id::new(("divider", d.path.clone(), d.index));
-        let resp = ui.interact(d.rect, id, Sense::drag());
+        // The grab band is wider than the gap, so a divider is easy to catch.
+        let band = match d.dir {
+            SplitDir::Row => d.rect.expand2(vec2(space::XS, 0.0)),
+            SplitDir::Col => d.rect.expand2(vec2(0.0, space::XS)),
+        };
+        let resp = ui.interact(band, id, Sense::drag());
         named(&resp, WidgetType::Other, "Pane divider");
         let lit = resp.hovered() || resp.dragged();
+        // Always visible: a grip in the gap's middle; lit (and full length) under the pointer.
+        let len = if lit { 1.0 } else { 0.25 };
         let line = match d.dir {
-            SplitDir::Row => Rect::from_center_size(d.rect.center(), vec2(size::RING, d.rect.height() * 0.4)),
-            SplitDir::Col => Rect::from_center_size(d.rect.center(), vec2(d.rect.width() * 0.4, size::RING)),
+            SplitDir::Row => Rect::from_center_size(d.rect.center(), vec2(size::RING, d.rect.height() * len)),
+            SplitDir::Col => Rect::from_center_size(d.rect.center(), vec2(d.rect.width() * len, size::RING)),
         };
-        if lit {
-            ui.painter().rect_filled(line, CornerRadius::same(radius::sm() / 2), t.blue);
-        }
+        ui.painter().rect_filled(line, CornerRadius::same(radius::sm() / 2), if lit { t.blue } else { t.surface2 });
         let resp = resp.on_hover_cursor(if d.dir == SplitDir::Row { CursorIcon::ResizeColumn } else { CursorIcon::ResizeRow });
         if resp.dragged()
             && let Some(p) = ui.ctx().pointer_latest_pos()
@@ -857,9 +866,7 @@ fn group_bar(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     let layout = model.layout(&scope);
     let live = model.scope_sessions(&scope).iter().filter(|s| s.status.is_live()).count();
     let meta = match layout.mode {
-        LayoutMode::Side => {
-            format!("{} pinned · {live} live", layout.pinned.iter().filter(|p| model.session(p).is_some_and(|s| s.status.is_live())).count())
-        }
+        LayoutMode::Side => format!("{} of {live} live · list order", live.min(SIDE_MAX)),
         LayoutMode::Overview => "every live session".into(),
         LayoutMode::Grid => format!("preset {}", layout.grid.label()),
         LayoutMode::Free => {
@@ -992,6 +999,129 @@ fn group_bar(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     }
 }
 
+/// What a session waiting its turn to start says. An SSH session connects (its `command` may not
+/// be what runs there at all: a remote command such as `tmux new-session -A` replaces it). One
+/// waiting for its launch slot counts down: Claude sessions start one at a time, the launch
+/// stagger apart.
+fn starting_line(s: &SessionView) -> String {
+    starting_line_at(s, crate::model::now_epoch_ms())
+}
+
+fn starting_line_at(s: &SessionView, now_ms: i64) -> String {
+    if s.kind == Kind::Ssh {
+        let to = if s.folder.trim().is_empty() { s.name.as_str() } else { s.folder.as_str() };
+        format!("Connecting to {to}…")
+    } else if let Some(n) = s.starts_in_s(now_ms) {
+        format!("{} in {} starts in {n} s (Claude sessions start one at a time)", s.command, s.name)
+    } else {
+        format!("Starting {} in {}…", s.command, s.name)
+    }
+}
+
+/// A card along the bottom of a pane's body, as tall as its content, so the terminal output above
+/// it stays readable. `rows` adds the card's rows **bottom first** (the buttons, then the text
+/// above them): the card's own layout is bottom-up. (A top-down child inside it made the frame
+/// reach from the content at the top all the way down, covering the whole pane.)
+fn bottom_card(ui: &mut Ui, body: Rect, stroke: egui::Color32, rows: impl FnOnce(&mut Ui)) {
+    let t = Tokens::get(ui.ctx());
+    let area = body.shrink(space::MD);
+    let mut child = ui.new_child(UiBuilder::new().max_rect(area).layout(egui::Layout::bottom_up(egui::Align::Min)));
+    child.set_clip_rect(body.intersect(ui.clip_rect()));
+    egui::Frame::NONE
+        .fill(t.mantle)
+        .stroke(Stroke::new(size::HAIRLINE, stroke))
+        .corner_radius(CornerRadius::same(radius::md()))
+        .inner_margin(egui::Margin::same(space::MD as i8))
+        .show(&mut child, |ui| {
+            ui.set_max_width(area.width() - space::MD * 2.0);
+            ui.spacing_mut().item_spacing.y = space::SM;
+            rows(ui);
+        });
+}
+
+/// The card over the bottom of an exited session's terminal: the exit code, why when the engine
+/// could tell (`exit_note`, for a process that failed within seconds), and the next steps:
+/// Reconnect / Restart (`session_restart`) and Edit session… (the edit dialog, `session_edit`).
+fn exit_card(ui: &mut Ui, s: &SessionView, body: Rect, actions: &mut Vec<Action>) {
+    let t = Tokens::get(ui.ctx());
+    let area = body.shrink(space::MD);
+    if area.width() <= space::XXL || area.height() <= size::CONTROL {
+        return;
+    }
+    let summary = match (&s.exit_note, s.exit_code) {
+        (Some(n), _) => n.summary.clone(),
+        (None, Some(c)) => format!("The process exited with code {c}."),
+        (None, None) => "The process exited.".to_string(),
+    };
+    let hint = s.exit_note.as_ref().and_then(|n| n.hint.clone());
+    let failed = s.exit_note.is_some();
+    bottom_card(ui, body, if failed { t.yellow } else { t.surface1 }, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = space::SM;
+            let (label, tip) = if s.kind == Kind::Ssh {
+                ("Reconnect", "Connect again with the session's settings")
+            } else {
+                ("Restart", "Start the session's command again")
+            };
+            let r = widgets::button(ui, ButtonKind::Secondary, Some("restart"), label, None).on_hover_text(tip);
+            named(&r, WidgetType::Button, format!("{label} {}", s.name));
+            if r.clicked() {
+                actions.push(Action::Tool("session_restart", json!({"session_id": s.id})));
+            }
+            let e = widgets::button(ui, ButtonKind::Ghost, Some("pencil"), "Edit session…", None)
+                .on_hover_text("Change the folder, command or connection");
+            named(&e, WidgetType::Button, format!("Edit session {}", s.name));
+            if e.clicked() {
+                actions.push(Action::EditSession(s.id.clone()));
+            }
+        });
+        if let Some(h) = &hint {
+            ui.add(egui::Label::new(egui::RichText::new(h).font(theme::regular(text::SMALL)).color(t.fg2)).wrap());
+        }
+        ui.add(egui::Label::new(egui::RichText::new(&summary).font(semibold(text::BODY)).color(t.fg)).wrap());
+    });
+}
+
+/// The card over the bottom of a reconnecting SSH session's terminal (`ssh.reconnect`):
+/// "Reconnecting… (attempt 3, next in 8 s)", and Reconnect now (`session_reconnect`) and Stop
+/// retrying (`session_reconnect_stop`). The countdown moves once a second.
+fn reconnect_card(ui: &mut Ui, s: &SessionView, r: &crate::model::ReconnectNote, body: Rect, actions: &mut Vec<Action>) {
+    let t = Tokens::get(ui.ctx());
+    let area = body.shrink(space::MD);
+    if area.width() <= space::XXL || area.height() <= size::CONTROL {
+        return;
+    }
+    let line = r.text(crate::model::now_epoch_ms());
+    let hint = if r.held {
+        "The add-on that opened this session is holding it (its agent may be stopped). Reconnect now tries anyway."
+    } else {
+        "The connection was lost. It connects again by itself; the screen comes back when it does."
+    };
+    if r.next_at_ms.is_some() {
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+    }
+    bottom_card(ui, body, t.surface1, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = space::SM;
+            let now = widgets::button(ui, ButtonKind::Secondary, Some("restart"), "Reconnect now", None)
+                .on_hover_text("Connect again at once, with the session's settings");
+            named(&now, WidgetType::Button, format!("Reconnect now {}", s.name));
+            if now.clicked() {
+                actions.push(Action::Tool("session_reconnect", json!({"session_id": s.id})));
+            }
+            let stop = widgets::button(ui, ButtonKind::Ghost, None, "Stop retrying", None)
+                .on_hover_text("Leave it disconnected; Reconnect now or Restart starts it again");
+            named(&stop, WidgetType::Button, format!("Stop retrying {}", s.name));
+            if stop.clicked() {
+                actions.push(Action::Tool("session_reconnect_stop", json!({"session_id": s.id})));
+            }
+        });
+        ui.add(egui::Label::new(egui::RichText::new(hint).font(theme::regular(text::SMALL)).color(t.fg2)).wrap());
+        let l = ui.add(egui::Label::new(egui::RichText::new(&line).font(semibold(text::BODY)).color(t.fg)).wrap());
+        named(&l, WidgetType::Label, line.clone());
+    });
+}
+
 /// Takes `w` from the header's spare `room` when it fits; once something doesn't, nothing after
 /// it (lower priority) does either.
 fn take_room(room: &mut f32, w: f32) -> bool {
@@ -1030,6 +1160,20 @@ pub fn close_action(s: &SessionView, quiet: bool) -> Action {
     }
 }
 
+/// Where a pane may draw: its own rect, within the clip it is drawn in (the panes area).
+pub fn pane_clip(rect: Rect, outer: Rect) -> Rect {
+    rect.intersect(outer)
+}
+
+/// Whether a header of width `head_w` is too narrow for the whole window bar (`bar_n` buttons
+/// of `icon_w`) beside the status dot: then Maximize and Minimize leave it for the ⋯ menu, so
+/// the dot and the name keep a place inside the pane.
+pub fn narrow_header(head_w: f32, bar_n: usize, icon_w: f32) -> bool {
+    let left = size::STRIPE + space::SM;
+    let need = space::XS + icon_w * bar_n as f32 + space::XS + space::XS + size::CHIP + space::SM + space::XXL;
+    head_w - left < need
+}
+
 /// One pane: slim header and the terminal (or a preview of it).
 #[allow(clippy::too_many_arguments)]
 pub fn pane(
@@ -1043,6 +1187,12 @@ pub fn pane(
     scope: &Scope,
     actions: &mut Vec<Action>,
 ) -> egui::Response {
+    // Everything the pane draws (and every click it takes) stays inside it, and inside the
+    // caller's clip (the panes area): a header too narrow for its controls cuts them off rather
+    // than painting over its neighbour or the sidebar.
+    let mut clipped = ui.new_child(UiBuilder::new().max_rect(rect));
+    clipped.set_clip_rect(pane_clip(rect, ui.clip_rect()));
+    let ui = &mut clipped;
     let t = Tokens::get(ui.ctx());
     let accent = t.accent(s.accent);
     let r = CornerRadius::same(radius::md());
@@ -1051,10 +1201,12 @@ pub fn pane(
     let head_h = if o.mini { size::PANE_HEADER_MINI } else { size::PANE_HEADER };
     let head = Rect::from_min_size(rect.min, vec2(rect.width(), head_h));
     let body = Rect::from_min_max(pos2(rect.min.x, head.max.y), rect.max).shrink(size::HAIRLINE);
-    let queued = model.restore.as_ref().is_some_and(|rp| {
-        let live: Vec<&SessionView> = model.sessions.iter().filter(|x| x.status.is_live()).collect();
-        live.iter().position(|x| x.id == s.id).is_some_and(|i| i as u32 >= rp.done)
-    });
+    // Waiting for its launch slot (the Claude stagger): the engine says when it starts.
+    let queued = s.is_waiting_to_start();
+    if queued {
+        // The countdown moves once a second.
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+    }
 
     // Terminal (drawn first so the header sits on top of the pane's clip).
     let view_key = format!(
@@ -1083,8 +1235,15 @@ pub fn pane(
         let opts = ViewOptions { interactive: !o.mini, request_focus: o.focus, style, edges, font_pt, claude, ..ViewOptions::default() };
         let mut child = ui.new_child(UiBuilder::new().max_rect(body));
         child.set_clip_rect(body.intersect(ui.clip_rect()));
-        let PaneHost { renderer, views, padding, clean_claude_copies, shift_enter_newline, .. } = host;
-        let opts = ViewOptions { padding: vec2(*padding, (*padding * 0.75).round()), clean_copy: claude && *clean_claude_copies, shift_enter_newline: *shift_enter_newline, remote: model.remote, ..opts };
+        let PaneHost { renderer, views, padding, clean_claude_copies, shift_enter_newline, option_as_meta, .. } = host;
+        let opts = ViewOptions {
+            padding: vec2(*padding, (*padding * 0.75).round()),
+            clean_copy: claude && *clean_claude_copies,
+            shift_enter_newline: *shift_enter_newline,
+            option_as_meta: *option_as_meta,
+            remote: model.remote,
+            ..opts
+        };
         let view = views.entry(view_key.clone()).or_insert_with(|| TerminalView::new(Id::new(("csm-pane", view_key.clone()))));
         let vr = view.show(&mut child, src, renderer, body, &opts);
         clicked = vr.clicked;
@@ -1106,8 +1265,20 @@ pub fn pane(
             // The link is down: the screen is the last one the laptop had, veiled until it is back.
             p.rect_filled(body, 0.0, theme::Tokens::tint(t.bg, theme::alpha::STALE));
         }
-        let placeholder = if queued { Some(format!("Starting {} in {}…", s.command, s.name)) } else { TerminalView::placeholder(src) };
-        if let Some(text_) = placeholder {
+        let exited = !queued && matches!(src.state(), SourceState::Exited(_));
+        let placeholder = if queued { Some(starting_line(s)) } else { TerminalView::placeholder(src) };
+        if let Some(r) = &s.reconnect {
+            // Lost its connection and connecting again by itself: the old screen stays readable,
+            // dimmed, under a card with the attempt and the next steps.
+            p.rect_filled(body, 0.0, theme::Tokens::tint(t.bg, theme::alpha::STALE));
+            if !o.mini {
+                reconnect_card(ui, s, r, body, actions);
+            }
+        } else if exited && !o.mini {
+            // The output stays readable (it says why, often): a card at the bottom has the exit
+            // code, the likely cause, and the next steps.
+            exit_card(ui, s, body, actions);
+        } else if let Some(text_) = placeholder {
             p.rect_filled(body, 0.0, body_bg);
             let starting = queued || src.state() == SourceState::Starting;
             if starting {
@@ -1119,13 +1290,16 @@ pub fn pane(
                 );
                 icons::request_spinner_repaint(ui);
             }
-            p.text(
+            let tr = p.text(
                 body.center() + vec2(0.0, if starting { space::LG + space::XS } else { 0.0 }),
                 Align2::CENTER_CENTER,
-                text_,
+                &text_,
                 theme::regular(text::SMALL),
                 t.muted,
             );
+            // Screen readers (and tests) read what it says: "claude in repo starts in 12 s …".
+            let said = ui.interact(tr, Id::new(("pane-placeholder", view_key.clone())), Sense::hover());
+            said.widget_info(move || egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text_.clone()));
         }
     } else {
         let msg = if s.status == Status::Asleep { "Asleep. Wake it from the sidebar." } else { "No terminal." };
@@ -1139,16 +1313,17 @@ pub fn pane(
     let cy = head.center().y;
     // The header itself takes clicks (activate, right-click menu); registered before its
     // controls so they sit on top of it in hit testing.
-    // In Free mode a docked pane's header drags onto another pane's edge to split it.
-    let splittable = o.mode == Some(LayoutMode::Free) && !o.floating && !o.torn && !o.mini && !o.maximized;
-    let head_sense = if splittable { Sense::click_and_drag() } else { Sense::click() };
+    // A docked pane's header drags onto another pane to swap them (in Free, onto an edge to split it).
+    let reorders = matches!(o.mode, Some(LayoutMode::Side | LayoutMode::Grid | LayoutMode::Overview | LayoutMode::Free));
+    let draggable = reorders && !o.floating && !o.torn && !o.maximized;
+    let head_sense = if draggable { Sense::click_and_drag() } else { Sense::click() };
     let head_resp = ui.interact(head.shrink2(vec2(space::SM, 0.0)), Id::new(("pane-head", s.id.clone(), o.torn, o.mini)), head_sense);
     named(&head_resp, WidgetType::Other, format!("Pane: {}", s.name));
-    let head_resp = if splittable { head_resp.on_hover_cursor(CursorIcon::Grab) } else { head_resp };
+    let head_resp = if draggable { head_resp.on_hover_cursor(CursorIcon::Grab) } else { head_resp };
     // Right-hand controls, right to left: the window bar (close, maximize/restore, minimize),
     // "Actions ▾" (⋯ when narrow),
-    // ⋯, then tear-off, dock / float, pin, `{ }` and Run. The window bar and ⋯ always show; the
-    // rest by priority (dock/float, tear-off, pin, Run, `{ }`) while the name keeps its room, and
+    // ⋯, then tear-off, dock / float, `{ }` and Run. The window bar and ⋯ always show; the
+    // rest by priority (dock/float, tear-off, Run, `{ }`) while the name keeps its room, and
     // the ⋯ menu has them all.
     let mut x = head.max.x - space::XS;
     let ctl = |ui: &mut Ui, name: &str, on: bool, tip: &str, x: &mut f32| -> bool {
@@ -1160,6 +1335,10 @@ pub fn pane(
     let icon_w = size::CONTROL_SM + space::XXS;
     // Maximize means nothing in Focus (one pane already fills the canvas) or in its own window.
     let can_max = !o.torn && (o.maximized || o.mode != Some(LayoutMode::Focus));
+    // A narrow header keeps Close and ⋯ (Maximize and Minimize are in that menu too).
+    let narrow = narrow_header(head.width(), 1 + usize::from(can_max) + usize::from(!o.torn) + usize::from(!o.mini), icon_w);
+    let can_min = !o.torn && !narrow;
+    let max_btn = can_max && !narrow;
     let run = if o.mini { None } else { s.default_run() };
     let run_running = run.is_some_and(|r| r.state == crate::model::RunState::Running);
     let run_label = run.map(|r| r.label.clone()).unwrap_or_default();
@@ -1168,7 +1347,7 @@ pub fn pane(
     // No editor for an SSH (or NEXUS) session: its folder is on another machine.
     let editor = if o.mini || s.kind == Kind::Ssh { None } else { s.open_with.iter().find(|e| e.is_default).or(s.open_with.first()) };
     let free_ctls = !o.mini && !o.maximized && (o.mode == Some(LayoutMode::Free) || o.torn);
-    let bar_n = 1 + usize::from(can_max) + usize::from(!o.torn) + usize::from(!o.mini);
+    let bar_n = 1 + usize::from(max_btn) + usize::from(can_min) + usize::from(!o.mini);
     // The name keeps its minimum, and the branch chip its room, before optional controls.
     let chip_reserve = if s.branch.is_some() && !o.mini { size::BRANCH_MAX_W + space::SM } else { 0.0 };
     let name_reserve = widgets::text_width(ui, &s.name, semibold(text::BODY)).min(size::PANE_NAME_MIN_W + space::XXL) + space::SM;
@@ -1176,7 +1355,6 @@ pub fn pane(
         x - icon_w * bar_n as f32 - space::XS - (head.min.x + size::STRIPE + space::SM) - name_reserve - chip_reserve - size::CHIP - space::SM * 2.0;
     let dock_on = free_ctls && take_room(&mut room, icon_w);
     let tear_on = free_ctls && !o.torn && take_room(&mut room, icon_w);
-    let pin_on = !o.mini && !o.maximized && o.mode == Some(LayoutMode::Side) && take_room(&mut room, icon_w);
     let run_on = run.is_some() && take_room(&mut room, run_main_w + run_caret_w + space::XS * 2.0);
     // ⋯ grows into a labelled "Actions ▾" button when there is room (the menu holds a lot).
     let actions_font = theme::medium(text::CAPTION);
@@ -1195,10 +1373,10 @@ pub fn pane(
         let id = if o.maximized { "pane_restore" } else { "pane_maximize" };
         Action::Tool(id, json!({"session_id": s.id, "group": scope.key()}))
     };
-    if can_max && ctl(ui, if o.maximized { "unmax" } else { "max" }, false, if o.maximized { "Restore" } else { "Maximize" }, &mut x) {
+    if max_btn && ctl(ui, if o.maximized { "unmax" } else { "max" }, false, if o.maximized { "Restore" } else { "Maximize" }, &mut x) {
         actions.push(toggle_max());
     }
-    if !o.torn && ctl(ui, "min", false, "Minimize", &mut x) {
+    if can_min && ctl(ui, "min", false, "Minimize", &mut x) {
         actions.push(Action::Tool("pane_minimize", json!({"session_id": s.id, "group": scope.key()})));
     }
     if sleep_on && ctl(ui, "moon", false, "Sleep — end the process, keep it in the sidebar", &mut x) {
@@ -1209,7 +1387,7 @@ pub fn pane(
         actions.push(toggle_max());
     }
     if !o.mini {
-        let tip = "Session actions  (Ctrl+.)";
+        let tip = &*crate::keys::os_label("Session actions  (Ctrl+.)");
         let (more, more_at) = if actions_labelled {
             x -= actions_w;
             let b = Rect::from_min_size(pos2(x, cy - size::CONTROL_SM / 2.0), vec2(actions_w, size::CONTROL_SM));
@@ -1245,17 +1423,16 @@ pub fn pane(
                 actions.push(Action::Tool("pane_float", json!({"session_id": s.id, "group": scope.key()})));
             }
         }
-        if pin_on {
-            let tip = if o.pinned { "Pinned to Side by side. Click to unpin." } else { "Pin to keep it in Side by side" };
-            if ctl(ui, "pin", o.pinned, tip, &mut x) {
-                let id = if o.pinned { "layout_unpin" } else { "layout_pin" };
-                actions.push(Action::Tool(id, json!({"session_id": s.id, "group": scope.key()})));
-            }
-        }
-        // `{ }`: open the folder in the default editor; the full list is in the ⋯ menu.
+        // Open the folder in the default editor, shown by the editor's own icon (read from the
+        // program on a worker; `{ }` until then, or when it has none). The full list is in ⋯.
         if let Some(e) = editor.filter(|_| editor_on) {
             let tip = format!("Open in {} ({})\n{}", e.label, e.program, e.command);
-            if ctl(ui, "braces", false, &tip, &mut x) {
+            let pic = crate::exe_icons::texture(ui.ctx(), &e.executable, widgets::picture_side(true));
+            x -= size::CONTROL_SM;
+            let b = Rect::from_min_size(pos2(x, cy - size::CONTROL_SM / 2.0), Vec2::splat(size::CONTROL_SM));
+            x -= space::XXS;
+            let id = Id::new(("pane-ctl", s.id.clone(), "braces".to_string(), o.torn));
+            if widgets::image_button_at(ui, b, id, pic.as_ref(), "braces", &tip).clicked() {
                 actions.push(Action::Tool("open_with", json!({"session_id": s.id, "entry": e.entry_id})));
             }
         }
@@ -1289,7 +1466,8 @@ pub fn pane(
             icons::paint(ui, caret, "chevD", icon::XS, t.fg2);
             named(&rm, WidgetType::Button, if run_running { format!("Running {label}, show it · {}", s.name) } else { format!("Run {label} · {}", s.name) });
             named(&rc, WidgetType::Button, "All run commands");
-            if rm.on_hover_text(if run_running { "Running: show its output  F5 (Ctrl+Shift+F5 restarts)" } else { "Run the default command  F5" }).clicked() {
+            let run_tip = if run_running { "Running: show its output  F5 (Ctrl+Shift+F5 restarts)" } else { "Run the default command  F5" };
+            if rm.on_hover_text(crate::keys::os_label(run_tip).into_owned()).clicked() {
                 actions.push(Action::Tool("run_start", json!({"session_id": s.id})));
             }
             if rc.on_hover_text("All run commands").clicked() {
@@ -1299,7 +1477,7 @@ pub fn pane(
     }
     // Status pill (right-aligned before the controls).
     let status = if queued { Status::Starting } else { s.status };
-    let label = if queued { "Queued".to_string() } else { s.status_text() };
+    let label = s.status_text();
     let pill_w = {
         let quiet = matches!(status, Status::Idle | Status::Asleep);
         icon::SM
@@ -1314,15 +1492,20 @@ pub fn pane(
         x - space::XS - pill_w - (head.min.x + size::STRIPE + space::SM) < (size::PANE_NAME_MIN_W + space::XXL).max(name_reserve + chip_reserve);
     let pill_w = if compact { size::CHIP } else { pill_w };
     let pill = Rect::from_min_size(pos2(x - space::XS - pill_w, cy - size::CHIP / 2.0), vec2(pill_w, size::CHIP));
-    if compact {
+    // Narrower still (a pane squeezed below its controls' width): no dot rather than one over
+    // the stripe or outside the pane.
+    let pill_fits = pill.min.x >= head.min.x + size::STRIPE;
+    if !pill_fits {
+        // Nothing: the window bar has the room.
+    } else if compact {
         let r = ui.scope_builder(UiBuilder::new().max_rect(pill), |ui| icons::status(ui, status, icon::SM)).inner;
         let _ = r.on_hover_text(label.clone());
     } else {
         ui.scope_builder(UiBuilder::new().max_rect(pill), |ui| widgets::status_pill(ui, status, &label));
     }
-    let mut right_limit = pill.min.x - space::SM;
+    let mut right_limit = if pill_fits { pill.min.x - space::SM } else { x - space::SM };
     // Claude Code Remote Control is on: a quiet phone mark before the pill (opens its link).
-    if s.remote_control && !o.mini {
+    if s.remote_control && !o.mini && right_limit - size::CHIP >= head.min.x + size::STRIPE + space::SM {
         let side = icon::SM;
         let mr = Rect::from_min_size(pos2(right_limit - size::CHIP, cy - size::CHIP / 2.0), Vec2::splat(size::CHIP));
         let mark = widgets::remote_control_mark(ui, mr, Id::new(("pane-rc", s.id.clone(), o.torn)), side, s.remote_control_url.as_deref());
@@ -1342,17 +1525,20 @@ pub fn pane(
         Kind::Local if !s.is_claude() => s.command.split_whitespace().next().map(str::to_string),
         Kind::Local => None,
     };
-    if let Some(b) = &badge {
+    // The badge only where it ends before the pill: a narrow header drops it rather than draw it
+    // over the status dot (as `kind_badge` measures it).
+    let badge_w = |b: &str| widgets::text_width(ui, b, semibold(text::CAPS)) + space::SM;
+    if let Some(b) = badge.as_deref().filter(|b| lx + badge_w(b) <= right_limit) {
         let br = kind_badge(ui, pos2(lx, cy), b);
         lx = br.max.x + space::XS + space::XXS;
     }
     let chip_room = if s.branch.is_some() && !o.mini { size::BRANCH_MAX_W + space::XXL } else { 0.0 };
-    let name_max = (right_limit - lx - chip_room - if o.preview { space::XXL + space::LG } else { 0.0 }).max(size::PANE_NAME_MIN_W);
-    let nr = widgets::paint_text(ui, pos2(lx, cy), Align2::LEFT_CENTER, &s.name, semibold(text::BODY), t.fg, name_max);
-    lx = nr.max.x + space::SM;
-    if o.preview {
-        let pr = p.text(pos2(lx, cy), Align2::LEFT_CENTER, "Not pinned", theme::regular(text::CAPTION), t.muted);
-        lx = pr.max.x + space::SM;
+    // The name never runs under the pill or the controls: it keeps its minimum before the
+    // branch chip, and is cut at the controls when even that does not fit.
+    let name_max = (right_limit - lx - chip_room).max(size::PANE_NAME_MIN_W).min(right_limit - lx);
+    if name_max > space::SM {
+        let nr = widgets::paint_text(ui, pos2(lx, cy), Align2::LEFT_CENTER, &s.name, semibold(text::BODY), t.fg, name_max);
+        lx = nr.max.x + space::SM;
     }
     if o.mini {
         if let Some(g) = s.group.as_deref().and_then(|g| model.group(g)) {
@@ -1455,42 +1641,94 @@ pub fn split_drop(tree: &SplitNode, src: &str, target: &str, edge: Edge) -> Opti
     Some(rest.split_leaf(target, src, dir, after))
 }
 
-/// Free mode, while a pane header is dragged: the drop zones of the pane under the pointer, and
-/// the split on release (`layout_set { free }`).
-fn split_drag(ui: &mut Ui, app: &mut CsmApp, layout: &Layout, planned: &[(SessionId, Rect, PaneOpts)], scope: &Scope, actions: &mut Vec<Action>) {
+/// What dropping a dragged pane header does.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PaneDrop {
+    /// Trade places with this pane.
+    Swap(SessionId),
+    /// Free mode: split this pane, the dragged one taking this edge.
+    Split(SessionId, Edge),
+}
+
+/// Where a header dragged to `p` lands: on another pane, a swap; in Free, a split when near one of
+/// its edges (the middle still swaps). With the pane's rect, for the highlight.
+pub fn pane_drop(mode: LayoutMode, planned: &[(SessionId, Rect, PaneOpts)], src: &str, p: egui::Pos2) -> Option<(PaneDrop, Rect)> {
+    let (tid, r, _) = planned.iter().find(|(id, r, o)| id != src && !o.maximized && r.contains(p))?;
+    let edge = if mode == LayoutMode::Free { Edge::at(*r, p) } else { None };
+    Some(match edge {
+        Some(e) => (PaneDrop::Split(tid.clone(), e), *r),
+        None => (PaneDrop::Swap(tid.clone()), *r),
+    })
+}
+
+/// The tool a pane swap is: in Free, the two leaves trade places in the drawn tree (`tree`);
+/// elsewhere the two sessions trade places in the session list, which is the pane order.
+pub fn swap_action(mode: LayoutMode, layout: &Layout, tree: Option<&SplitNode>, scope: &Scope, a: &str, b: &str) -> Action {
+    match tree.filter(|_| mode == LayoutMode::Free) {
+        Some(t) => {
+            let mut free = layout.free();
+            free.tree = Some(t.swapped(a, b));
+            Action::Tool("layout_set", json!({"group": scope.key(), "free": free.to_value()}))
+        }
+        None => Action::Tool("session_swap", json!({"session_id": a, "with": b})),
+    }
+}
+
+/// The swap with the pane next to `id` in `dir`, by where the panes were drawn last frame
+/// (`pane_rects`, as Ctrl+Alt+Arrow moves the focus). `None` when no pane lies that way.
+pub fn move_action(app: &CsmApp, id: &str, dir: crate::focus::Dir) -> Option<Action> {
+    let from = app.ui.pane_rects.iter().find(|(p, _)| p == id).map(|(_, r)| *r)?;
+    let others: Vec<&(SessionId, Rect)> = app.ui.pane_rects.iter().filter(|(p, _)| p != id).collect();
+    let rects: Vec<Rect> = others.iter().map(|(_, r)| *r).collect();
+    let (other, _) = crate::focus::neighbour(from, &rects, dir).and_then(|i| others.get(i).copied())?;
+    let scope = app.model.pane_scope();
+    let layout = app.model.layout(&scope);
+    Some(swap_action(layout.mode, &layout, app.ui.pane_tree.as_ref(), &scope, id, other))
+}
+
+/// While a pane header is dragged: the pane under the pointer lights up as the drop (a swap, or
+/// in Free a split on its edge), and the release makes it.
+fn pane_drag(ui: &mut Ui, app: &mut CsmApp, layout: &Layout, planned: &[(SessionId, Rect, PaneOpts)], scope: &Scope, actions: &mut Vec<Action>) {
     let Some(src) = app.ui.drags.pane.clone() else { return };
     let Some(p) = ui.ctx().pointer_latest_pos() else { return };
     let t = Tokens::get(ui.ctx());
     ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
-    let target = planned.iter().find(|(id, r, _)| id != &src && r.contains(p));
     let painter = ui.painter().clone();
-    let mut drop = None;
-    if let Some((tid, r, _)) = target {
-        // Every edge of the pane under the pointer is a zone; the one it would take is lit.
-        let lit = Edge::at(*r, p);
-        for e in [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom] {
-            let z = e.zone(*r).shrink(space::XS);
-            if Some(e) == lit {
-                painter.rect_filled(z, CornerRadius::same(radius::md()), Tokens::tint(t.blue, alpha::DROP * 2.0));
-                painter.rect_stroke(z, CornerRadius::same(radius::md()), Stroke::new(size::RING, t.blue), StrokeKind::Inside);
-            } else {
-                painter.rect_stroke(
-                    z,
-                    CornerRadius::same(radius::md()),
-                    Stroke::new(size::HAIRLINE, Tokens::tint(t.blue, alpha::ASLEEP)),
-                    StrokeKind::Inside,
-                );
+    let drop = pane_drop(layout.mode, planned, &src, p);
+    let chip = |ui: &Ui, at: egui::Pos2, label: &str| {
+        let lw = widgets::text_width(ui, label, theme::medium(text::CAPTION)) + space::LG;
+        let lr = Rect::from_center_size(at, vec2(lw, size::CHIP));
+        painter.rect_filled(lr, CornerRadius::same(radius::pill()), t.blue);
+        painter.text(lr.center(), Align2::CENTER_CENTER, label, theme::medium(text::CAPTION), t.on_accent);
+    };
+    match &drop {
+        Some((PaneDrop::Split(_, lit), r)) => {
+            // Every edge of the pane under the pointer is a zone; the one it would take is lit.
+            for e in [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom] {
+                let z = e.zone(*r).shrink(space::XS);
+                if e == *lit {
+                    painter.rect_filled(z, CornerRadius::same(radius::md()), Tokens::tint(t.blue, alpha::DROP * 2.0));
+                    painter.rect_stroke(z, CornerRadius::same(radius::md()), Stroke::new(size::RING, t.blue), StrokeKind::Inside);
+                } else {
+                    painter.rect_stroke(
+                        z,
+                        CornerRadius::same(radius::md()),
+                        Stroke::new(size::HAIRLINE, Tokens::tint(t.blue, alpha::ASLEEP)),
+                        StrokeKind::Inside,
+                    );
+                }
             }
+            chip(ui, lit.zone(*r).center(), "Split here");
         }
-        if let Some(e) = lit {
-            let z = e.zone(*r);
-            let label = "Split here";
-            let lw = widgets::text_width(ui, label, theme::medium(text::CAPTION)) + space::LG;
-            let lr = Rect::from_center_size(z.center(), vec2(lw, size::CHIP));
-            painter.rect_filled(lr, CornerRadius::same(radius::pill()), t.blue);
-            painter.text(lr.center(), Align2::CENTER_CENTER, label, theme::medium(text::CAPTION), t.on_accent);
-            drop = Some((tid.clone(), e));
+        Some((PaneDrop::Swap(tid), r)) => {
+            // The whole pane lights up: the two trade places on release.
+            let z = r.shrink(space::XS);
+            painter.rect_filled(z, CornerRadius::same(radius::md()), Tokens::tint(t.blue, alpha::DROP * 2.0));
+            painter.rect_stroke(z, CornerRadius::same(radius::md()), Stroke::new(size::RING, t.blue), StrokeKind::Inside);
+            let name = app.model.session(tid).map_or_else(String::new, |s| s.name.clone());
+            chip(ui, r.center(), &format!("Swap with {name}"));
         }
+        None => {}
     }
     // The dragged pane's name follows the pointer.
     if let Some(s) = app.model.session(&src) {
@@ -1512,16 +1750,16 @@ fn split_drag(ui: &mut Ui, app: &mut CsmApp, layout: &Layout, planned: &[(Sessio
     }
     if ui.input(|i| i.pointer.any_released()) {
         app.ui.drags.pane = None;
-        let tree = layout.tree.clone().or_else(|| {
-            let ids: Vec<SessionId> = planned.iter().map(|(id, ..)| id.clone()).collect();
-            SplitNode::row(&ids)
-        });
-        if let (Some((tid, e)), Some(tree)) = (drop, tree)
-            && let Some(next) = split_drop(&tree, &src, &tid, e)
-        {
-            let mut free = layout.free();
-            free.tree = Some(next);
-            actions.push(Action::Tool("layout_set", json!({"group": scope.key(), "free": free.to_value()})));
+        match drop {
+            Some((PaneDrop::Swap(tid), _)) => actions.push(swap_action(layout.mode, layout, layout.tree.as_ref(), scope, &src, &tid)),
+            Some((PaneDrop::Split(tid, e), _)) => {
+                if let Some(next) = layout.tree.as_ref().and_then(|tree| split_drop(tree, &src, &tid, e)) {
+                    let mut free = layout.free();
+                    free.tree = Some(next);
+                    actions.push(Action::Tool("layout_set", json!({"group": scope.key(), "free": free.to_value()})));
+                }
+            }
+            None => {}
         }
     }
 }
@@ -1586,6 +1824,11 @@ pub fn torn_windows(ctx: &egui::Context, app: &mut CsmApp) {
     }
     app.ui.shown_panes.extend(panes.iter().map(|(id, _)| id.clone()));
     let groups: Vec<String> = model.groups.iter().filter(|g| g.torn_off).map(|g| g.id.clone()).collect();
+    // A torn-off group's window draws its live sessions (panes or Board cards) in its own pass.
+    for g in &groups {
+        let scope = Scope::Group(g.clone());
+        app.ui.watched_screens.extend(model.scope_sessions(&scope).into_iter().filter(|s| s.status.is_live()).map(|s| s.id.clone()));
+    }
     let state = torn_state(ctx);
     {
         // A window that closed forgets its tracker, so tearing it off again restores its bounds.
@@ -1699,7 +1942,8 @@ fn group_window(
     let inner = area.shrink(space::PANE_GAP);
     // A group whose layout is the Board takes its Board along.
     if model.layout(&scope).mode == LayoutMode::Board {
-        let last = |id: &str| sources.get(id).and_then(|src| super::board::screen_line(src.as_ref()));
+        let ctx = ui.ctx().clone();
+        let last = |id: &str| sources.get(id).and_then(|src| super::board::screen_line(&ctx, id, src.as_ref()));
         super::board::show(ui, inner, model, &scope, &last, out);
         return;
     }
@@ -1715,6 +1959,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_ssh_session_waiting_to_start_says_it_connects_not_which_command() {
+        let local = SessionView { name: "repo".into(), command: "claude".into(), kind: Kind::Local, ..SessionView::default() };
+        assert_eq!(starting_line(&local), "Starting claude in repo…");
+        let ssh = SessionView { kind: Kind::Ssh, folder: "me@agent-1:/srv".into(), ..local.clone() };
+        assert_eq!(starting_line(&ssh), "Connecting to me@agent-1:/srv…");
+        let bare = SessionView { folder: String::new(), ..ssh };
+        assert_eq!(starting_line(&bare), "Connecting to repo…");
+    }
+
+    #[test]
+    fn a_session_waiting_for_its_launch_slot_counts_down() {
+        let s = SessionView { name: "repo".into(), command: "claude".into(), starts_at_ms: Some(20_000), ..SessionView::default() };
+        assert_eq!(starting_line_at(&s, 8_000), "claude in repo starts in 12 s (Claude sessions start one at a time)");
+        // Part of a second left reads as 1 s, never 0 s.
+        assert_eq!(starting_line_at(&s, 19_999), "claude in repo starts in 1 s (Claude sessions start one at a time)");
+        // Its slot came: it is starting now.
+        assert_eq!(starting_line_at(&s, 20_000), "Starting claude in repo…");
+        assert_eq!(s.starts_in_s(8_001), Some(12));
+        assert_eq!(s.starts_in_s(20_001), None);
+        assert!(s.is_waiting_to_start());
+        assert!(s.status_text().starts_with("Starting"));
+    }
+
+    #[test]
     fn side_tiling_follows_the_mock() {
         assert_eq!(side_tiling(1), (1, 1, false));
         assert_eq!(side_tiling(3), (2, 2, true));
@@ -1723,78 +1991,74 @@ mod tests {
     }
 
     #[test]
-    fn side_by_side_without_pins_shows_the_live_sessions() {
+    fn side_by_side_shows_the_top_of_the_list_in_list_order() {
         let mut model = crate::demo::demo_model(10_000_000_000, crate::theme::ThemeKind::default());
         let scope = Scope::All;
         let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 900.0));
         let live: Vec<SessionId> = model.scope_sessions(&scope).iter().filter(|s| s.status.is_live()).map(|s| s.id.clone()).collect();
-        assert!(live.len() > SIDE_UNPINNED_MAX, "the demo has more live sessions than the cap");
-        let ids = |m: &UiModel, l: &Layout| plan(m, &scope, l, area, None, None).into_iter().map(|(id, _, o)| (id, o.preview)).collect::<Vec<_>>();
-
-        // Nothing pinned: the first live sessions in sidebar order, none marked "Not pinned".
-        let none = Layout { mode: LayoutMode::Side, ..Layout::default() };
+        assert!(live.len() > SIDE_MAX, "the demo has more live sessions than the cap");
+        let ids = |m: &UiModel, l: &Layout| plan(m, &scope, l, area, None).into_iter().map(|(id, _, _)| id).collect::<Vec<_>>();
+        let side = Layout { mode: LayoutMode::Side, ..Layout::default() };
         model.active = Some(live[1].clone());
-        let shown = ids(&model, &none);
-        assert_eq!(shown.iter().map(|(i, _)| i.clone()).collect::<Vec<_>>(), live[..SIDE_UNPINNED_MAX].to_vec());
-        assert!(shown.iter().all(|(_, p)| !p));
-        // Clicking another shown session doesn't reorder the panes.
-        model.active = Some(live[0].clone());
-        assert_eq!(ids(&model, &none), shown);
-        // An active session past the cap takes the last slot.
-        let far = live[SIDE_UNPINNED_MAX].clone();
-        model.active = Some(far.clone());
-        let shown = ids(&model, &none);
-        assert_eq!(shown.len(), SIDE_UNPINNED_MAX);
-        assert_eq!(shown.last().map(|(i, _)| i.clone()), Some(far.clone()));
+        assert_eq!(ids(&model, &side), live[..SIDE_MAX].to_vec());
+        // Grid: as many as it has cells, in list order too.
+        let grid = Layout { mode: LayoutMode::Grid, grid: crate::model::GridPreset::new(3, 1), ..Layout::default() };
+        assert_eq!(ids(&model, &grid), live[..3].to_vec());
+    }
 
-        // One pinned: the pin plus the active one, marked "Not pinned".
-        let one = Layout { mode: LayoutMode::Side, pinned: vec![live[0].clone()], ..Layout::default() };
-        assert_eq!(ids(&model, &one), vec![(live[0].clone(), false), (far.clone(), true)]);
-        // Clicking the pinned one keeps the unpinned one used last beside it.
-        model.active = Some(live[0].clone());
-        assert_eq!(ids(&model, &one), vec![(live[0].clone(), false)], "without a companion only the pin");
-        let with = plan(&model, &scope, &one, area, Some(&far), None).into_iter().map(|(id, _, o)| (id, o.preview)).collect::<Vec<_>>();
-        assert_eq!(with, vec![(live[0].clone(), false), (far.clone(), true)]);
-        // A companion that is itself pinned adds nothing.
-        let both = Layout { mode: LayoutMode::Side, pinned: vec![live[0].clone(), far.clone()], ..Layout::default() };
-        assert_eq!(plan(&model, &scope, &both, area, Some(&far), None).len(), 2);
+    fn ids(v: &[&str]) -> Vec<SessionId> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// One frame of `tiles`, from the state the last one left.
+    fn step(prev: &Tiles, live: &[&str], active: &str, cap: usize) -> Tiles {
+        tiles(prev, &ids(live), Some(active), cap)
     }
 
     #[test]
-    fn a_new_side_session_takes_the_pane_used_longest_ago() {
-        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<SessionId>>();
-        let live = ids(&["a", "b", "c", "d", "e", "f"]);
-        let used: HashMap<SessionId, f64> = [("a", 3.0), ("b", 4.0), ("c", 1.0), ("d", 2.0)].into_iter().map(|(k, v)| (k.to_string(), v)).collect();
-        // First frame: the first live sessions in sidebar order.
-        let first = side_slots(&[], &live, Some("a"), &used);
-        assert_eq!(first, ids(&["a", "b", "c", "d"]));
+    fn a_hidden_session_takes_the_focused_pane_and_nothing_else_moves() {
+        let list = ["a", "b", "c", "d", "e", "f"];
+        let first = step(&Tiles::default(), &list, "a", 4);
+        assert_eq!(first.shown, ids(&["a", "b", "c", "d"]), "the top of the list, in list order");
         // Clicking a shown one moves nothing.
-        assert_eq!(side_slots(&first, &live, Some("d"), &used), first);
-        // Clicking e: c was used longest ago, so e takes c's pane; the others stay put.
-        let mut used2 = used.clone();
-        used2.insert("e".into(), 5.0);
-        let second = side_slots(&first, &live, Some("e"), &used2);
-        assert_eq!(second, ids(&["a", "b", "e", "d"]));
-        // Then f: d is now the oldest of the shown ones.
-        used2.insert("f".into(), 6.0);
-        assert_eq!(side_slots(&second, &live, Some("f"), &used2), ids(&["a", "b", "e", "f"]));
-        // A session that was never used counts as oldest.
-        let never = side_slots(&ids(&["a", "b", "c", "d"]), &live, Some("e"), &HashMap::new());
-        assert_eq!(never.len(), 4);
-        assert!(never.contains(&"e".to_string()));
+        let on_c = step(&first, &list, "c", 4);
+        assert_eq!(on_c.shown, first.shown);
+        // c is focused; clicking e (hidden) puts e in c's pane, and only there.
+        let on_e = step(&on_c, &list, "e", 4);
+        assert_eq!(on_e.shown, ids(&["a", "b", "e", "d"]));
+        // Then f replaces e, the pane focused now.
+        assert_eq!(step(&on_e, &list, "f", 4).shown, ids(&["a", "b", "f", "d"]));
+        // Nothing is shuffled by itself: the same frame again is the same panes.
+        assert_eq!(step(&on_e, &list, "e", 4).shown, on_e.shown);
     }
 
     #[test]
-    fn side_slots_fill_holes_and_never_exceed_the_cap() {
-        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<SessionId>>();
-        let used = HashMap::new();
-        // b went asleep: its pane goes to the active one if it is not shown, else the next live one.
-        assert_eq!(side_slots(&ids(&["a", "b", "c", "d"]), &ids(&["a", "c", "d", "e", "f"]), Some("f"), &used), ids(&["a", "f", "c", "d"]));
-        assert_eq!(side_slots(&ids(&["a", "b", "c", "d"]), &ids(&["a", "c", "d", "e"]), Some("a"), &used), ids(&["a", "e", "c", "d"]));
-        // Fewer live sessions than the cap: all of them, no duplicates.
-        assert_eq!(side_slots(&ids(&["a", "b", "c", "d"]), &ids(&["a", "c"]), Some("c"), &used), ids(&["a", "c"]));
-        // Nothing live.
-        assert!(side_slots(&ids(&["a"]), &[], None, &used).is_empty());
+    fn the_panes_follow_the_list_when_it_is_reordered() {
+        let first = step(&Tiles::default(), &["a", "b", "c", "d", "e"], "a", 4);
+        // Two shown sessions swap in the list: their panes swap.
+        let swapped = step(&first, &["c", "b", "a", "d", "e"], "a", 4);
+        assert_eq!(swapped.shown, ids(&["c", "b", "a", "d"]));
+        // A swap while a hidden session borrows a pane swaps exactly those two panes.
+        let borrowed = step(&swapped, &["c", "b", "a", "d", "e"], "e", 4);
+        assert_eq!(borrowed.shown, ids(&["c", "b", "e", "d"]));
+        let moved = step(&borrowed, &["c", "e", "a", "d", "b"], "e", 4);
+        assert_eq!(moved.shown, ids(&["c", "e", "b", "d"]));
+        // Any other reorder (a row dragged elsewhere, a sort): the top of the list again.
+        let sorted = step(&moved, &["a", "b", "c", "d", "e"], "a", 4);
+        assert_eq!(sorted.shown, ids(&["a", "b", "c", "d"]));
+    }
+
+    #[test]
+    fn a_session_that_goes_leaves_its_pane_to_the_next_in_the_list() {
+        let first = step(&Tiles::default(), &["a", "b", "c", "d", "e"], "a", 4);
+        // b went asleep: e (next in the list) joins, still in list order.
+        assert_eq!(step(&first, &["a", "c", "d", "e"], "a", 4).shown, ids(&["a", "c", "d", "e"]));
+        // Fewer live sessions than the cap: all of them, no duplicates; nothing live, nothing shown.
+        assert_eq!(step(&first, &["a", "c"], "c", 4).shown, ids(&["a", "c"]));
+        assert!(tiles(&first, &[], None, 4).shown.is_empty());
+        // A smaller grid keeps the first panes; a session that drops out and is then active
+        // takes the focused pane.
+        assert_eq!(step(&first, &["a", "b", "c", "d", "e"], "d", 2).shown, ids(&["d", "b"]));
     }
 
     #[test]

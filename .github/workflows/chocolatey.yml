@@ -15,9 +15,12 @@ name: Publish to Chocolatey
 #
 #     gh workflow run chocolatey.yml -f tag=vX.Y.Z
 #
+# (Once the package-publish environment allows `v*` tags only, add `--ref vX.Y.Z`.)
+#
 # See docs/release.md for the full post-tag checklist.
 #
-# Requires repo secret CHOCO_API_KEY (from https://community.chocolatey.org/account)
+# Requires secret CHOCO_API_KEY (from https://community.chocolatey.org/account), kept in the
+# `package-publish` environment (docs/release.md, "Manual hardening"; the repository secret until then),
 # scoped to push for package id `codeshellmanager`.
 
 on:
@@ -35,6 +38,7 @@ permissions:
 
 jobs:
   publish:
+    environment: package-publish
     runs-on: windows-latest
     env:
       # The subject the MSI's signature must carry: umage.ai's Azure Trusted Signing identity (the

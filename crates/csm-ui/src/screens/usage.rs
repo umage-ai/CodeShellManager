@@ -132,9 +132,9 @@ fn kv(ui: &mut Ui, key: &str, value: &str, detail: &str) {
     // The value, and its detail under it (a narrow inspector never cuts it off).
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = space::XXS;
-        ui.label(egui::RichText::new(value).font(semibold(text::SMALL)).color(t.fg));
+        ui.add(egui::Label::new(egui::RichText::new(value).font(semibold(text::SMALL)).color(t.fg)).wrap());
         if !detail.is_empty() {
-            ui.label(egui::RichText::new(detail).font(theme::regular(text::CAPTION)).color(t.muted));
+            ui.add(egui::Label::new(egui::RichText::new(detail).font(theme::regular(text::CAPTION)).color(t.muted)).wrap());
         }
     });
     ui.end_row();
@@ -189,8 +189,9 @@ pub fn tab(ui: &mut Ui, app: &mut CsmApp, s: &SessionView, actions: &mut Vec<Act
                         .font(semibold(text::SMALL))
                         .color(level_color(&t, c.level)),
                 );
+                // The model id takes what is left at the right, cut when narrow.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new(&c.model).font(theme::mono(text::MONO_SM)).color(t.muted));
+                    widgets::fit_text(ui, &c.model, theme::mono(text::MONO_SM), t.muted, ui.available_width(), widgets::Elide::End);
                 });
             });
             let hint = match c.level {

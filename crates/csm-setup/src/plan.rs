@@ -107,7 +107,8 @@ pub fn line_diff(before: &str, after: &str) -> String {
     out
 }
 
-/// `[<csm>, "mcp"]`: this executable when it is `csm`, else a `csm` beside it, else on `PATH`.
+/// `[<csm>, "mcp"]`: this executable when it is `csm`, else a `csm` beside it, else on `PATH`;
+/// made stable by [`stable_csm`] (an AppImage, a translocated macOS app).
 pub fn default_command() -> Result<Vec<String>, String> {
     let name = format!("csm{}", std::env::consts::EXE_SUFFIX);
     let exe = std::env::current_exe().ok();
@@ -118,7 +119,43 @@ pub fn default_command() -> Result<Vec<String>, String> {
         .or_else(|| exe.as_ref().and_then(|e| e.parent()).map(|d| d.join(&name)).filter(|p| p.is_file()))
         .or_else(|| csm_engine::which::which("csm"));
     let path = found.ok_or("could not find the csm program; pass --command <path to csm>")?;
-    Ok(vec![path.to_string_lossy().into_owned(), "mcp".to_owned()])
+    let env = |n: &str| std::env::var_os(n).map(PathBuf::from);
+    let installed = Path::new(INSTALLED_MAC_CSM);
+    let mut command = stable_csm(path, env("APPIMAGE"), env("APPDIR"), cfg!(target_os = "macos").then_some(installed).filter(|p| p.is_file()))?;
+    command.push("mcp".to_owned());
+    Ok(command)
+}
+
+/// `csm` in the app installed in Applications.
+const INSTALLED_MAC_CSM: &str = "/Applications/CodeShellManager.app/Contents/MacOS/csm";
+
+/// [`stable_csm`]'s answer for a translocated app with no copy in Applications.
+const TRANSLOCATED: &str = "CodeShellManager is running from a temporary copy that macOS made because it was opened without \
+     being moved. Move CodeShellManager to Applications, open it once, then run csm setup again (or pass --command <path to csm>).";
+
+/// The program (and leading arguments) to record for `csm` found at `csm`, so the entry still
+/// works after this run ends.
+/// - An AppImage runs from a temporary mount (`$APPDIR`, `/tmp/.mount_*`) that is gone when it
+///   exits: the AppImage file (`$APPIMAGE`) is recorded, with `csm` as its first argument (its
+///   AppRun then runs the CLI).
+/// - A macOS app opened from Downloads without being moved runs from a random read-only copy
+///   (`.../AppTranslocation/...`): the app in Applications (`installed`) is recorded, or the
+///   person is asked to move the app there first.
+pub fn stable_csm(csm: PathBuf, appimage: Option<PathBuf>, appdir: Option<PathBuf>, installed: Option<&Path>) -> Result<Vec<String>, String> {
+    if let (Some(image), Some(dir)) = (appimage, appdir)
+        && image.has_root()
+        && !dir.as_os_str().is_empty()
+        && csm.starts_with(&dir)
+    {
+        return Ok(vec![image.to_string_lossy().into_owned(), "csm".to_owned()]);
+    }
+    if csm.components().any(|c| c.as_os_str() == "AppTranslocation") {
+        return match installed {
+            Some(p) => Ok(vec![p.to_string_lossy().into_owned()]),
+            None => Err(TRANSLOCATED.to_owned()),
+        };
+    }
+    Ok(vec![csm.to_string_lossy().into_owned()])
 }
 
 fn select<'a>(all: &'a [Client], req_clients: &[String], all_detected: bool) -> Result<Vec<&'a Client>, String> {
@@ -613,6 +650,34 @@ pub fn uninstall(host: &Host, ids: &[String], dry_run: bool) -> Result<Uninstall
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_appimage_records_its_file_not_the_temporary_mount() {
+        let csm = PathBuf::from("/tmp/.mount_CodeShXyz/usr/lib/codeshellmanager/csm");
+        let image = Some(PathBuf::from("/home/a/Apps/CodeShellManager-2.0.0-x86_64.AppImage"));
+        let dir = Some(PathBuf::from("/tmp/.mount_CodeShXyz"));
+        let cmd = stable_csm(csm.clone(), image.clone(), dir, None).unwrap();
+        assert_eq!(cmd, ["/home/a/Apps/CodeShellManager-2.0.0-x86_64.AppImage", "csm"]);
+        // The entry it writes is recognised as ours.
+        let entry = serde_json::json!({"command": cmd[0], "args": ["csm", "mcp"]});
+        assert!(is_owned_entry(&entry));
+        // A csm outside the mount (a session started by the AppImage inherits its variables).
+        let other = stable_csm(PathBuf::from("/usr/bin/csm"), image, Some(PathBuf::from("/tmp/.mount_CodeShXyz")), None).unwrap();
+        assert_eq!(other, ["/usr/bin/csm"]);
+        // A plain install.
+        assert_eq!(stable_csm(PathBuf::from("/usr/bin/csm"), None, None, None).unwrap(), ["/usr/bin/csm"]);
+    }
+
+    #[test]
+    fn a_translocated_mac_app_records_the_installed_app_or_says_to_move_it() {
+        let csm = PathBuf::from("/private/var/folders/ab/T/AppTranslocation/1234/d/CodeShellManager.app/Contents/MacOS/csm");
+        let installed = Path::new(INSTALLED_MAC_CSM);
+        assert_eq!(stable_csm(csm.clone(), None, None, Some(installed)).unwrap(), [INSTALLED_MAC_CSM]);
+        let err = stable_csm(csm, None, None, None).unwrap_err();
+        assert!(err.contains("Applications"), "{err}");
+        let app = PathBuf::from(INSTALLED_MAC_CSM);
+        assert_eq!(stable_csm(app, None, None, None).unwrap(), [INSTALLED_MAC_CSM]);
+    }
 
     #[test]
     fn a_file_that_changes_just_before_the_rename_is_not_replaced() {

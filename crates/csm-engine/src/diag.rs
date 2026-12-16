@@ -70,13 +70,13 @@ pub fn render_report(f: &PanicFacts<'_>) -> String {
 
 /// Writes `crash-<UTC>.log` into `dir` (created if missing) and prunes to [`KEEP_CRASH_LOGS`].
 pub fn write_crash_log(dir: &Path, report: &str) -> std::io::Result<PathBuf> {
-    std::fs::create_dir_all(dir)?;
+    crate::private_fs::create_private_dir(dir)?;
     let stamp = utc_stamp();
     let mut n = 0u32;
     let (path, mut file) = loop {
         let name = if n == 0 { format!("crash-{stamp}.log") } else { format!("crash-{stamp}-{n:02}.log") };
         let path = dir.join(name);
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+        match crate::private_fs::private_file(std::fs::OpenOptions::new().write(true).create_new(true)).open(&path) {
             Ok(f) => break (path, f),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 99 => n += 1,
             Err(e) => return Err(e),
@@ -168,9 +168,9 @@ impl RotatingFile {
 
     fn open(&mut self) -> std::io::Result<()> {
         if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent)?;
+            crate::private_fs::create_private_dir(parent)?;
         }
-        let f = std::fs::OpenOptions::new().create(true).append(true).open(&self.path)?;
+        let f = crate::private_fs::private_file(std::fs::OpenOptions::new().create(true).append(true)).open(&self.path)?;
         self.size = f.metadata().map_or(0, |m| m.len());
         self.file = Some(f);
         Ok(())
@@ -313,6 +313,8 @@ pub enum LastRun {
     Unclean(Option<PathBuf>),
     /// Quit normally, but a panic on another thread wrote this report during that run.
     PanickedThread(PathBuf),
+    /// Quit, but the last save failed: why (the file and the cause).
+    Unsaved(String),
 }
 
 impl LastRun {
@@ -324,6 +326,9 @@ impl LastRun {
             LastRun::Unclean(None) => Some("CodeShellManager closed unexpectedly last time.".to_owned()),
             LastRun::PanickedThread(p) => {
                 Some(format!("CodeShellManager hit an internal error last time. A crash report was saved: {}", p.display()))
+            }
+            LastRun::Unsaved(why) => {
+                Some(format!("CodeShellManager could not save your sessions when it last quit ({why}). What you see is the state saved before that."))
             }
         }
     }
@@ -342,25 +347,42 @@ pub fn begin_run(dir: &Path) -> LastRun {
         None => LastRun::Fine,
         Some((started, state)) => {
             let report = started.and_then(|t| newest_crash_since(dir, t));
-            if state.trim() == "clean" {
+            if let Some(why) = state.strip_prefix(UNSAVED_MARK) {
+                LastRun::Unsaved(why.trim().to_owned())
+            } else if state.trim() == "clean" {
                 report.map_or(LastRun::Fine, LastRun::PanickedThread)
             } else {
                 LastRun::Unclean(report)
             }
         }
     };
-    let _ = std::fs::create_dir_all(dir);
+    let _ = crate::private_fs::create_private_dir(dir);
     let _ = std::fs::write(&marker, "running");
     result
 }
 
+/// What the marker starts with after a quit whose last save failed ([`end_run_unsaved`]).
+const UNSAVED_MARK: &str = "unsaved:";
+
 /// Marks an orderly quit and flushes the log. The marker file is kept (its modified time is the
 /// start of the run, which is what "a crash report newer than that run" compares against).
 pub fn end_run(dir: &Path) {
+    write_end(dir, "clean");
+}
+
+/// Marks a quit whose last save failed (`Engine::unsaved_at_exit`): not "clean", so the next start
+/// says the sessions were not saved and why ([`LastRun::Unsaved`]).
+pub fn end_run_unsaved(dir: &Path, why: &str) {
+    // One line: the marker is read back as text, and the reason may hold anything.
+    let why: String = why.chars().map(|c| if c.is_control() { ' ' } else { c }).take(2000).collect();
+    write_end(dir, &format!("{UNSAVED_MARK} {why}"));
+}
+
+fn write_end(dir: &Path, text: &str) {
     flush_log(Duration::from_secs(1));
     let marker = dir.join(MARKER);
     let started = std::fs::metadata(&marker).and_then(|m| m.modified()).ok();
-    let _ = std::fs::write(&marker, "clean");
+    let _ = std::fs::write(&marker, text);
     // Writing moved the modified time to now; put it back to the start of the run.
     if let (Some(t), Ok(f)) = (started, std::fs::OpenOptions::new().write(true).open(&marker)) {
         let _ = f.set_modified(t);
@@ -399,16 +421,32 @@ mod tests {
 
     #[test]
     fn the_hook_writes_a_report_for_a_panic_on_a_thread_and_chains() {
-        // The only test that installs the hook (it is process-global); the thread's panic is
-        // joined, so the test itself does not fail.
+        // The only test that installs the hook, but the hook is process-global: while it is in,
+        // a panic in any other test (engine's `panicky` tool panics on purpose) also lands in
+        // this folder. So only this thread's reports count, and the hook is taken out at the end.
+        // The thread's panic is joined, so the test itself does not fail.
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static CHAINED: AtomicUsize = AtomicUsize::new(0);
+        const THREAD: &str = "diag-hook-test-doomed";
         let t = tempfile::tempdir().unwrap();
+        std::panic::set_hook(Box::new(|_| {
+            if std::thread::current().name() == Some(THREAD) {
+                CHAINED.fetch_add(1, Ordering::SeqCst);
+            }
+        }));
         install_panic_hook(Some(t.path().to_path_buf()), "test");
-        let r = std::thread::Builder::new().name("doomed".into()).spawn(|| panic!("kaboom")).unwrap().join();
+        let r = std::thread::Builder::new().name(THREAD.into()).spawn(|| panic!("kaboom")).unwrap().join();
+        drop(std::panic::take_hook());
         assert!(r.is_err());
-        let logs = crash_logs(t.path());
-        assert_eq!(logs.len(), 1);
-        let text = std::fs::read_to_string(&logs[0]).unwrap();
-        assert!(text.contains("thread: doomed") && text.contains("message: kaboom") && text.contains("backtrace:"), "{text}");
+        assert_eq!(CHAINED.load(Ordering::SeqCst), 1, "the previous hook did not run");
+        let ours: Vec<String> = crash_logs(t.path())
+            .iter()
+            .map(|p| std::fs::read_to_string(p).unwrap())
+            .filter(|text| text.contains(&format!("thread: {THREAD}\n")))
+            .collect();
+        assert_eq!(ours.len(), 1, "{ours:#?}");
+        let text = &ours[0];
+        assert!(text.contains("message: kaboom") && text.contains("backtrace:"), "{text}");
     }
 
     #[test]
@@ -460,6 +498,13 @@ mod tests {
         end_run(dir);
         assert_eq!(begin_run(dir), LastRun::PanickedThread(report2));
         // The notice is one-time: the run after it is fine.
+        end_run(dir);
+        assert_eq!(begin_run(dir), LastRun::Fine);
+        // A quit whose last save failed is not clean: the next start says so, and why.
+        end_run_unsaved(dir, "could not move C:/x/state.json to C:/x/state.json.bak: access is denied\nline two");
+        let got = begin_run(dir);
+        assert!(matches!(&got, LastRun::Unsaved(w) if w.contains("state.json.bak") && !w.contains('\n')), "{got:?}");
+        assert!(got.notice().unwrap().contains("could not save your sessions"));
         end_run(dir);
         assert_eq!(begin_run(dir), LastRun::Fine);
     }

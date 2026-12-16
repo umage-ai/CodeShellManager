@@ -11,7 +11,7 @@ use egui::{Align2, Color32, CornerRadius, CursorIcon, Id, Order, Rect, Sense, St
 use serde_json::json;
 
 use crate::app::{Action, CsmApp};
-use crate::model::Status;
+use crate::model::{RestoreProgress, SessionView, Status};
 use crate::theme::{ThemeKind, Tokens, icon, radius, semibold, size, space, text};
 use crate::widgets::{self, paint_kbd};
 use crate::{icons, theme};
@@ -44,12 +44,19 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     icons::paint(ui, logo, "terminal", icon::SM, t.on_accent);
     let brand = p.text(pos2(logo.max.x + space::SM, rect.center().y), Align2::LEFT_CENTER, "CodeShellManager", semibold(text::BODY), bar_fg);
 
-    // Middle: the search field, or the restore pill.
-    let mid_w = size::SEARCH_W.min(rect.width() - 2.0 * (size::SIDEBAR - space::XL));
-    let mid = Rect::from_center_size(rect.center(), vec2(mid_w.max(size::MENU_W), size::CONTROL));
+    // Middle: the search field, or the restore pill. Centred in the window while it fits between
+    // the brand and the buttons on the right; else it moves and narrows to stay clear of both.
+    let (left, right) = search_room(rect, brand.max.x, app.window_controls);
+    let mid_w = size::SEARCH_W.min(rect.width() - 2.0 * (size::SIDEBAR - space::XL)).max(size::MENU_W).min((right - left).max(0.0));
+    let mid_x = rect.center().x.clamp(left + mid_w / 2.0, (right - mid_w / 2.0).max(left + mid_w / 2.0));
+    let mid = Rect::from_center_size(pos2(mid_x, rect.center().y), vec2(mid_w, size::CONTROL));
     if let Some(r) = &app.model.restore {
         let label = format!("Restoring {} of {}", r.done.min(r.total), r.total);
-        let tail = r.current.clone().map_or_else(|| "· done".to_string(), |c| format!("· {c}"));
+        let tail = restore_tail(r, &app.model.sessions, crate::model::now_epoch_ms());
+        if app.model.sessions.iter().any(SessionView::is_waiting_to_start) {
+            // The countdown moves once a second.
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+        }
         let w = widgets::text_width(ui, &label, theme::medium(text::CAPTION))
             + widgets::text_width(ui, &tail, theme::regular(text::CAPTION))
             + space::XXL
@@ -60,7 +67,11 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         icons::paint_status(ui, g, Status::Working, icon::SM);
         icons::request_spinner_repaint(ui);
         let lr = p.text(pos2(g.max.x + space::SM, pill.center().y), Align2::LEFT_CENTER, &label, theme::medium(text::CAPTION), t.fg);
-        p.text(pos2(lr.max.x + space::XS + space::XXS, pill.center().y), Align2::LEFT_CENTER, tail, theme::regular(text::CAPTION), t.muted);
+        p.text(pos2(lr.max.x + space::XS + space::XXS, pill.center().y), Align2::LEFT_CENTER, &tail, theme::regular(text::CAPTION), t.muted);
+        // Screen readers (and tests) read the pill: "Restoring 3 of 9 · 6 waiting, the last in 12 s".
+        let said = ui.interact(pill, ui.id().with("restore-pill"), Sense::hover());
+        let text_ = format!("{label} {tail}");
+        said.widget_info(move || egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text_.clone()));
     } else {
         let resp = ui.interact(mid, ui.id().with("cmdk"), Sense::click());
         let stroke = if resp.hovered() { t.surface1 } else { t.surface0 };
@@ -70,15 +81,22 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         }
         let ir = Rect::from_min_size(pos2(mid.min.x + space::ROW_X, mid.center().y - icon::MD / 2.0), Vec2::splat(icon::MD));
         icons::paint(ui, ir, "search", icon::MD, if resp.hovered() { t.fg2 } else { t.muted });
-        p.text(
+        // A narrowed field drops the key hint first, then cuts the placeholder at its edge.
+        let kw = widgets::kbd_width(ui, "Ctrl K");
+        let hint = "Search sessions and commands";
+        let hint_w = widgets::text_width(ui, hint, theme::regular(text::BODY));
+        let with_kbd = ir.max.x + space::SM + hint_w + space::SM + kw + space::XS + space::XXS <= mid.max.x;
+        let text_end = if with_kbd { mid.max.x - kw - space::SM } else { mid.max.x - space::SM };
+        p.with_clip_rect(Rect::from_min_max(mid.min, pos2(text_end, mid.max.y))).text(
             pos2(ir.max.x + space::SM, mid.center().y),
             Align2::LEFT_CENTER,
-            "Search sessions and commands",
+            hint,
             theme::regular(text::BODY),
             if resp.hovered() { t.fg2 } else { t.muted },
         );
-        let kw = widgets::kbd_width(ui, "Ctrl K");
-        paint_kbd(ui, Rect::from_center_size(pos2(mid.max.x - space::XS - space::XXS - kw / 2.0, mid.center().y), vec2(kw, size::KBD)), "Ctrl K");
+        if with_kbd {
+            paint_kbd(ui, Rect::from_center_size(pos2(mid.max.x - space::XS - space::XXS - kw / 2.0, mid.center().y), vec2(kw, size::KBD)), "Ctrl K");
+        }
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Search sessions and commands"));
         if resp.clicked() {
             actions.push(Action::OpenPalette);
@@ -126,7 +144,8 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         actions.push(Action::ShowHelp);
     }
     let next = crate::engine_backend::theme_setting(if t.dark() { ThemeKind::Latte } else { ThemeKind::Mocha });
-    let theme_icon = if t.dark() { "moon" } else { "sun" };
+    // One icon for both states: the moon means Sleep everywhere else (panes, menus, palette).
+    let theme_icon = "contrast";
     let tip = if t.dark() {
         "Theme: dark. Click for light (Settings › Appearance has System)"
     } else {
@@ -181,6 +200,18 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     }
     x -= side + space::XXS;
     update_badge(ui, app, rect, mid, x, actions);
+}
+
+/// How many icon buttons the bar's right end holds: power, settings, help, theme, inspector,
+/// recent and the main menu (drawn in `paint`).
+const RIGHT_BUTTONS: f32 = 7.0;
+
+/// The span the search field may use: after the brand, before the right-hand buttons (and the
+/// window's own buttons when the bar draws them), with a gap on each side.
+pub fn search_room(bar: Rect, brand_end: f32, window_controls: bool) -> (f32, f32) {
+    let controls = if window_controls { 3.0 * size::CAPTION_BUTTON_W + space::MD } else { space::SM };
+    let buttons = RIGHT_BUTTONS * (size::CONTROL + space::XXS);
+    (brand_end + space::LG, bar.max.x - controls - buttons - space::MD)
 }
 
 /// The accessible name of the update badge (tests find it by this prefix).
@@ -331,9 +362,37 @@ fn resize_cursor(dir: ResizeDirection) -> CursorIcon {
     }
 }
 
+/// The restore pill's second half. "Restoring 12 of 60" counts sessions whose process started;
+/// this says what the rest are waiting for: "· 48 waiting, the last in 96 s" while Claude sessions
+/// wait for their launch slots (the stagger), "· starting" otherwise. It never says "done": the
+/// pill goes when the last session has started.
+fn restore_tail(r: &RestoreProgress, sessions: &[SessionView], now_ms: i64) -> String {
+    if let Some(c) = &r.current {
+        return format!("· {c}");
+    }
+    let waits: Vec<u64> = sessions.iter().filter_map(|s| s.starts_in_s(now_ms)).collect();
+    match waits.iter().max() {
+        Some(last) if waits.len() == 1 => format!("· 1 waiting, starts in {last} s"),
+        Some(last) => format!("· {} waiting, the last in {last} s", waits.len()),
+        None => "· starting".to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_restore_pill_says_what_is_waiting_and_never_done() {
+        let r = RestoreProgress { done: 2, total: 5, current: None };
+        let at = |id: &str, ms: Option<i64>| SessionView { id: id.into(), starts_at_ms: ms, ..SessionView::default() };
+        let sessions = vec![at("a", None), at("b", Some(12_000)), at("c", Some(14_000)), at("d", Some(16_000))];
+        assert_eq!(restore_tail(&r, &sessions, 10_000), "· 3 waiting, the last in 6 s");
+        assert_eq!(restore_tail(&r, &sessions, 15_000), "· 1 waiting, starts in 1 s");
+        // Every slot came; the processes are being started.
+        assert_eq!(restore_tail(&r, &sessions, 16_000), "· starting");
+        assert_eq!(restore_tail(&r, &[], 0), "· starting");
+    }
 
     #[test]
     fn edges_resize_their_own_way_and_corners_diagonally() {

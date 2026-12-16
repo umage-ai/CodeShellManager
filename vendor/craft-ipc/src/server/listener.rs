@@ -108,6 +108,10 @@ fn windows_user() -> Option<String> {
 }
 
 pub(super) fn accept_loop(listener: Listener, tcp: Option<BoundTcp>, hub: Arc<Hub>) {
+    // CSM_PATCH (idle accept): the loop polls every 10 ms while connections come, and every
+    // 50 ms once none has come for two seconds (an idle app woke ~64 times a second on Windows,
+    // whose timer rounds 10 ms up to 15.6 ms). A connection after a quiet spell waits at most that.
+    let mut last_busy = std::time::Instant::now();
     while !hub.stop.load(Ordering::SeqCst) {
         reap(&hub);
         let mut busy = false;
@@ -128,8 +132,11 @@ pub(super) fn accept_loop(listener: Listener, tcp: Option<BoundTcp>, hub: Arc<Hu
             busy = true;
             accept_tcp(stream, &hub);
         }
-        if !busy {
-            std::thread::sleep(Duration::from_millis(10));
+        if busy {
+            last_busy = std::time::Instant::now();
+        } else {
+            let quiet = last_busy.elapsed() >= Duration::from_secs(2);
+            std::thread::sleep(Duration::from_millis(if quiet { 50 } else { 10 }));
         }
     }
 }

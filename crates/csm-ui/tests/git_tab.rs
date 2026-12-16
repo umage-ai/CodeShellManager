@@ -44,8 +44,8 @@ fn the_git_tab_shows_the_fixture_and_fetch_submits_git_fetch() {
     let c = h.state().submitted().last().cloned().unwrap();
     assert_eq!((c.id.as_str(), c.params), ("git_fetch", json!({"session_id": "web"})));
 
-    // Switch branch ▸ loads the list when it opens.
-    h.get_by_label("Switch branch ▸").click();
+    // Switch branch loads the list when it opens.
+    h.get_by_label("Switch branch").click();
     settle(&mut h);
     assert!(h.state().submitted().iter().any(|c| c.id == "git_branches"));
 
@@ -258,4 +258,40 @@ fn on_the_real_engine_a_non_github_origin_shows_no_link() {
     assert!(h.query_by_label("Fetch").is_some());
     assert!(h.query_by_label("Open on GitHub").is_none());
     engine.shutdown();
+}
+
+/// Every text the frame painted (galleys, nested shapes included).
+fn painted_text(h: &Harness<'static, CsmApp>) -> String {
+    fn walk(s: &egui::Shape, out: &mut String) {
+        match s {
+            egui::Shape::Text(t) => {
+                out.push_str(t.galley.text());
+                out.push('\n');
+            }
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            _ => {}
+        }
+    }
+    let mut out = String::new();
+    h.output().shapes.iter().for_each(|c| walk(&c.shape, &mut out));
+    out
+}
+
+#[test]
+fn the_git_tab_draws_no_symbol_the_ui_fonts_lack() {
+    let mut h = harness(app_with(backend(ThemeKind::Mocha)));
+    settle(&mut h);
+    h.get_all_by_label("Git: feat/brand-facet").next().unwrap().click();
+    settle(&mut h);
+    for open in [false, true] {
+        let text = painted_text(&h);
+        assert!(text.contains("Switch branch") && text.contains("search-sort"), "the Git tab is drawn: {text}");
+        for c in ['▸', '▾', '⎇'] {
+            assert!(!text.contains(c), "{c} in the Git tab (open: {open}), drawn as tofu:\n{text}");
+        }
+        if !open {
+            h.get_by_label("Switch branch").click();
+            settle(&mut h);
+        }
+    }
 }

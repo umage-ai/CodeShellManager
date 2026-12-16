@@ -8,9 +8,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use csm_services::git::run;
 use csm_services::git::watch::RepoWatchers;
 use csm_services::git::worktrees;
+use csm_services::git::{read, run};
 
 /// Runs git for test setup; panics with git's output on failure.
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -283,4 +283,71 @@ fn a_hung_git_is_killed_at_its_deadline() {
     let out = run::run_git(&s(&r.a), &args, Duration::from_millis(1500), true);
     assert!(out.timed_out, "{out:?}");
     assert!(t0.elapsed() < Duration::from_secs(15), "the tree was killed, not waited for: {:?}", t0.elapsed());
+}
+
+// ── SEC-70: a repository's own filter drivers never run for background reads ───────────────
+
+fn git_available() -> bool {
+    Command::new("git").arg("--version").output().is_ok_and(|o| o.status.success())
+}
+
+/// Rewrites `a.txt` with the same bytes after a pause, so its timestamp no longer matches the
+/// index and git has to run the clean filter to compare contents.
+fn touch_a(a: &Path) {
+    std::thread::sleep(Duration::from_millis(1100));
+    write(&a.join("a.txt"), "one\n");
+}
+
+#[test]
+fn a_repositorys_filter_program_never_runs_for_background_reads() {
+    if !git_available() {
+        eprintln!("git not found: skipped");
+        return;
+    }
+    let r = repos();
+    let marker = r.root.join("marker");
+    // The hostile repo: its config names a program, its attributes apply it to every file.
+    write(&r.a.join(".gitattributes"), "* filter=evil\n");
+    git(&r.a, &["config", "filter.evil.clean", "echo ran >> ../marker; cat"]);
+    git(&r.a, &["config", "filter.evil.required", "true"]);
+
+    // The setup is live: a plain `git status` runs the program.
+    touch_a(&r.a);
+    git(&r.a, &["status", "--porcelain"]);
+    assert!(marker.exists(), "the test repo should run its filter on a plain git status");
+    std::fs::remove_file(&marker).unwrap();
+
+    touch_a(&r.a);
+    let folder = s(&r.a);
+    let st = run::status(&folder).expect("status still works with the filter switched off");
+    assert!(st.branch.is_some(), "{st:?}");
+    let req =
+        read::DiffRequest { source: read::DiffSource::Working, base: None, head: None, paths: &[], context: 3, want_patch: true, max_bytes: 1 << 20 };
+    read::diff(&folder, &req).expect("diff still works");
+    run::status(&folder).expect("the cached scan is used the second time");
+    assert!(!marker.exists(), "a background read ran the repository's filter program");
+
+    // Changing the repo's config is seen at once (the cache is keyed on the config file).
+    std::thread::sleep(Duration::from_millis(50));
+    git(&r.a, &["config", "--unset", "filter.evil.clean"]);
+    git(&r.a, &["config", "filter.evil2.clean", "echo ran >> ../marker; cat"]);
+    write(&r.a.join(".gitattributes"), "* filter=evil2\n");
+    touch_a(&r.a);
+    run::status(&folder).expect("status");
+    assert!(!marker.exists(), "a filter added after the first scan ran");
+}
+
+#[test]
+fn operations_the_person_starts_keep_the_repositorys_filters() {
+    if !git_available() {
+        return;
+    }
+    let r = repos();
+    let marker = r.root.join("marker");
+    write(&r.a.join(".gitattributes"), "* filter=mine\n");
+    git(&r.a, &["config", "filter.mine.clean", "echo ran >> ../marker; cat"]);
+    touch_a(&r.a);
+    let out = run::run_git(&s(&r.a), &["status".to_owned(), "--porcelain".to_owned()], Duration::from_secs(20), false);
+    assert!(out.ok(), "{out:?}");
+    assert!(marker.exists(), "not a read: git behaves as it would in a terminal");
 }

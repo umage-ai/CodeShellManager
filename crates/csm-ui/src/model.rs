@@ -167,6 +167,10 @@ pub struct OpenWithItem {
     pub label: String,
     /// The program's file name, shown beside the label.
     pub program: String,
+    /// The program's full path on this machine, whose icon the pane header shows. Empty when
+    /// the session lives on another machine (a remote window): no icon, the `{ }` glyph.
+    #[serde(default)]
+    pub executable: String,
     /// The exact command it would run for this session (the tooltip), or why it can't.
     pub command: String,
     pub is_default: bool,
@@ -252,6 +256,10 @@ pub struct SessionView {
     /// the status vocabulary keeps its seven states; the pane stays until closed or restarted.
     pub exited: bool,
     pub exit_code: Option<i32>,
+    /// The process failed within seconds of starting: what happened and what to do (the pane's
+    /// exit card). `None` otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_note: Option<ExitNote>,
     /// The session's own terminal look (`session_look_set`); `None` follows the app.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look: Option<csm_core::look::Look>,
@@ -268,6 +276,48 @@ pub struct SessionView {
     /// Its claude.ai link while on, when known: clicking the mark opens it (`open_url`).
     #[serde(default)]
     pub remote_control_url: Option<String>,
+    /// An SSH session that lost its connection and connects again by itself (`ssh.reconnect`):
+    /// the row and the pane say "Reconnecting… (attempt n, next in 8 s)" and offer Reconnect now
+    /// and Stop retrying. `None` otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reconnect: Option<ReconnectNote>,
+    /// Waiting for its turn to start (Claude launches are spaced by the launch stagger): when its
+    /// process starts (ms since the epoch). The row and the pane count down "Starting in N s".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starts_at_ms: Option<i64>,
+}
+
+/// A reconnecting session's attempt (`csm_engine::ReconnectView`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ReconnectNote {
+    /// The attempt that is coming, or running (1-based).
+    pub attempt: u32,
+    /// When it starts (ms since the epoch); `None` while it runs or while held.
+    pub next_at_ms: Option<i64>,
+    /// The add-on that opened the session holds the retries.
+    pub held: bool,
+}
+
+impl ReconnectNote {
+    /// "Reconnecting… (attempt 3, next in 8 s)" at `now_ms` (ms since the epoch).
+    pub fn text(&self, now_ms: i64) -> String {
+        let wait = self.next_at_ms.map(|t| u64::try_from(t.saturating_sub(now_ms)).unwrap_or(0));
+        csm_core::reconnect::status_line(self.attempt, wait, self.held)
+    }
+}
+
+/// The wall clock in ms since the epoch, for countdowns (a read of the clock, no I/O).
+pub fn now_epoch_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX)).unwrap_or(0)
+}
+
+/// Why a session's process failed at once (`csm_core::exit_explain`, from the engine).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ExitNote {
+    /// "ssh exited with code 255 right after it started."
+    pub summary: String,
+    /// What to do, when the cause is known.
+    pub hint: Option<String>,
 }
 
 impl SessionView {
@@ -275,8 +325,30 @@ impl SessionView {
         self.runs.iter().find(|r| r.is_default).or(self.runs.first())
     }
 
+    /// Waiting for its launch slot: seconds until it starts at `now_ms` (at least 1 while
+    /// waiting), or `None` when it is not waiting.
+    pub fn starts_in_s(&self, now_ms: i64) -> Option<u64> {
+        let at = self.starts_at_ms?;
+        let left = at.saturating_sub(now_ms);
+        (left > 0).then(|| u64::try_from(left).unwrap_or(0).div_ceil(1000).max(1))
+    }
+
+    /// Waiting for its turn to start (its launch slot is known).
+    pub fn is_waiting_to_start(&self) -> bool {
+        self.starts_at_ms.is_some()
+    }
+
     /// "Working · 40%" or the status label.
     pub fn status_text(&self) -> String {
+        if let Some(r) = &self.reconnect {
+            return r.text(now_epoch_ms());
+        }
+        if self.is_waiting_to_start() {
+            return match self.starts_in_s(now_epoch_ms()) {
+                Some(n) => format!("Starting in {n} s"),
+                None => "Starting".to_string(),
+            };
+        }
         match (self.status, self.progress) {
             (Status::Working, Some(p)) => format!("Working · {p}%"),
             (Status::Idle, _) if self.exited => match self.exit_code {
@@ -343,7 +415,7 @@ impl Scope {
 pub enum LayoutMode {
     /// One pane; the sidebar is the switcher.
     Focus,
-    /// The pinned sessions, auto-tiled. The default.
+    /// Up to four sessions side by side, auto-tiled, in list order. The default.
     #[default]
     Side,
     /// Every live session as a grid of mini-terminals.
@@ -536,6 +608,63 @@ impl SplitNode {
         }
     }
 
+    /// Even tiling of `ids` in list order: one row for up to three, else rows of ⌈√n⌉ (so a
+    /// fresh Free layout has dividers both ways).
+    pub fn tiled(ids: &[SessionId]) -> Option<SplitNode> {
+        if ids.len() <= 3 {
+            return SplitNode::row(ids);
+        }
+        let cols = (ids.len() as f32).sqrt().ceil().max(1.0) as usize;
+        let rows: Vec<SplitNode> = ids.chunks(cols).filter_map(SplitNode::row).collect();
+        let n = rows.len();
+        Some(SplitNode::Split { dir: SplitDir::Col, ratios: vec![1.0 / n as f32; n], children: rows })
+    }
+
+    /// Free mode's tree as it is drawn: leaves of sessions not in `shown` (asleep, minimized,
+    /// floating, in their own window, gone) are left out, and each session of `shown` the tree
+    /// lacks joins it at the end, in list order. No tree yet: `shown` tiled in list order. So
+    /// every pane is on the canvas, and the arrangement around it is kept.
+    pub fn fitted(tree: Option<&SplitNode>, shown: &[SessionId]) -> Option<SplitNode> {
+        let Some(mut t) = tree.cloned() else { return SplitNode::tiled(shown) };
+        for id in t.sessions() {
+            if !shown.contains(&id) {
+                match t.without(&id) {
+                    Some(rest) => t = rest,
+                    None => return SplitNode::tiled(shown),
+                }
+            }
+        }
+        for id in shown {
+            if t.contains(id) {
+                continue;
+            }
+            t = match t {
+                SplitNode::Split { dir, ratios, mut children } => {
+                    let n = children.len() as f32;
+                    let total: f32 = ratios.iter().sum::<f32>().max(f32::EPSILON);
+                    let mut ratios: Vec<f32> = ratios.iter().map(|r| r / total * n / (n + 1.0)).collect();
+                    ratios.push(1.0 / (n + 1.0));
+                    children.push(SplitNode::leaf(id));
+                    SplitNode::Split { dir, ratios, children }
+                }
+                leaf => SplitNode::Split { dir: SplitDir::Row, ratios: vec![0.5, 0.5], children: vec![leaf, SplitNode::leaf(id)] },
+            };
+        }
+        Some(t)
+    }
+
+    /// The tree with the leaves of `a` and `b` trading places (sizes stay where they are).
+    pub fn swapped(&self, a: &str, b: &str) -> SplitNode {
+        match self {
+            SplitNode::Leaf { session } if session == a => SplitNode::leaf(b),
+            SplitNode::Leaf { session } if session == b => SplitNode::leaf(a),
+            SplitNode::Leaf { .. } => self.clone(),
+            SplitNode::Split { dir, ratios, children } => {
+                SplitNode::Split { dir: *dir, ratios: ratios.clone(), children: children.iter().map(|c| c.swapped(a, b)).collect() }
+            }
+        }
+    }
+
     /// Sets the ratio at `path` (child indices from the root) between child `i` and `i + 1`.
     pub fn set_ratio(&mut self, path: &[usize], i: usize, first: f32) {
         match self {
@@ -596,8 +725,6 @@ pub enum Restored {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Layout {
     pub mode: LayoutMode,
-    /// Side by side: the pinned sessions, in order.
-    pub pinned: Vec<SessionId>,
     pub grid: GridPreset,
     pub tree: Option<SplitNode>,
     pub floats: Vec<FloatPane>,
@@ -673,8 +800,7 @@ impl Layout {
     pub fn float_pane(&mut self, id: &str, live: &[SessionId]) {
         self.mode = LayoutMode::Free;
         if self.tree.is_none() {
-            let ids: Vec<SessionId> = if self.pinned.is_empty() { live.to_vec() } else { self.pinned.clone() };
-            self.tree = SplitNode::row(&ids);
+            self.tree = SplitNode::row(live);
         }
         // A pane already floating docks first, so one floats at a time per click.
         self.tree = self.tree.as_ref().and_then(|t| t.without(id));
@@ -819,6 +945,10 @@ pub struct ShutdownBoard {
     pub budget_s: f32,
     /// How many Claude sessions close at once (`QuitClaudeConcurrency`); 0 until known, read as 1.
     pub claude_slots: u32,
+    /// The last save failed (why, naming the file): every session is closed but the app stays open
+    /// until a retry works or the person closes without saving.
+    #[serde(default)]
+    pub save_failed: Option<String>,
 }
 
 impl ShutdownBoard {
@@ -940,10 +1070,14 @@ pub struct UiModel {
     /// A newer release than this build (`update_check`): the title bar's "Update available"
     /// badge, which opens `url` (`open_url`) and can be dismissed (`update_dismiss`).
     pub update: Option<UpdateBadge>,
+    /// Show the one-time "Star CodeShellManager on GitHub" card (`star_nudge_answer`).
+    pub star_nudge: bool,
     /// Standing warnings, drawn as strips under the title bar until their cause is gone.
     pub warnings: Vec<WarningRow>,
     /// The running SSH port forwards (`session_port_forwards`): the Session tab's Ports list.
     pub port_forwards: Vec<PortForwardRow>,
+    /// Forwards that did not start or stopped by themselves, and why: under the Ports list.
+    pub port_forward_failures: Vec<PortForwardFailureRow>,
     /// Closed sessions that can be reopened, newest first (`session_reopen_closed` by index).
     /// Saved window bounds by `main`, `group:<id>`, `pane:<session id>` (`crate::placement`).
     pub windows: BTreeMap<String, csm_core::models::WindowSlot>,
@@ -962,6 +1096,14 @@ pub struct PortForwardRow {
     pub local_port: u16,
     /// The local address (`http://127.0.0.1:<local port>/`): a click opens it.
     pub url: String,
+}
+
+/// A forward that did not start or stopped by itself, as the Session tab shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PortForwardFailureRow {
+    pub session_id: String,
+    pub remote_port: u16,
+    pub message: String,
 }
 
 /// A recently closed session, as the Recent menu lists it.
@@ -1127,6 +1269,7 @@ mod tests {
             budget_used_s: 0.0,
             budget_s: 1.0,
             claude_slots: 0,
+            save_failed: None,
         };
         let ids: Vec<&str> = board.ordered(|id| id != "shell").iter().map(|r| r.session.as_str()).collect();
         assert_eq!(ids, ["now", "f", "shell", "q1", "q2", "c1", "c2"]);
@@ -1148,6 +1291,7 @@ mod tests {
             budget_used_s: 0.0,
             budget_s: 1.0,
             claude_slots: 4,
+            save_failed: None,
         };
         let all = |_: &SessionId| true;
         assert_eq!(board.next_up(all), ["c", "d"]);
@@ -1191,10 +1335,34 @@ mod tests {
     }
 
     #[test]
+    fn free_starts_tiled_in_list_order_and_every_pane_stays_on_the_canvas() {
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<SessionId>>();
+        // No tree: every docked session, tiled in list order (rows once there are more than three).
+        assert_eq!(SplitNode::fitted(None, &ids(&["a", "b"])), SplitNode::row(&ids(&["a", "b"])));
+        let four = SplitNode::fitted(None, &ids(&["a", "b", "c", "d"])).unwrap();
+        assert_eq!(four.sessions(), ids(&["a", "b", "c", "d"]));
+        assert!(matches!(&four, SplitNode::Split { dir: SplitDir::Col, children, .. } if children.len() == 2));
+        assert_eq!(SplitNode::fitted(None, &[]), None);
+        // A saved tree keeps its shape: a gone session leaves, a new one joins at the end.
+        let saved = SplitNode::Split { dir: SplitDir::Row, ratios: vec![0.7, 0.3], children: vec![SplitNode::leaf("a"), SplitNode::leaf("b")] };
+        let fitted = SplitNode::fitted(Some(&saved), &ids(&["a", "b", "c"])).unwrap();
+        assert_eq!(fitted.sessions(), ids(&["a", "b", "c"]));
+        let SplitNode::Split { ratios, .. } = &fitted else { panic!() };
+        assert!((ratios.iter().sum::<f32>() - 1.0).abs() < 1e-4 && ratios[0] > ratios[1], "{ratios:?}");
+        assert_eq!(SplitNode::fitted(Some(&saved), &ids(&["b"])), Some(SplitNode::leaf("b")));
+        // A tree of one (the old bug: one pane, no dividers) gets the others back.
+        let one = SplitNode::fitted(Some(&SplitNode::leaf("a")), &ids(&["a", "b", "c"])).unwrap();
+        assert_eq!(one.sessions(), ids(&["a", "b", "c"]));
+        // Swapping two leaves keeps the sizes where they are.
+        let sw = saved.swapped("a", "b");
+        assert_eq!(sw.sessions(), ids(&["b", "a"]));
+        assert!(matches!(&sw, SplitNode::Split { ratios, .. } if ratios == &vec![0.7, 0.3]));
+    }
+
+    #[test]
     fn layout_round_trips_as_json() {
         let l = Layout {
             mode: LayoutMode::Free,
-            pinned: vec!["a".into()],
             grid: GridPreset::new(3, 2),
             tree: SplitNode::row(&["a".into(), "b".into()]),
             floats: vec![FloatPane { session: "c".into(), rect: [1.0, 2.0, 3.0, 4.0] }],

@@ -15,8 +15,8 @@
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -30,6 +30,7 @@ use serde_json::json;
 
 use crate::engine::{Ctx, Engine, ParkedReply};
 use crate::events::Event;
+use crate::persist;
 use crate::quit_pool::PoolOptions;
 use crate::session::{Phase, SessionIo, SessionRt, StartedCb, now_ms};
 use crate::snapshot;
@@ -50,7 +51,7 @@ pub(crate) fn session_index(state: &State, id: &str) -> Option<usize> {
     state.app.sessions.iter().position(|s| s.id == id)
 }
 
-fn display_name(state: &State, id: &str) -> String {
+pub(crate) fn display_name(state: &State, id: &str) -> String {
     state
         .app
         .sessions
@@ -156,6 +157,9 @@ fn restore_sessions(ctx: &mut Ctx<'_>, ids: &[String]) {
         match outcome {
             Ok(()) => {
                 ctx.state.rt.restore_pending.insert(id.clone());
+                if let Some(rt) = ctx.state.rt.sessions.get_mut(id) {
+                    rt.background = true;
+                }
             }
             Err(msg) => {
                 log::info!("restore: {id} not started: {msg}");
@@ -192,8 +196,11 @@ pub(crate) fn tick(ctx: &mut Ctx<'_>) {
     let now = Instant::now();
     let now_ms = now_ms();
     crate::usage_tail::tick(ctx.state);
+    crate::usage_tail::remember_remote_control(ctx.state, now_ms);
     crate::tools::update::tick(ctx);
+    crate::tools::star::tick(ctx);
     crate::tools::storage::tick(ctx);
+    crate::reconnect::tick(ctx);
 
     // A session nobody is looking at starts at the fallback size.
     let due: Vec<(String, u64)> = ctx
@@ -206,7 +213,7 @@ pub(crate) fn tick(ctx: &mut Ctx<'_>) {
         .map(|(id, rt)| (id.clone(), rt.io.instance))
         .collect();
     for (id, instance) in due {
-        start_spawn(ctx, &id, instance);
+        start_spawn(ctx, &id, instance, false);
     }
 
     // The screen heuristic, for Claude sessions that don't report their status. A plain shell
@@ -254,10 +261,11 @@ pub(crate) fn tick(ctx: &mut Ctx<'_>) {
         .map(|s| s.id.clone())
         .collect();
     for id in unruled {
-        if let Some(rt) = ctx.state.rt.sessions.get_mut(&id)
-            && rt.addon_status.take().is_some()
-        {
-            ctx.state.rt.dirty = true;
+        if let Some(rt) = ctx.state.rt.sessions.get_mut(&id) {
+            rt.addon_seen = None;
+            if rt.addon_status.take().is_some() {
+                ctx.state.rt.dirty = true;
+            }
         }
     }
     for (id, rules) in rules_for {
@@ -267,28 +275,28 @@ pub(crate) fn tick(ctx: &mut Ctx<'_>) {
             continue;
         }
         rt.addon_checked_ms = now_ms;
-        let io = rt.io.clone();
-        let instance = io.instance;
-        let engine = ctx.engine.clone();
+        // Nothing was drawn since the last read with these rules: it would say the same.
+        let generation = rt.io.generation();
+        if rt.addon_seen.as_ref().is_some_and(|(g, r)| *g == generation && *r == rules) {
+            continue;
+        }
+        rt.addon_seen = Some((generation, rules.clone()));
         let busy = rt.addon_busy.clone();
         busy.store(true, Ordering::Release);
-        let worker_busy = busy.clone();
-        let spawned = std::thread::Builder::new().name("csm-addon-status".into()).spawn(move || {
-            let text = crate::screen::screen(&mut io.lock_terminal());
-            let status = crate::addons::screen_status(&rules, &text);
-            worker_busy.store(false, Ordering::Release);
-            engine.post(Box::new(move |ctx: &mut Ctx<'_>| {
-                if let Some(rt) = ctx.state.rt.sessions.get_mut(&id)
-                    && rt.io.instance == instance
-                    && rt.addon_status != status
-                {
-                    rt.addon_status = status;
-                    ctx.state.rt.dirty = true;
+        let job = AddonRead { io: rt.io.clone(), rules, id: id.clone(), engine: ctx.engine.clone(), busy: busy.clone() };
+        let sent = match &ctx.state.rt.addon_status_worker {
+            Some(tx) => tx.send(job).map_err(|e| e.0),
+            None => Err(job),
+        };
+        if let Err(job) = sent {
+            // No worker yet (or it stopped): start one and hand it the read.
+            ctx.state.rt.addon_status_worker = start_addon_worker().and_then(|tx| tx.send(job).ok().map(|()| tx));
+            if ctx.state.rt.addon_status_worker.is_none() {
+                busy.store(false, Ordering::Release);
+                if let Some(rt) = ctx.state.rt.sessions.get_mut(&id) {
+                    rt.addon_seen = None;
                 }
-            }));
-        });
-        if spawned.is_err() {
-            busy.store(false, Ordering::Release);
+            }
         }
     }
 
@@ -316,6 +324,52 @@ pub(crate) fn tick(ctx: &mut Ctx<'_>) {
     if ctx.state.rt.tasks_save_due.is_some_and(|d| now >= d) {
         ctx.state.rt.tasks_save_due = None;
         save_tasks_now(ctx.state);
+    }
+}
+
+/// One screen read for a profile's status rules, for the status worker.
+pub(crate) struct AddonRead {
+    io: Arc<SessionIo>,
+    rules: Vec<csm_core::addons::StatusRule>,
+    id: String,
+    engine: Engine,
+    busy: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// The one thread that reads screens for profile status rules (it was a thread per read, per
+/// session, every second). It ends when the engine's state, which holds the sender, goes.
+fn start_addon_worker() -> Option<std::sync::mpsc::Sender<AddonRead>> {
+    let (tx, rx) = std::sync::mpsc::channel::<AddonRead>();
+    let spawned = thread::Builder::new().name("csm-addon-status".into()).spawn(move || {
+        for job in rx {
+            let AddonRead { io, rules, id, engine, busy } = job;
+            let instance = io.instance;
+            let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let text = crate::screen::screen(&mut io.lock_terminal());
+                crate::addons::screen_status(&rules, &text)
+            }));
+            busy.store(false, Ordering::Release);
+            let Ok(status) = read else {
+                log::warn!("add-on status: reading the screen of {id} failed");
+                continue;
+            };
+            engine.post(Box::new(move |ctx: &mut Ctx<'_>| {
+                if let Some(rt) = ctx.state.rt.sessions.get_mut(&id)
+                    && rt.io.instance == instance
+                    && rt.addon_status != status
+                {
+                    rt.addon_status = status;
+                    ctx.state.rt.dirty = true;
+                }
+            }));
+        }
+    });
+    match spawned {
+        Ok(_) => Some(tx),
+        Err(e) => {
+            log::warn!("add-on status: could not start the worker: {e}");
+            None
+        }
     }
 }
 
@@ -367,8 +421,9 @@ pub(crate) fn save_now(state: &mut State) {
     }
 }
 
-/// The engine thread is ending: kill what is left and write the state one last time.
-pub(crate) fn on_exit(state: &mut State) {
+/// The engine thread is ending: kill what is left and write the state one last time. Returns why
+/// that last write failed, when it did (the state and the Board's, joined).
+pub(crate) fn on_exit(state: &mut State) -> Option<String> {
     // Remote access closes with the app (the person's choice to have it on stays saved).
     state.options.peer_host.shutdown();
     state.options.peer_client.shutdown();
@@ -398,14 +453,115 @@ pub(crate) fn on_exit(state: &mut State) {
     for w in std::mem::take(&mut state.rt.waits) {
         w.reply.send(Err(ToolError::Failed("the app is closing".into())));
     }
+    let mut failed = Vec::new();
     let text = if state.rt.saver.is_some() { state_json(state) } else { None };
-    if let Some(saver) = state.rt.saver.take() {
-        saver.finish(text);
+    if let Some(saver) = state.rt.saver.take()
+        && let Err(e) = saver.finish(text)
+    {
+        log::error!("state: the last save failed: {e}");
+        failed.push(e);
     }
     let tasks = if state.rt.tasks_saver.is_some() { state.rt.tasks.to_json().ok() } else { None };
-    if let Some(saver) = state.rt.tasks_saver.take() {
-        saver.finish(tasks);
+    if let Some(saver) = state.rt.tasks_saver.take()
+        && let Err(e) = saver.finish(tasks)
+    {
+        log::error!("tasks: the last save failed: {e}");
+        failed.push(e);
     }
+    (!failed.is_empty()).then(|| failed.join("; "))
+}
+
+/// The quit's last save: the state and the Board handed to their savers, each with a channel that
+/// answers how the write went. Empty when nothing is saved in this run.
+fn final_saves(state: &mut State) -> Vec<persist::SaveAck> {
+    let mut out = Vec::new();
+    if let Some(saver) = &state.rt.saver
+        && let Some(text) = state_json(state)
+    {
+        out.push(saver.save_confirmed(text));
+    }
+    if let Some(saver) = &state.rt.tasks_saver {
+        match state.rt.tasks.to_json() {
+            Ok(t) => out.push(saver.save_confirmed(t)),
+            Err(e) => log::error!("tasks: could not serialise: {e}"),
+        }
+    }
+    out
+}
+
+/// How long the quit waits for its last save before it calls the save failed (a stuck network
+/// drive): the saver keeps going, and the app stays open while it does.
+const FINAL_SAVE_WAIT: Duration = Duration::from_secs(20);
+
+/// On the quit's worker: waits for the [`final_saves`] answers. `Err`: what failed, in words.
+fn wait_final_saves(acks: Vec<persist::SaveAck>) -> Result<(), String> {
+    let deadline = Instant::now() + FINAL_SAVE_WAIT;
+    let mut failed = Vec::new();
+    for ack in acks {
+        match ack.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => failed.push(e),
+            Err(mpsc::RecvTimeoutError::Timeout) => failed.push(format!("the save did not finish within {} s", FINAL_SAVE_WAIT.as_secs())),
+            Err(mpsc::RecvTimeoutError::Disconnected) => failed.push("the saver stopped".into()),
+        }
+    }
+    if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) }
+}
+
+/// What a finished quit says when the state was saved, or when this run saves nothing.
+fn quit_message(state: &State) -> String {
+    if !state.options.saves() {
+        return "Every session is closed (nothing is saved in this mode).".into();
+    }
+    if let Some(why) = &state.options.read_only {
+        let because = match why.strip_prefix(persist::NEWER_STATE_MARKER) {
+            Some(_) => "the saved sessions are from a newer CodeShellManager".to_string(),
+            None => format!("the saved sessions could not be read at start ({why})"),
+        };
+        return format!("Every session is closed. Nothing was saved: this run was read-only because {because}; the file is untouched.");
+    }
+    let mut msg = String::from("Every session is closed and the state is saved.");
+    if state.rt.tasks_unreadable {
+        msg.push_str(" The Board was not saved: its file could not be read at start.");
+    }
+    msg
+}
+
+/// The quit's end, on the engine thread, once the last save has answered. Saved (or nothing to
+/// save): `QuitReady` and the reply. Not saved: the app stays open with the board saying why, the
+/// caller is told, and the quit finishes when a later retry works ([`quit_save_recovered`]) or the
+/// person closes without saving (`app_quit { force: true }`).
+fn finish_quit(ctx: &mut Ctx<'_>, saved: Result<(), String>, reply: Option<ParkedReply>, total: usize) {
+    match saved {
+        Ok(()) => {
+            ctx.events.emit(Event::QuitReady);
+            if let Some(r) = reply {
+                r.send(Ok(ToolOutput::new(quit_message(ctx.state), json!({"sessions": total, "saved": ctx.state.options.writes_state()}))));
+            }
+        }
+        Err(why) => {
+            log::error!("quit: the last save failed: {why}; staying open");
+            ctx.state.rt.quit_save_failed = Some(why.clone());
+            ctx.state.touch();
+            if let Some(r) = reply {
+                r.send(Err(ToolError::Failed(format!(
+                    "every session is closed, but the state could NOT be saved: {why}. CodeShellManager stays open and keeps retrying; it closes by itself once a save works. To close without saving, call app_quit again with force: true."
+                ))));
+            }
+        }
+    }
+}
+
+/// The quit's last save failed (or was slow) and no saver is failing any more: the quit ends now.
+pub(crate) fn quit_save_recovered(ctx: &mut Ctx<'_>) {
+    let failing = |s: &Option<persist::Saver>| s.as_ref().is_some_and(|s| s.health().failing().is_some());
+    if ctx.state.rt.quit_save_failed.is_none() || failing(&ctx.state.rt.saver) || failing(&ctx.state.rt.tasks_saver) {
+        return;
+    }
+    log::info!("quit: the state is saved now; closing");
+    ctx.state.rt.quit_save_failed = None;
+    ctx.state.touch();
+    ctx.events.emit(Event::QuitReady);
 }
 
 // ── After every step: snapshot, events, waits ────────────────────────────────────────────
@@ -462,6 +618,7 @@ fn publish_step(state: &mut State, engine: &Engine) {
         || prev.quit != snap.quit
         || prev.quit_budget_ms != snap.quit_budget_ms
         || prev.quit_slots != snap.quit_slots
+        || prev.quit_save_failed != snap.quit_save_failed
         || prev.sessions.iter().map(|s| &s.id).ne(snap.sessions.iter().map(|s| &s.id));
     if layout_changed {
         events.emit(Event::LayoutChanged);
@@ -523,6 +680,8 @@ pub(crate) fn launch(ctx: &mut Ctx<'_>, id: &str, restoring: bool) -> Result<(),
         return Err(msg.to_owned());
     }
     let name = if s.name.trim().is_empty() { s.default_display_name() } else { s.name.clone() };
+    // A launch is a new start: a "stop retrying" for an earlier run does not carry over.
+    ctx.state.rt.reconnect_stopped.remove(id);
     if let Some(mut old) = ctx.state.rt.sessions.remove(id) {
         old.end_usage(ctx.state.rt.index.as_ref());
         old.io.closed.store(true, Ordering::Release);
@@ -537,7 +696,9 @@ pub(crate) fn launch(ctx: &mut Ctx<'_>, id: &str, restoring: bool) -> Result<(),
         record_in_index(ix, &name, s);
     }
     let look = csm_core::look::Look::from_session(s);
-    let io = SessionIo::new(id, &name, ctx.state.rt.instance_seq, GridSize::new(cols, rows), ctx.engine.clone(), index);
+    let claude = crate::launch::is_claude_command(&s.command);
+    let scrollback = ctx.state.app.settings.scrollback_lines();
+    let io = SessionIo::new(id, &name, ctx.state.rt.instance_seq, GridSize::new(cols, rows), ctx.engine.clone(), index, claude, scrollback);
     if !look.is_empty() {
         crate::tools::look::apply_to_terminal(&mut io.lock_terminal(), &look);
     }
@@ -547,9 +708,12 @@ pub(crate) fn launch(ctx: &mut Ctx<'_>, id: &str, restoring: bool) -> Result<(),
     Ok(())
 }
 
-/// Starts the spawn worker (once per runtime). Called when the UI reported a size, or by the
-/// tick when the fallback deadline passed.
-pub(crate) fn start_spawn(ctx: &mut Ctx<'_>, id: &str, instance: u64) {
+/// Starts the spawn worker (once per runtime). Called when the UI reported a size (`shown`: a pane
+/// shows it), or by the tick when the fallback deadline passed. Only a background start (restore,
+/// reconnect) that no pane shows and that has not the focus waits its turn in the spawn gate:
+/// what the person started or looks at jumps the queue, and so does a waiting one the moment it is
+/// focused or a pane shows it ([`promote_spawn`]).
+pub(crate) fn start_spawn(ctx: &mut Ctx<'_>, id: &str, instance: u64, shown: bool) {
     let state = &mut *ctx.state;
     let Some(rt) = state.rt.sessions.get(id) else { return };
     if rt.io.instance != instance || rt.phase != Phase::Starting {
@@ -559,6 +723,8 @@ pub(crate) fn start_spawn(ctx: &mut Ctx<'_>, id: &str, instance: u64) {
     let Some(session) = state.app.sessions.iter().find(|s| s.id == id) else { return };
     // `--name '<session name>'` for Claude (#76, opt-in): on the copy that is launched only.
     let session = if state.app.settings.pass_session_name_to_claude { crate::launch::with_claude_name(session) } else { session.clone() };
+    // Remote Control was on when it last ran (and the person did not turn it off): on again.
+    let session = if state.app.settings.resume_remote_control { crate::launch::with_remote_control(&session) } else { session };
     let size = {
         let mut first = rt.io.first_size.lock().unwrap_or_else(PoisonError::into_inner);
         *first.get_or_insert_with(|| {
@@ -568,15 +734,32 @@ pub(crate) fn start_spawn(ctx: &mut Ctx<'_>, id: &str, instance: u64) {
     };
     // Another Claude session in this folder: a resume never adopts the folder's newest transcript.
     let sole_in_folder = crate::usage_tail::sole_claude_in_folder(&state.app.sessions, &session);
+    // Never decided whether its Remote Control was on (a session from before the app remembered
+    // it): the worker reads that from the conversation's transcript before it builds the argv.
+    let seed = (state.app.settings.resume_remote_control
+        && !session.remote_control_seeded
+        && !session.remote_control_was_on
+        && !matches!(state.options.claude_roots, crate::usage_tail::ClaudeRoots::None)
+        && crate::launch::remote_control_applies(&session))
+    .then(|| session.claude_session_id.clone())
+    .flatten()
+    .map(|cid| SeedJob { roots: state.options.claude_roots.clone(), cid, folder: session.working_folder.clone() });
+    let gated = rt.background && !shown && state.rt.focused.as_deref() != Some(id);
+    if !gated {
+        rt.io.urgent.store(true, Ordering::Release);
+    }
     let job = SpawnJob {
         io: rt.io.clone(),
         session,
         size,
         factory: state.options.pty.clone(),
         gate: state.rt.claude_gate.clone(),
+        spawns: state.rt.spawn_gate.clone(),
+        gated,
         stagger: Duration::from_millis(u64::try_from(state.app.settings.claude_launch_stagger_ms).unwrap_or(0)),
         resume: rt.restoring && state.app.settings.auto_resume_claude,
         sole_in_folder,
+        seed,
         probe: state.app.settings.program_status_probe,
         mcp: state.app.settings.offer_mcp_to_claude.then(|| mcp_offer_dir(state)).flatten().and_then(crate::launch::McpOffer::beside_app),
         engine: ctx.engine.clone(),
@@ -591,37 +774,134 @@ pub(crate) fn start_spawn(ctx: &mut Ctx<'_>, id: &str, instance: u64) {
     }
 }
 
+/// The person wants a session that has not started yet now (focused, or a pane shows it): a
+/// background start waiting in the spawn gate stops waiting. Nothing to do once it started.
+pub(crate) fn promote_spawn(ctx: &mut Ctx<'_>, id: &str, instance: u64) {
+    let Some(rt) = ctx.state.rt.sessions.get(id) else { return };
+    if rt.io.instance != instance || rt.phase != Phase::Starting {
+        return;
+    }
+    ctx.state.rt.spawn_gate.promote(&rt.io.urgent);
+}
+
+/// The spawn worker read the transcript (`SpawnJob::run`): the session's Remote Control flag is
+/// decided now, unless it could not be read in time, or the session changed meanwhile (another
+/// conversation, or Remote Control seen while it ran).
+fn on_seeded(ctx: &mut Ctx<'_>, id: &str, cid: &str, found: Option<bool>) {
+    let Some(on) = found else {
+        log::info!("remote control: could not read in time whether it was on in session {id}; starting without it");
+        return;
+    };
+    let undecided = |s: &&mut csm_core::models::ShellSession| s.id == id && !s.remote_control_seeded && s.claude_session_id.as_deref() == Some(cid);
+    let Some(s) = ctx.state.app.sessions.iter_mut().find(undecided) else {
+        return;
+    };
+    s.remote_control_seeded = true;
+    s.remote_control_was_on |= on;
+    log::info!("remote control: session {id} {} from its transcript", if on { "had it on" } else { "had it off" });
+    ctx.state.persist();
+}
+
 struct SpawnJob {
     io: Arc<SessionIo>,
     session: csm_core::models::ShellSession,
     size: GridSize,
     factory: crate::state::PtyFactory,
-    gate: Arc<Mutex<Option<Instant>>>,
+    gate: Arc<Mutex<ClaudeGate>>,
     stagger: Duration,
+    /// At most [`SPAWNS_AT_ONCE`] workers seed or start a process at once.
+    spawns: Arc<SpawnGate>,
+    /// Waits for a place in `spawns` (a background start); otherwise takes one at once.
+    gated: bool,
     resume: bool,
     /// No other CSM Claude session works in this folder (a resume may adopt a newer transcript
     /// of the folder: a `/clear` in Claude).
     sole_in_folder: bool,
+    /// Read whether Remote Control was on from the transcript first ([`crate::rc_seed`]).
+    seed: Option<SeedJob>,
     probe: ProgramStatusProbeMode,
     /// Set when Settings → MCP offers our tools to Claude sessions.
     mcp: Option<crate::launch::McpOffer>,
     engine: Engine,
 }
 
+/// Which transcript a launch seeds `remote_control_was_on` from.
+struct SeedJob {
+    roots: crate::usage_tail::ClaudeRoots,
+    /// The stored conversation id (the one `--resume` names, unless a `/clear` moved it on).
+    cid: String,
+    folder: String,
+}
+
 impl SpawnJob {
+    /// A Claude launch waits `wait` for the stagger: the pane and the sidebar row say "Starting in
+    /// N s" meanwhile.
+    fn announce_start(&self, wait: Duration) {
+        let at = now_ms().saturating_add(i64::try_from(wait.as_millis()).unwrap_or(i64::MAX));
+        let (id, instance) = (self.io.id.clone(), self.io.instance);
+        self.engine.post(Box::new(move |ctx: &mut Ctx<'_>| {
+            if let Some(rt) = ctx.state.rt.sessions.get_mut(&id)
+                && rt.io.instance == instance
+                && rt.phase == Phase::Starting
+            {
+                rt.starts_at_ms = Some(at);
+                ctx.state.touch();
+            }
+        }));
+    }
+
     /// On a worker: resolve argv, wait for the Claude slot, spawn, wire the reader and exit.
-    fn run(self) -> Result<Spawned, String> {
+    fn run(mut self) -> Result<Spawned, String> {
+        // Seed first, so the argv below has `--remote-control` when it was on. Bounded
+        // (`rc_seed::SEED_BUDGET`): undecided in time, the session starts without it.
+        // Inside the spawn gate: a start-up that seeds many sessions reads a few at a time.
+        if let Some(seed) = self.seed.take() {
+            let spawns = self.spawns.clone();
+            let _permit = spawns.enter(self.gated, &self.io.urgent);
+            let deadline = Instant::now() + crate::rc_seed::SEED_BUDGET;
+            let roots = crate::usage_tail::resolve_roots(&seed.roots);
+            let found = crate::rc_seed::seed(&roots, &seed.cid, &seed.folder, crate::rc_seed::MAX_SEED_BYTES, deadline);
+            if found == Some(true) {
+                self.session.remote_control_was_on = true;
+                self.session = crate::launch::with_remote_control(&self.session);
+            }
+            let id = self.io.id.clone();
+            self.engine.post(Box::new(move |ctx: &mut Ctx<'_>| on_seeded(ctx, &id, &seed.cid, found)));
+        }
         let plan = crate::launch::resolve_with(&self.session, self.resume, self.sole_in_folder, self.mcp.as_ref())?;
         let claude_session_id = plan.claude_session_id.clone();
         if plan.is_claude && !self.stagger.is_zero() {
-            wait_for_claude_slot(&self.gate, self.stagger);
+            let slot = reserve_claude_slot(&self.gate, self.stagger);
+            let wait = slot.saturating_duration_since(Instant::now());
+            if !wait.is_zero() {
+                self.announce_start(wait);
+                thread::sleep(wait);
+            }
         }
+        // Held to the end: the process start and its wiring. A Claude launch the gate held back
+        // keeps a stagger from the last one that started; it waits without holding its place.
+        let spawns = self.spawns.clone();
+        let _permit = loop {
+            let permit = spawns.enter(self.gated, &self.io.urgent);
+            if !plan.is_claude || self.stagger.is_zero() {
+                break permit;
+            }
+            let Some(wait) = claude_launch_clear(&self.gate, self.stagger, Instant::now()) else { break permit };
+            drop(permit);
+            // Its slot has passed: the pane says when it now starts, not a time gone by.
+            self.announce_start(wait);
+            thread::sleep(wait);
+            if self.io.closed.load(Ordering::Acquire) {
+                return Err("the session was closed before it started".into());
+            }
+        };
         if self.io.closed.load(Ordering::Acquire) {
             return Err("the session was closed before it started".into());
         }
         let program = plan.argv.first().cloned().unwrap_or_default();
         let mut opts = SpawnOptions::new(plan.argv.into_iter().map(OsString::from).collect(), PtySize::new(self.size.cols, self.size.rows));
         opts.cwd = plan.cwd;
+        opts.verbatim_args = plan.verbatim.map(OsString::from);
         if let Some(path) = plan.path {
             opts.env.push(("PATH".into(), Some(path)));
         }
@@ -667,22 +947,101 @@ pub(crate) struct Spawned {
     pub claude_session_id: Option<String>,
 }
 
-/// Flat stagger between Claude launches: reserve the next slot, sleep until it. Never adaptive.
-fn wait_for_claude_slot(gate: &Mutex<Option<Instant>>, stagger: Duration) {
-    let slot = {
-        let mut next = gate.lock().unwrap_or_else(PoisonError::into_inner);
-        let now = Instant::now();
-        let slot = match *next {
-            Some(n) if n > now => n,
-            _ => now,
-        };
-        *next = Some(slot + stagger);
-        slot
-    };
-    let wait = slot.saturating_duration_since(Instant::now());
-    if !wait.is_zero() {
-        thread::sleep(wait);
+/// How many spawn workers may read a transcript or start a process at once. At start-up every
+/// session nobody looks at reaches its fallback deadline in the same tick; without a cap each
+/// worker would seed (up to 4 MB read) and start its process all at the same moment.
+pub(crate) const SPAWNS_AT_ONCE: usize = 4;
+
+/// A counting gate: at most `limit` holders of a [`SpawnPermit`] at once; the rest wait. The
+/// Claude stagger's sleep is not done holding one, so a queue of staggered Claude launches never
+/// holds up the shells behind it.
+pub(crate) struct SpawnGate {
+    limit: usize,
+    busy: Mutex<usize>,
+    freed: std::sync::Condvar,
+}
+
+impl Default for SpawnGate {
+    fn default() -> Self {
+        SpawnGate::new(SPAWNS_AT_ONCE)
     }
+}
+
+impl SpawnGate {
+    pub(crate) fn new(limit: usize) -> SpawnGate {
+        SpawnGate { limit: limit.max(1), busy: Mutex::new(0), freed: std::sync::Condvar::new() }
+    }
+
+    /// Holds a place until the permit is dropped. `wait`: for a free one (a background start),
+    /// unless or until `urgent` is set ([`SpawnGate::promote`]); otherwise taken at once even when
+    /// all are busy (what the person started or looks at), and counted, so the background starts
+    /// behind wait for it too.
+    pub(crate) fn enter(&self, wait: bool, urgent: &AtomicBool) -> SpawnPermit<'_> {
+        let mut busy = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
+        while wait && !urgent.load(Ordering::Acquire) && *busy >= self.limit {
+            busy = self.freed.wait(busy).unwrap_or_else(PoisonError::into_inner);
+        }
+        *busy += 1;
+        SpawnPermit(self)
+    }
+
+    /// Sets a waiter's `urgent` flag and wakes the waiters: that one takes a place at once.
+    pub(crate) fn promote(&self, urgent: &AtomicBool) {
+        urgent.store(true, Ordering::Release);
+        // Under the lock: the waiter is either before its check (and sees the flag) or waiting.
+        let _busy = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
+        self.freed.notify_all();
+    }
+}
+
+pub(crate) struct SpawnPermit<'a>(&'a SpawnGate);
+
+impl Drop for SpawnPermit<'_> {
+    fn drop(&mut self) {
+        let mut busy = self.0.busy.lock().unwrap_or_else(PoisonError::into_inner);
+        *busy = busy.saturating_sub(1);
+        self.0.freed.notify_one();
+    }
+}
+
+/// The flat stagger between Claude launches: the next slot to hand out, and when a Claude process
+/// was last really started.
+#[derive(Debug, Default)]
+pub(crate) struct ClaudeGate {
+    next: Option<Instant>,
+    last_launch: Option<Instant>,
+}
+
+/// Flat stagger between Claude launches: reserves the next slot and returns when it is (the caller
+/// sleeps until then, and says so). Never adaptive.
+fn reserve_claude_slot(gate: &Mutex<ClaudeGate>, stagger: Duration) -> Instant {
+    let mut g = gate.lock().unwrap_or_else(PoisonError::into_inner);
+    let now = Instant::now();
+    let slot = match g.next {
+        Some(n) if n > now => n,
+        _ => now,
+    };
+    g.next = Some(slot + stagger);
+    slot
+}
+
+/// Called holding a spawn-gate place, just before the process starts: `None` when a stagger has
+/// passed since the last Claude launch (this one is recorded as the last), else how long to wait.
+/// Slots are handed out before the gate wait, so launches the gate held back past their slots
+/// would otherwise all start together when it lets them through.
+fn claude_launch_clear(gate: &Mutex<ClaudeGate>, stagger: Duration, now: Instant) -> Option<Duration> {
+    let mut g = gate.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(l) = g.last_launch
+        && now < l + stagger
+    {
+        return Some(l + stagger - now);
+    }
+    g.last_launch = Some(now);
+    // A slot handed out from now on is a stagger after this launch.
+    if g.next.is_none_or(|n| n < now + stagger) {
+        g.next = Some(now + stagger);
+    }
+    None
 }
 
 pub(crate) fn on_spawned(ctx: &mut Ctx<'_>, id: &str, instance: u64, result: Result<Spawned, String>) {
@@ -760,19 +1119,61 @@ pub(crate) fn on_exited(ctx: &mut Ctx<'_>, id: &str, instance: u64, code: Option
     }
     rt.end_usage(index.as_ref());
     rt.phase = Phase::Exited { code };
-    // Remote Control lives in the process.
+    // Remote Control lives in the process. An exit is not the person turning it off: the
+    // session keeps `remote_control_was_on` for its next start.
     rt.remote_control = None;
+    rt.rc_off.process_ended();
     rt.io.detector().dispose();
     // Working, blocked and idle records end with the process; done/error stay until seen.
     if rt.records.drop_transient() && rt.records.count() == 0 && rt.has_program_status {
         rt.rearm();
     }
+    let ran_ms = if rt.started_ms > 0 { now_ms() - rt.started_ms } else { -1 };
+    rt.exit_explanation = None;
+    let io = rt.io.clone();
+    let mut explain_for = None;
     if let Some(i) = session_index(ctx.state, id)
         && let Some(s) = ctx.state.app.sessions.get_mut(i)
     {
         s.status = SessionStatus::Exited;
+        let failed_fast = code.is_some_and(|c| c != 0) && (0..=csm_core::exit_explain::QUICK_EXIT_MS).contains(&ran_ms);
+        if failed_fast {
+            let place = match s.kind {
+                csm_core::models::SessionKind::Local => csm_core::exit_explain::Place::Local,
+                csm_core::models::SessionKind::Wsl => csm_core::exit_explain::Place::Wsl,
+                csm_core::models::SessionKind::Ssh => csm_core::exit_explain::Place::Ssh,
+            };
+            explain_for = Some((place, s.command.clone()));
+        }
+    }
+    // ssh lost the connection on a session that reconnects by itself: it waits for its next
+    // attempt (`reconnect.rs`) instead of staying exited. Its terminal stays.
+    if crate::reconnect::on_exit(ctx.state, id, code) {
+        explain_for = None;
     }
     ctx.state.touch();
+    // Failed within seconds: say why. The last lines are read on a worker (the terminal lock is
+    // the reader thread's too), and the answer lands only if this run is still the session's.
+    if let Some((place, command)) = explain_for {
+        let engine = ctx.engine.clone();
+        let id = id.to_owned();
+        let _ = std::thread::Builder::new().name("csm-exit-explain".into()).spawn(move || {
+            let text = crate::screen::tail(&mut io.lock_terminal(), 40);
+            let found = csm_core::exit_explain::explain(place, code, ran_ms, &text, &command);
+            engine.post(Box::new(move |ctx: &mut Ctx<'_>| {
+                if let Some(rt) = ctx.state.rt.sessions.get_mut(&id)
+                    && rt.io.instance == instance
+                    && matches!(rt.phase, Phase::Exited { .. })
+                {
+                    if let Some(e) = &found {
+                        log::info!("session {id} exited at once: {} {}", e.summary, e.hint.as_deref().unwrap_or_default());
+                    }
+                    rt.exit_explanation = found;
+                    ctx.state.touch();
+                }
+            }));
+        });
+    }
 }
 
 /// What the OSC tap saw, applied in stream order.
@@ -784,6 +1185,9 @@ pub(crate) fn apply_term_events(ctx: &mut Ctx<'_>, id: &str, instance: u64, even
         return;
     }
     let mut persist = false;
+    // Only a real change rebuilds the snapshot: a program repeating its title (a spinner that
+    // settles, a prompt redraw) must not cost a snapshot of every session each time.
+    let mut changed = false;
     for ev in events {
         match ev {
             // Trust model (SEC-32): OSC 9001/7501/133 come from whatever writes to the pane, so a
@@ -803,11 +1207,15 @@ pub(crate) fn apply_term_events(ctx: &mut Ctx<'_>, id: &str, instance: u64, even
                             }
                         }
                         "git-branch" => {
-                            rt.git_branch = si::sanitize_branch(&v);
+                            let branch = si::sanitize_branch(&v);
+                            changed |= rt.git_branch != branch || !rt.git_osc;
+                            rt.git_branch = branch;
                             rt.git_osc = true;
                         }
                         "git-dirty" => {
-                            rt.git_dirty = si::parse_dirty(&v);
+                            let dirty = si::parse_dirty(&v);
+                            changed |= rt.git_dirty != dirty || !rt.git_osc;
+                            rt.git_dirty = dirty;
                             rt.git_osc = true;
                         }
                         "title" => {
@@ -830,6 +1238,9 @@ pub(crate) fn apply_term_events(ctx: &mut Ctx<'_>, id: &str, instance: u64, even
                 if exited && matches!(report.state, ProgramState::Working | ProgramState::Blocked | ProgramState::Idle) {
                     continue;
                 }
+                // A status report (rare) always republishes: its message or progress may differ
+                // even when the records call it the same state.
+                changed = true;
                 let is_clear = report.state == ProgramState::Clear;
                 let (changed, _entered) = rt.records.apply_noting_attention(report);
                 if !rt.has_program_status && !is_clear {
@@ -840,14 +1251,27 @@ pub(crate) fn apply_term_events(ctx: &mut Ctx<'_>, id: &str, instance: u64, even
                 }
             }
             TermEvent::Tap(TapEvent::Prompt(PromptMark::PromptStart)) => {
-                if rt.records.drop_transient() && rt.records.count() == 0 && rt.has_program_status {
-                    rt.rearm();
+                if rt.records.drop_transient() {
+                    changed = true;
+                    if rt.records.count() == 0 && rt.has_program_status {
+                        rt.rearm();
+                    }
                 }
             }
             TermEvent::Tap(TapEvent::Cwd(uri)) => {
-                rt.cwd = Some(uri.chars().filter(|c| !c.is_control()).take(1024).collect());
+                let cwd: String = uri.chars().filter(|c| !c.is_control()).take(1024).collect();
+                if rt.cwd.as_deref() != Some(cwd.as_str()) {
+                    rt.cwd = Some(cwd);
+                    changed = true;
+                }
             }
-            TermEvent::Title(t) => rt.title = si::sanitize_title(&t),
+            TermEvent::Title(t) => {
+                let title = si::sanitize_title(&t);
+                if rt.title != title {
+                    rt.title = title;
+                    changed = true;
+                }
+            }
             // OSC 52 copy (#156). The UI sets the clipboard on its own thread; the text never
             // rides an event. Only the
             // focused session may do it, and the person is told which one did. Queries (reads) are never answered (`csm_term`).
@@ -861,7 +1285,12 @@ pub(crate) fn apply_term_events(ctx: &mut Ctx<'_>, id: &str, instance: u64, even
                 } else if text.len() <= csm_term::MAX_CLIPBOARD_STORE_BYTES {
                     ctx.engine.offer_clipboard(text);
                     ctx.events.emit(Event::ClipboardOffered { session_id: id.to_owned() });
-                    let name = state.app.sessions.get(i).map(|s| s.name.chars().filter(|c| !c.is_control()).take(40).collect::<String>()).unwrap_or_default();
+                    let name = state
+                        .app
+                        .sessions
+                        .get(i)
+                        .map(|s| s.name.chars().filter(|c| !c.is_control()).take(40).collect::<String>())
+                        .unwrap_or_default();
                     ctx.events.emit(Event::Toast { message: format!("Copied to the clipboard by {name}") });
                 }
             }
@@ -870,7 +1299,7 @@ pub(crate) fn apply_term_events(ctx: &mut Ctx<'_>, id: &str, instance: u64, even
     }
     if persist {
         state.persist();
-    } else {
+    } else if changed {
         state.touch();
     }
 }
@@ -896,6 +1325,9 @@ pub(crate) fn teardown(ctx: &mut Ctx<'_>, id: &str) -> Option<Arc<dyn Pty>> {
     crate::runs::stop_all(ctx.state, id);
     // Its SSH port forwards go too (close, sleep, restart, quit).
     crate::port_forward::teardown_session(ctx, id);
+    // Closed, slept, restarted or quitting: no automatic reconnect any more.
+    crate::reconnect::forget(ctx.state, id);
+    ctx.state.rt.reconnect_stopped.remove(id);
     let mut rt = ctx.state.rt.sessions.remove(id)?;
     rt.end_usage(ctx.state.rt.index.as_ref());
     rt.io.closed.store(true, Ordering::Release);
@@ -994,6 +1426,8 @@ pub(crate) fn forget_session(state: &mut State, id: &str) {
     state.rt.focus_forward.retain(|x| x != id);
     state.rt.restarting.remove(id);
     state.rt.inbox_since.remove(id);
+    state.rt.reconnect.remove(id);
+    state.rt.reconnect_stopped.remove(id);
     state.rt.last_toast.remove(id);
     state.rt.status_since.remove(id);
     // Its assigned tasks go back to the backlog (review and done keep who did them).
@@ -1100,6 +1534,12 @@ pub(crate) fn focus_with(ctx: &mut Ctx<'_>, id: &str, history: FocusHistory) -> 
         wake_session(ctx, id, None)?;
         woke = true;
     }
+    // Waiting its turn in the spawn gate (a restore, a reconnect): it starts now.
+    if let Some(rt) = ctx.state.rt.sessions.get(id)
+        && rt.phase == Phase::Starting
+    {
+        ctx.state.rt.spawn_gate.promote(&rt.io.urgent);
+    }
     let restoring = ctx.state.rt.restore.is_some();
     let left = ctx.state.rt.focused.replace(id.to_owned());
     if history == FocusHistory::Record
@@ -1138,6 +1578,33 @@ pub(crate) fn focus_with(ctx: &mut Ctx<'_>, id: &str, history: FocusHistory) -> 
         rt.acknowledge();
     }
     ctx.events.emit(Event::FocusRequested { session_id: id.to_owned() });
+    ctx.state.persist();
+    let message = if woke { format!("Waking and focusing {name}.") } else { format!("Focused {name}.") };
+    Ok(ToolOutput::new(message, json!({"session_id": id})))
+}
+
+/// A paired device's focus (`session_focus` from a remote window). The device keeps its own view
+/// state (focus, rail tab, layouts), so the office's is left as it is: no focused session, no rail
+/// tab, no group memory, no reveal and no `FocusRequested`. What the office does is what only it can:
+/// wake the session when asleep, mark its results seen, and stamp "last used".
+pub(crate) fn peer_focus(ctx: &mut Ctx<'_>, id: &str) -> Result<ToolOutput, ToolError> {
+    let Some(i) = session_index(ctx.state, id) else {
+        return Err(ToolError::NotFound(format!("no session `{id}`")));
+    };
+    let name = display_name(ctx.state, id);
+    let mut woke = false;
+    if ctx.state.app.sessions.get(i).is_some_and(|s| s.is_dormant) {
+        wake_session(ctx, id, None)?;
+        woke = true;
+    }
+    if let Some(s) = ctx.state.app.sessions.get_mut(i)
+        && ctx.state.rt.restore.is_none()
+    {
+        s.last_activity_at = Timestamp::from_epoch_ms(now_ms());
+    }
+    if let Some(rt) = ctx.state.rt.sessions.get_mut(id) {
+        rt.acknowledge();
+    }
     ctx.state.persist();
     let message = if woke { format!("Waking and focusing {name}.") } else { format!("Focused {name}.") };
     Ok(ToolOutput::new(message, json!({"session_id": id})))
@@ -1388,6 +1855,20 @@ fn relaunch_after_restart(ctx: &mut Ctx<'_>, id: &str, was_focused: bool, then: 
 /// Ends with the state saved and [`Event::QuitReady`].
 pub(crate) fn quit(ctx: &mut Ctx<'_>, force: bool, reply: Option<ParkedReply>) {
     if ctx.state.rt.shutting_down {
+        if force && let Some(why) = ctx.state.rt.quit_save_failed.take() {
+            // The last save failed and the person (or a caller) closes anyway: the saver tries
+            // once more on the way out, and the run marker stays unclean when that fails too.
+            log::warn!("quit: closing without saving ({why})");
+            ctx.state.touch();
+            ctx.events.emit(Event::QuitReady);
+            if let Some(r) = reply {
+                r.send(Ok(ToolOutput::new(
+                    format!("Closing without saving: {why}. The next start shows the state last saved."),
+                    json!({"saved": false}),
+                )));
+            }
+            return;
+        }
         if force {
             // A second, forced quit: the running one stops waiting for exits.
             ctx.state.rt.quit_force.store(true, std::sync::atomic::Ordering::Release);
@@ -1421,7 +1902,11 @@ pub(crate) fn quit(ctx: &mut Ctx<'_>, force: bool, reply: Option<ParkedReply>) {
     let total = targets.len();
     // Claude sessions close `slots` at a time (`QuitClaudeConcurrency`), each with its own wait
     // (`shutdown_budget`); the budget the board shows is the waves of those waits plus the pauses.
-    let pool = PoolOptions { slots: ctx.state.app.settings.quit_slots(), per_session: ctx.state.options.shutdown_budget, settle: Duration::from_millis(u64::try_from(ctx.state.app.settings.claude_launch_stagger_ms).unwrap_or(0)) };
+    let pool = PoolOptions {
+        slots: ctx.state.app.settings.quit_slots(),
+        per_session: ctx.state.options.shutdown_budget,
+        settle: Duration::from_millis(u64::try_from(ctx.state.app.settings.claude_launch_stagger_ms).unwrap_or(0)),
+    };
     let claudes = targets.iter().filter(|(_, _, c)| *c).count();
     let budget = pool.budget(claudes);
     ctx.state.rt.quit = Some(Progress { done: 0, total });
@@ -1436,7 +1921,9 @@ pub(crate) fn quit(ctx: &mut Ctx<'_>, force: bool, reply: Option<ParkedReply>) {
     let configs = if ctx.state.options.saves() { ctx.state.options.claude_configs.clone() } else { crate::claude_config::ClaudeConfigs::None };
     let backup_dir = ctx.state.options.save_path.as_deref().and_then(crate::claude_config::backup_dir_for);
     let restart_workers = ctx.state.rt.restart_workers.clone();
-    let restart_wait = ctx.state.options.exit_wait + Duration::from_millis(u64::try_from(ctx.state.app.settings.claude_launch_stagger_ms).unwrap_or(0)) + Duration::from_secs(2);
+    let restart_wait = ctx.state.options.exit_wait
+        + Duration::from_millis(u64::try_from(ctx.state.app.settings.claude_launch_stagger_ms).unwrap_or(0))
+        + Duration::from_secs(2);
     let worker = move || {
         let forced_now = || forced.load(std::sync::atomic::Ordering::Acquire);
         let done = |engine: &Engine| {
@@ -1451,7 +1938,11 @@ pub(crate) fn quit(ctx: &mut Ctx<'_>, force: bool, reply: Option<ParkedReply>) {
         for (id, pty, _) in others {
             let t0 = Instant::now();
             pty.kill();
-            events.emit(Event::QuitProgress { session_id: id, phase: "clean".into(), elapsed_ms: u64::try_from(t0.elapsed().as_millis()).unwrap_or(u64::MAX) });
+            events.emit(Event::QuitProgress {
+                session_id: id,
+                phase: "clean".into(),
+                elapsed_ms: u64::try_from(t0.elapsed().as_millis()).unwrap_or(u64::MAX),
+            });
             done(&engine);
         }
         let guard = match (&backup_dir, claude_targets.is_empty()) {
@@ -1481,19 +1972,18 @@ pub(crate) fn quit(ctx: &mut Ctx<'_>, force: bool, reply: Option<ParkedReply>) {
                 }
             }
         }
+        // The last save: handed to the savers on the engine thread, waited for here (a worker),
+        // and only then is the quit reported done. A save that fails keeps the app open.
+        let (acks_tx, acks_rx) = mpsc::channel();
         engine.post(Box::new(move |ctx| {
             after_step(ctx.state, ctx.engine);
-            save_now(ctx.state);
-            ctx.events.emit(Event::QuitReady);
-            if let Some(r) = reply {
-                let msg = if ctx.state.options.saves() {
-                    "Every session is closed and the state is saved."
-                } else {
-                    "Every session is closed (nothing is saved in this mode)."
-                };
-                r.send(Ok(ToolOutput::new(msg, json!({"sessions": total}))));
-            }
+            let _ = acks_tx.send(final_saves(ctx.state));
         }));
+        let saved = match acks_rx.recv_timeout(FINAL_SAVE_WAIT) {
+            Ok(acks) => wait_final_saves(acks),
+            Err(_) => Err("the app did not hand over its state to save".into()),
+        };
+        engine.post(Box::new(move |ctx| finish_quit(ctx, saved, reply, total)));
     };
     if let Err(e) = thread::Builder::new().name("csm-quit".into()).spawn(worker) {
         log::error!("quit: no worker thread: {e}");
@@ -1529,5 +2019,25 @@ mod tests {
         thread::sleep(Duration::from_millis(30));
         drop(ticket);
         assert!(waiter.join().unwrap(), "the end of the worker wakes the waiter");
+    }
+
+    /// Claude launches the spawn gate held past their slots do not start together: each that gets
+    /// its place keeps a stagger from the last that started.
+    #[test]
+    fn launches_held_at_the_gate_keep_the_stagger() {
+        let gate = Mutex::new(ClaudeGate::default());
+        let stagger = Duration::from_secs(2);
+        let t0 = Instant::now();
+        // Two slots handed out, both long past when the gate lets them through at t0 + 10 s.
+        reserve_claude_slot(&gate, stagger);
+        reserve_claude_slot(&gate, stagger);
+        let through = t0 + Duration::from_secs(10);
+        assert_eq!(claude_launch_clear(&gate, stagger, through), None, "the first starts");
+        assert_eq!(claude_launch_clear(&gate, stagger, through), Some(stagger), "the second waits a stagger");
+        assert_eq!(claude_launch_clear(&gate, stagger, through + Duration::from_millis(500)), Some(Duration::from_millis(1500)));
+        assert_eq!(claude_launch_clear(&gate, stagger, through + stagger), None);
+        // A slot handed out after that is a stagger after the last launch.
+        let slot = reserve_claude_slot(&gate, stagger);
+        assert!(slot >= through + stagger + stagger, "{:?}", slot.saturating_duration_since(through));
     }
 }

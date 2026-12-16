@@ -28,12 +28,14 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use csm_engine::{
-    AuditEvent, Caller, DeviceInfo, Engine, EnableRequest, PairAnswer, PairingStarted, PeerHost, PeerStatus, PendingPair, Revoke, ToolError,
+    AuditEvent, Caller, DeviceInfo, EnableRequest, Engine, PairAnswer, PairingStarted, PeerHost, PeerStatus, PendingPair, Revoke, ToolError,
 };
 use csm_peer_proto::addr::{PeerAddr, check_bind};
 use csm_peer_proto::codec::{CodecError, Frame};
 use csm_peer_proto::ids::{PAIRING_ID_LEN, PSK_LEN};
-use csm_peer_proto::msg::{ByeReason, ConsentOutcome, ErrorKind, Level, Msg, Outcome, PROTOCOL_VERSION, UploadKind, UploadRefused, check_term_versions, valid_name};
+use csm_peer_proto::msg::{
+    ByeReason, ConsentOutcome, ErrorKind, Level, Msg, Outcome, PROTOCOL_VERSION, UploadKind, UploadRefused, check_term_versions, valid_name,
+};
 use csm_peer_proto::noise::{Route, check_code, route};
 use csm_peer_proto::pairing::{DenyReason, PairMsg, PeerOffer, SLOT_SECS};
 use serde::{Deserialize, Serialize};
@@ -43,16 +45,16 @@ use crate::audit::{Audit, clean};
 use crate::devices::{Device, DeviceStore, level_name};
 use crate::fsperm;
 use crate::identity::Identity;
+use crate::link::{Established, Io, Link, LinkError, OUTBOX_LEN, Outbox, Reader, respond};
 use crate::relay_pump::{AllowList, HostRoute, HostStatus, OnChannel, RelayHost};
-use csm_engine::{RelayInfo, RelaySetRequest};
-use csm_remote_proto::ids::{b64_decode_fixed, b64_encode};
+use crate::serve::{Drivers, Knobs, Serving, Who};
 use crate::transport::Stream;
 use crate::uploads::{self, Plan, UploadHub};
-use csm_peer_proto::pairing::RelayRoute;
-use csm_remote_proto::relay::HostToRelay;
-use crate::link::{Established, Io, Link, LinkError, OUTBOX_LEN, Outbox, Reader, respond};
-use crate::serve::{Drivers, Knobs, Serving, Who};
 use crate::{TERM_VERSION, unix_secs};
+use csm_engine::{RelayInfo, RelaySetRequest};
+use csm_peer_proto::pairing::RelayRoute;
+use csm_remote_proto::ids::{b64_decode_fixed, b64_encode};
+use csm_remote_proto::relay::HostToRelay;
 
 /// Knobs a test turns (short lifetimes); the defaults are the design's.
 #[derive(Debug, Clone)]
@@ -265,9 +267,24 @@ struct Inner {
     housekeeping: Mutex<Option<std::sync::mpsc::Sender<()>>>,
     /// The relay this server is also reachable through, when the person set one up.
     relay: Mutex<Option<RelayState>>,
+    /// Held around every start and stop of the relay: by a resume or an enable while it checks the
+    /// generation and restores the relay, by `set_relay` and a relay change, and by a disable or a
+    /// shutdown while it stops the relay. So two relay hosts never run side by side, and a disable
+    /// that lands during a resume cannot be undone by it. Lock order: `relay_ctl`, then the state
+    /// lock, then `relay`.
+    relay_ctl: Mutex<()>,
     /// The keychain (or a test store): the relay secrets live here, never in a file.
     secrets: OnceLock<Arc<dyn csm_services::secrets::SecretStore>>,
+    /// Tests only: run by `resume` after it read the saved choice and before it takes the lock.
+    #[cfg(test)]
+    resume_hook: Mutex<Option<ResumeHook>>,
+    /// Tests only: run by `resume` after it set the choice and restored the relay, before it listens.
+    #[cfg(test)]
+    resume_late_hook: Mutex<Option<ResumeHook>>,
 }
+
+#[cfg(test)]
+type ResumeHook = Box<dyn FnOnce(&PeerServer) + Send>;
 
 /// The server. Cloning shares it. Dropping the last handle closes everything (the threads hold
 /// the shared state, not a handle).
@@ -319,7 +336,12 @@ impl PeerServer {
                 upload_quota,
                 housekeeping: Mutex::new(None),
                 relay: Mutex::new(None),
+                relay_ctl: Mutex::new(()),
                 secrets: OnceLock::new(),
+                #[cfg(test)]
+                resume_hook: Mutex::new(None),
+                #[cfg(test)]
+                resume_late_hook: Mutex::new(None),
             }),
         }
     }
@@ -355,6 +377,9 @@ impl PeerServer {
     /// its keyed hash proves this app wrote it; otherwise the host listens on this PC only
     /// (loopback, the narrowest mode) until the person turns it on for every interface again.
     pub fn resume(&self) -> Option<String> {
+        // Every enable, disable and shutdown moves the generation. One that lands while this reads
+        // the saved choice or restricts the folder wins: this then starts nothing.
+        let start = self.inner.lock().generation;
         let path = self.inner.dir.join("server.json");
         let text = std::fs::read_to_string(&path).ok()?;
         let Ok(choice) = serde_json::from_str::<Choice>(&text) else {
@@ -380,10 +405,31 @@ impl PeerServer {
         if self.inner.dead.load(Ordering::Acquire) {
             return None;
         }
+        // The private folder, restricted before anything secret is written in it. Outside the lock
+        // (it is idempotent): it can start whoami and icacls, and the status tools wait on that lock.
+        let restricted = if self.inner.lock().prepared {
+            None
+        } else {
+            match fsperm::ensure_private_dir(&self.inner.dir) {
+                Ok(r) => Some(r),
+                Err(e) => {
+                    log::warn!("remote access: could not create the remote access folder: {e}; remote access stays off");
+                    return None;
+                }
+            }
+        };
+        #[cfg(test)]
+        self.run_resume_hook();
         let (gen_, devices) = {
             let mut st = self.inner.lock();
-            if st.run.is_some() || st.choice.is_some() {
+            if self.inner.dead.load(Ordering::Acquire) || st.generation != start || st.run.is_some() || st.choice.is_some() {
                 return None;
+            }
+            if let Some(r) = restricted
+                && !st.prepared
+            {
+                st.restricted = r;
+                st.prepared = true;
             }
             // The key and the device list, so connections can be told apart once it listens.
             if let Err(e) = self.inner.prepare(&mut st) {
@@ -395,23 +441,61 @@ impl PeerServer {
             st.unconfirmed = unconfirmed.clone();
             (st.generation, st.devices.as_ref().map_or(0, |d| d.list().len()))
         };
-        self.inner.audit.record("resumed", json!({"address": addr.to_string(), "all_interfaces": all, "all_interfaces_unconfirmed": unconfirmed.is_some(), "devices": devices}));
-        let notice = resume_notice(devices, addr, all, unconfirmed.is_some());
-        self.restore_relay();
-        if let Err(e) = self.inner.try_listen(gen_) {
-            self.inner.lock().waiting = Some(e);
+        {
+            // A disable since the choice was set stopped the relay (or will, once this is released):
+            // it is not started again behind its back.
+            let ctl = self.inner.relay_ctl.lock().unwrap_or_else(PoisonError::into_inner);
+            if !self.inner.dead.load(Ordering::Acquire) && self.inner.lock().generation == gen_ {
+                self.restore_relay(&ctl);
+            }
+        }
+        #[cfg(test)]
+        self.run_resume_late_hook();
+        let failed = self.inner.try_listen(gen_).err();
+        {
+            // An enable, disable or shutdown since the choice was set replaced what this resumed:
+            // the person is not told it resumed, and the log does not say so.
+            let mut st = self.inner.lock();
+            if self.inner.dead.load(Ordering::Acquire) || st.generation != gen_ {
+                return None;
+            }
+            if let Some(e) = &failed {
+                st.waiting = Some(e.clone());
+            }
+        }
+        if failed.is_some() {
             let inner = self.inner.clone();
             let spawned = std::thread::Builder::new().name("csm-peer-retry".into()).spawn(move || inner.retry_listen(gen_));
             if let Err(e) = spawned {
                 log::warn!("remote access: could not start the retry thread: {e}");
             }
         }
-        Some(notice)
+        self.inner.audit.record(
+            "resumed",
+            json!({"address": addr.to_string(), "all_interfaces": all, "all_interfaces_unconfirmed": unconfirmed.is_some(), "devices": devices}),
+        );
+        Some(resume_notice(devices, addr, all, unconfirmed.is_some()))
     }
 
     /// The remote-access log, newest last (what Settings shows).
     pub fn audit_tail(&self, n: usize) -> Vec<Value> {
         self.inner.audit.tail(n)
+    }
+
+    #[cfg(test)]
+    fn run_resume_hook(&self) {
+        let hook = self.inner.resume_hook.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(h) = hook {
+            h(self);
+        }
+    }
+
+    #[cfg(test)]
+    fn run_resume_late_hook(&self) {
+        let hook = self.inner.resume_late_hook.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(h) = hook {
+            h(self);
+        }
     }
 
     /// The address the listener is bound to right now (tests and the indicator).
@@ -456,6 +540,14 @@ impl Inner {
         Ok(())
     }
 
+    /// Whether the device is trusted right now. Looked up each time, not from a connection's copy,
+    /// so un-trusting takes effect at once. A device that is not on the list (revoked) is not.
+    fn trusted_now(&self, id: &str) -> bool {
+        let mut st = self.lock();
+        let _ = self.load_devices(&mut st);
+        st.devices.as_ref().and_then(|d| d.find(id)).is_some_and(|d| d.trusted)
+    }
+
     /// The keyed hash of `c`; with `create`, the key is made in the keychain when it is not there yet.
     fn choice_mac(&self, c: &Choice, create: bool) -> Option<String> {
         let store = self.secrets.get()?;
@@ -489,7 +581,8 @@ impl Inner {
     /// Binds the chosen address and starts accepting. Under the lock: the bind is quick.
     fn try_listen(self: &Arc<Self>, gen_: u64) -> Result<(), String> {
         let mut st = self.lock();
-        if st.generation != gen_ || st.run.is_some() {
+        // A shutdown sets `dead` before it bumps the generation: nothing binds in between.
+        if self.dead.load(Ordering::Acquire) || st.generation != gen_ || st.run.is_some() {
             return Ok(());
         }
         let Some((addr, all)) = st.choice else { return Ok(()) };
@@ -547,7 +640,8 @@ impl Inner {
                         continue; // dropped unanswered
                     };
                     let inner = self.clone();
-                    let spawned = std::thread::Builder::new().name("csm-peer-conn".into()).spawn(move || inner.serve(stream, From::Addr(peer), gen_, ticket));
+                    let spawned =
+                        std::thread::Builder::new().name("csm-peer-conn".into()).spawn(move || inner.serve(stream, From::Addr(peer), gen_, ticket));
                     if spawned.is_err() {
                         self.leave(ticket);
                     }
@@ -582,8 +676,13 @@ impl Inner {
         if let Some(p) = pending {
             let _ = p.answer.send(Answer::Deny);
         }
+        for c in conns.values() {
+            c.link.mark_closing();
+        }
+        // One wait for every goodbye (this runs on the engine thread when a tool turns it off).
+        let deadline = Instant::now() + crate::link::BYE_WAIT;
         for (_, c) in conns {
-            c.link.try_bye(reason);
+            c.link.try_bye_by(reason, deadline);
             c.link.close();
         }
     }
@@ -626,7 +725,7 @@ impl Inner {
         }
     }
 
-    fn serve_inner(&self, stream: Stream, peer: From, gen_: u64, guard: &mut Unauth<'_>) -> Result<(), LinkError> {
+    fn serve_inner(self: &Arc<Self>, stream: Stream, peer: From, gen_: u64, guard: &mut Unauth<'_>) -> Result<(), LinkError> {
         let mut io = Io::new(stream).map_err(|e| LinkError::Io(e.to_string()))?;
         let deadline = Instant::now() + self.cfg.handshake_timeout;
         // The first frame is due sooner than the rest of the handshake: a real client sends it at once.
@@ -665,7 +764,8 @@ impl Inner {
 
     fn serve_pairing(&self, io: Io, host: &Identity, psk: &[u8; PSK_LEN], arrival: &Arrival, guard: &mut Unauth<'_>) -> Result<(), LinkError> {
         let Arrival { peer, gen_, deadline } = *arrival;
-        let Established { link, mut reader, remote_static, hash } = respond(io, host, Some(psk), &|_| true, deadline).map_err(|e| self.pairing_failed(psk, e))?;
+        let Established { link, mut reader, remote_static, hash } =
+            respond(io, host, Some(psk), &|_| true, deadline).map_err(|e| self.pairing_failed(psk, e))?;
         // The key is proven only when the first transport message decrypts: a failure before that
         // is a bad attempt on this slot, and only that kind counts against it.
         let hello = loop {
@@ -693,7 +793,15 @@ impl Inner {
                 s.consumed = true;
             }
             st.slot = None;
-            st.pending = Some(Pending { name: clean(&name), check_code: code, key: remote_static, since: Instant::now(), wrong: 0, answer: tx, relay_token: relay_token.clone() });
+            st.pending = Some(Pending {
+                name: clean(&name),
+                check_code: code,
+                key: remote_static,
+                since: Instant::now(),
+                wrong: 0,
+                answer: tx,
+                relay_token: relay_token.clone(),
+            });
         }
         guard.release();
         self.audit.record("pair_requested", json!({"device": clean(&name), "from": peer.to_string()}));
@@ -763,7 +871,7 @@ impl Inner {
         }
     }
 
-    fn serve_session(&self, io: Io, host: &Identity, arrival: &Arrival, guard: &mut Unauth<'_>) -> Result<(), LinkError> {
+    fn serve_session(self: &Arc<Self>, io: Io, host: &Identity, arrival: &Arrival, guard: &mut Unauth<'_>) -> Result<(), LinkError> {
         let Arrival { peer, gen_, deadline } = *arrival;
         let known = |k: &[u8; 32]| self.lock().devices.as_ref().is_some_and(|d| d.find_by_key(k).is_some());
         let Established { link, mut reader, remote_static, .. } = match respond(io, host, None, &known, deadline) {
@@ -837,7 +945,8 @@ impl Inner {
             return Err(LinkError::Closed);
         }
         self.set_ready(conn_id);
-        self.audit.record("connected", json!({"device_id": device.id, "device": clean(&device.name), "client": clean(&client), "from": peer.to_string()}));
+        self.audit
+            .record("connected", json!({"device_id": device.id, "device": clean(&device.name), "client": clean(&client), "from": peer.to_string()}));
         self.send_waiting_cards(&device, &link);
         let serving = self.engine.get().map(|engine| {
             let knobs = Knobs {
@@ -847,7 +956,13 @@ impl Inner {
                 snapshot_every: self.cfg.snapshot_every,
                 corrupt_next_delta: self.corrupt_knob(),
             };
-            Serving::new(engine.clone(), link.clone(), out.clone(), Who { conn_id, device_id: device.id.clone(), level: device.level }, knobs, self.drivers.clone(), self.audit.clone())
+            // Trust is looked up at each keystroke, so a change in the device list counts at once.
+            let trusted: crate::serve::TrustFn = {
+                let (inner, id) = (Arc::downgrade(self), device.id.clone());
+                Arc::new(move || inner.upgrade().is_some_and(|i| i.trusted_now(&id)))
+            };
+            let who = Who { conn_id, device_id: device.id.clone(), name: device.name.clone(), level: device.level, trusted };
+            Serving::new(engine.clone(), link.clone(), out.clone(), who, knobs, self.drivers.clone(), self.audit.clone())
         });
         if let Some(s) = &serving
             && s.start().is_err()
@@ -920,7 +1035,15 @@ impl Inner {
     }
 
     /// `Some(reason)` ends the connection.
-    fn handle_frame(&self, frame: Frame, link: &Arc<Link>, out: &Outbox, device: &Device, serving: Option<&Arc<Serving>>, uploads: &mut UploadHub) -> Option<&'static str> {
+    fn handle_frame(
+        &self,
+        frame: Frame,
+        link: &Arc<Link>,
+        out: &Outbox,
+        device: &Device,
+        serving: Option<&Arc<Serving>>,
+        uploads: &mut UploadHub,
+    ) -> Option<&'static str> {
         if let Some(s) = serving
             && s.on_frame(&frame)
         {
@@ -933,7 +1056,9 @@ impl Inner {
             Frame::Control(Msg::Bye { .. }) => return Some("client left"),
             Frame::Control(Msg::Call { id, tool, params }) => self.spawn_call(link, out, device, id, tool, params),
             Frame::Control(Msg::ConsentAnswer { request_id, allow }) => self.spawn_consent(out, device, request_id, allow),
-            Frame::Control(Msg::UploadBegin { id, session, name, size, kind }) => self.upload_begin(uploads, link, out, device, id, &session, &name, size, kind),
+            Frame::Control(Msg::UploadBegin { id, session, name, size, kind }) => {
+                self.upload_begin(uploads, link, out, device, id, &session, &name, size, kind)
+            }
             Frame::Control(Msg::UploadEnd { id, sha256 }) => {
                 if let Err(reason) = uploads.end(id, sha256) {
                     refuse_upload(out, id, reason);
@@ -957,7 +1082,18 @@ impl Inner {
     /// Checks an upload's begin and starts it. Every refusal is logged by reason, never with the
     /// contents, and the link stays up.
     #[allow(clippy::too_many_arguments)]
-    fn upload_begin(&self, uploads: &mut UploadHub, link: &Arc<Link>, out: &Outbox, device: &Device, id: u64, session: &str, name: &str, size: u64, kind: UploadKind) {
+    fn upload_begin(
+        &self,
+        uploads: &mut UploadHub,
+        link: &Arc<Link>,
+        out: &Outbox,
+        device: &Device,
+        id: u64,
+        session: &str,
+        name: &str,
+        size: u64,
+        kind: UploadKind,
+    ) {
         let refuse = |reason: UploadRefused| {
             refuse_upload(out, id, reason);
             self.audit.record("upload_refused", json!({"session": clean(session), "device": device.id, "reason": uploads::reason_name(reason)}));
@@ -1015,7 +1151,11 @@ impl Inner {
         };
         if self.in_flight.fetch_add(1, Ordering::AcqRel) >= self.cfg.max_in_flight_calls {
             self.in_flight.fetch_sub(1, Ordering::AcqRel);
-            self.audit.record_coalesced("refused", &format!("too many calls|{}", device.id), json!({"why": "too many calls at once", "device_id": device.id, "tool": clean(&tool)}));
+            self.audit.record_coalesced(
+                "refused",
+                &format!("too many calls|{}", device.id),
+                json!({"why": "too many calls at once", "device_id": device.id, "tool": clean(&tool)}),
+            );
             out.send(Msg::Reply { id, outcome: err_outcome(ErrorKind::Refused, "too many calls at once; wait for one to finish") });
             return;
         }
@@ -1088,7 +1228,9 @@ impl Inner {
             let st = self.lock();
             st.conns
                 .values()
-                .filter(|c| c.ready && c.level.allows(Level::Full) && st.devices.as_ref().and_then(|d| d.find(&c.device_id)).is_some_and(|d| d.trusted))
+                .filter(|c| {
+                    c.ready && c.level.allows(Level::Full) && st.devices.as_ref().and_then(|d| d.find(&c.device_id)).is_some_and(|d| d.trusted)
+                })
                 .map(|c| c.out.clone())
                 .collect()
         };
@@ -1105,7 +1247,6 @@ impl Inner {
         }
     }
 }
-
 
 /// Where a connection came from, which listener run it belongs to, and when its handshake is due.
 #[derive(Clone, Copy)]
@@ -1299,19 +1440,32 @@ impl PeerHost for PeerServer {
             // The old listener is gone, so the saved choice must say so: what the person sees is what starts up.
             i.save_choice(false, None, false);
             i.audit.record("enable_failed", json!({"by": clean(by), "address": req.addr.to_string(), "old_choice_cleared": true}));
-            return Err(ToolError::Failed(format!("{e}. Check that the address belongs to this machine (for a WireGuard address, that the tunnel is up).")));
+            return Err(ToolError::Failed(format!(
+                "{e}. Check that the address belongs to this machine (for a WireGuard address, that the tunnel is up)."
+            )));
         }
         let bound = i.lock().run.as_ref().map(|r| r.addr);
         i.save_choice(true, bound, req.allow_all_interfaces);
         i.audit.record("enabled", json!({"by": clean(by), "address": bound.map(|a| a.to_string()), "all_interfaces": req.allow_all_interfaces}));
-        self.restore_relay();
+        {
+            // Like a resume's: never alongside another start of the relay, and not after a disable
+            // or a shutdown that came since (they stop it holding this lock).
+            let ctl = i.relay_ctl.lock().unwrap_or_else(PoisonError::into_inner);
+            if !i.dead.load(Ordering::Acquire) && i.lock().generation == gen_ {
+                self.restore_relay(&ctl);
+            }
+        }
         Ok(i.status())
     }
 
     fn disable(&self, by: &str) -> PeerStatus {
         let i = &self.inner;
         i.stop_all(ByeReason::ServerOff);
-        i.relay_stop();
+        {
+            // After the generation moved: a resume that is restoring the relay finishes first.
+            let _ctl = i.relay_ctl.lock().unwrap_or_else(PoisonError::into_inner);
+            i.relay_stop();
+        }
         let was = i.lock().choice.take().is_some();
         if was || i.dir.join("server.json").exists() {
             i.save_choice(false, None, false);
@@ -1335,7 +1489,9 @@ impl PeerHost for PeerServer {
                 return Err(ToolError::Failed("the host key is not loaded".into()));
             };
             let peer_addr = PeerAddr::from_socket(addr).map_err(|_| {
-                ToolError::Refused("the server listens on every interface, so a pairing link has no one address to name; turn it on for one address instead".into())
+                ToolError::Refused(
+                    "the server listens on every interface, so a pairing link has no one address to name; turn it on for one address instead".into(),
+                )
             })?;
             st.slot = Some(Slot { id, psk, expires: Instant::now() + i.cfg.pair_ttl, attempts: 0, consumed: false });
             i.relay_open_slot(&id, i.cfg.pair_ttl.as_secs());
@@ -1386,7 +1542,10 @@ impl PeerHost for PeerServer {
                             let _ = done.answer.send(Answer::Allow(level));
                         }
                         drop(st);
-                        i.audit.record("paired", json!({"device_id": dev.id, "device": clean(&dev.name), "level": level_name(dev.level), "by": clean(by)}));
+                        i.audit.record(
+                            "paired",
+                            json!({"device_id": dev.id, "device": clean(&dev.name), "level": level_name(dev.level), "by": clean(by)}),
+                        );
                     }
                     Some(Err(e)) => {
                         if let Some(done) = st.pending.take() {
@@ -1430,11 +1589,7 @@ impl PeerHost for PeerServer {
     }
 
     fn device_trusted(&self, id: &str) -> bool {
-        // Looked up now, not from the connection's copy, so un-trusting takes effect at once. A
-        // device that is not on the list (revoked) is not trusted.
-        let mut st = self.inner.lock();
-        let _ = self.inner.load_devices(&mut st);
-        st.devices.as_ref().and_then(|d| d.find(id)).is_some_and(|d| d.trusted)
+        self.inner.trusted_now(id)
     }
 
     fn set_device_trusted(&self, id: &str, trusted: bool, by: &str) -> Result<(), ToolError> {
@@ -1473,6 +1628,10 @@ impl PeerHost for PeerServer {
             i.relay_resync();
             let keys: Vec<u64> = st.conns.iter().filter(|(_, c)| ids.contains(&c.device_id)).map(|(k, _)| *k).collect();
             let closing: Vec<Conn> = keys.iter().filter_map(|k| st.conns.remove(k)).collect();
+            // Every revoked link stops sending now, before any goodbye waits for a busy writer.
+            for c in &closing {
+                c.link.mark_closing();
+            }
             // A device waiting to pair under a revoke-all is withdrawn as well.
             if matches!(target, Revoke::All)
                 && let Some(p) = st.pending.take()
@@ -1481,8 +1640,10 @@ impl PeerHost for PeerServer {
             }
             (n, closing)
         };
+        // One wait for every goodbye: a revoke runs on the engine thread.
+        let deadline = Instant::now() + crate::link::BYE_WAIT;
         for c in closing {
-            c.link.try_bye(ByeReason::Revoked);
+            c.link.try_bye_by(ByeReason::Revoked, deadline);
             c.link.close();
         }
         let what = match &target {
@@ -1517,6 +1678,11 @@ impl PeerHost for PeerServer {
     fn shutdown(&self) {
         self.inner.dead.store(true, Ordering::Release);
         self.inner.stop_all(ByeReason::ServerQuit);
+        // After the generation moved: a resume or an enable restoring the relay finishes first
+        // (they only start a thread under this lock, never wait on the network), and none starts
+        // one after this. The host's thread is detached on drop, so this never waits for it.
+        let _ctl = self.inner.relay_ctl.lock().unwrap_or_else(PoisonError::into_inner);
+        self.inner.relay_stop();
     }
 }
 
@@ -1566,7 +1732,11 @@ pub struct RelayConfig {
 impl std::fmt::Debug for RelayConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Neither secret reaches a log line.
-        f.debug_struct("RelayConfig").field("url", &self.url).field("host_secret", &"<hidden>").field("access", &self.access.as_ref().map(|_| "<hidden>")).finish()
+        f.debug_struct("RelayConfig")
+            .field("url", &self.url)
+            .field("host_secret", &"<hidden>")
+            .field("access", &self.access.as_ref().map(|_| "<hidden>"))
+            .finish()
     }
 }
 
@@ -1574,6 +1744,12 @@ impl PeerServer {
     /// Makes this server reachable through a relay as well (or, with `None`, stops that). The
     /// direct listener is unchanged. A bad address is refused before anything starts.
     pub fn set_relay(&self, cfg: Option<RelayConfig>) -> Result<(), String> {
+        let ctl = self.inner.relay_ctl.lock().unwrap_or_else(PoisonError::into_inner);
+        self.set_relay_locked(cfg, &ctl)
+    }
+
+    /// [`PeerServer::set_relay`], holding `relay_ctl` (so two starts never run side by side).
+    fn set_relay_locked(&self, cfg: Option<RelayConfig>, _ctl: &MutexGuard<'_, ()>) -> Result<(), String> {
         let i = &self.inner;
         i.relay_stop();
         let Some(cfg) = cfg else { return Ok(()) };
@@ -1586,11 +1762,18 @@ impl PeerServer {
         let for_channels = i.clone();
         let on_channel: OnChannel = Box::new(move |stream, _info| for_channels.relay_channel(stream));
         let access_set = cfg.access.is_some();
-        let host = RelayHost::start(HostRoute { url: cfg.url, host_secret: cfg.host_secret, access: cfg.access }, allow, on_channel).map_err(|e| e.to_string())?;
+        let host = RelayHost::start(HostRoute { url: cfg.url, host_secret: cfg.host_secret, access: cfg.access }, allow, on_channel)
+            .map_err(|e| e.to_string())?;
         *lock_relay(i) = Some(RelayState { host, route, access_set });
         // A pairing offer that is open now was made before this relay was set up (or before it was
         // changed): tell the new relay about it, with the time the offer has left.
-        let open = i.lock().slot.as_ref().filter(|s| s.usable()).map(|s| (s.id, s.expires.saturating_duration_since(Instant::now()).as_secs())).filter(|(_, secs)| *secs > 0);
+        let open = i
+            .lock()
+            .slot
+            .as_ref()
+            .filter(|s| s.usable())
+            .map(|s| (s.id, s.expires.saturating_duration_since(Instant::now()).as_secs()))
+            .filter(|(_, secs)| *secs > 0);
         if let Some((id, secs)) = open {
             i.relay_open_slot(&id, secs);
         }
@@ -1740,7 +1923,10 @@ impl PeerServer {
         let path = i.dir.join(RELAY_FILE);
         if url.is_empty() {
             // Taken out first and dropped after the lock is released: see `Inner::relay_stop`.
-            i.relay_stop();
+            {
+                let _ctl = i.relay_ctl.lock().unwrap_or_else(PoisonError::into_inner);
+                i.relay_stop();
+            }
             let _ = std::fs::remove_file(&path);
             let _ = store.delete(RELAY_SERVICE, RELAY_TOKEN_KEY);
             let _ = store.delete(RELAY_SERVICE, RELAY_TOKEN_URL_KEY);
@@ -1758,7 +1944,9 @@ impl PeerServer {
             Some(s) => s,
             None => {
                 let s = crate::random::<32>().map_err(|e| Inner::io_failed("random numbers", &e))?;
-                store.set(RELAY_SERVICE, RELAY_SECRET_KEY, &b64_encode(&s)).map_err(|e| ToolError::Failed(format!("could not keep the relay secret: {e}")))?;
+                store
+                    .set(RELAY_SERVICE, RELAY_SECRET_KEY, &b64_encode(&s))
+                    .map_err(|e| ToolError::Failed(format!("could not keep the relay secret: {e}")))?;
                 s
             }
         };
@@ -1773,7 +1961,9 @@ impl PeerServer {
         match &token {
             Some(t) => {
                 store.set(RELAY_SERVICE, RELAY_TOKEN_KEY, t).map_err(|e| ToolError::Failed(format!("could not keep the enrolment token: {e}")))?;
-                store.set(RELAY_SERVICE, RELAY_TOKEN_URL_KEY, &url).map_err(|e| ToolError::Failed(format!("could not keep the enrolment token: {e}")))?;
+                store
+                    .set(RELAY_SERVICE, RELAY_TOKEN_URL_KEY, &url)
+                    .map_err(|e| ToolError::Failed(format!("could not keep the enrolment token: {e}")))?;
             }
             None => {
                 let _ = store.delete(RELAY_SERVICE, RELAY_TOKEN_KEY);
@@ -1781,10 +1971,16 @@ impl PeerServer {
             }
         }
         // The relay runs only while remote access is on: saved now, it starts when it comes on.
-        if i.lock().run.is_some() {
-            self.set_relay(Some(RelayConfig { url: url.clone(), host_secret: secret, access: token })).map_err(ToolError::Refused)?;
-        } else {
-            i.relay_stop();
+        // Under `relay_ctl`: a disable or shutdown takes the listener away before it takes this
+        // lock, so one that lands meanwhile stops what this starts.
+        {
+            let ctl = i.relay_ctl.lock().unwrap_or_else(PoisonError::into_inner);
+            if !i.dead.load(Ordering::Acquire) && i.lock().run.is_some() {
+                self.set_relay_locked(Some(RelayConfig { url: url.clone(), host_secret: secret, access: token }), &ctl)
+                    .map_err(ToolError::Refused)?;
+            } else {
+                i.relay_stop();
+            }
         }
         let text = serde_json::to_string(&RelayFile { v: 1, url: url.clone() }).unwrap_or_default();
         crate::fsperm::ensure_private_dir(&i.dir).map_err(|e| Inner::io_failed("could not save the relay address", &e))?;
@@ -1794,8 +1990,8 @@ impl PeerServer {
     }
 
     /// Starts the relay the person saved, when the keychain still has its secret. Called when remote
-    /// access comes on, so a relay never runs while remote access is off.
-    fn restore_relay(&self) {
+    /// access comes on, so a relay never runs while remote access is off. Holding `relay_ctl`.
+    fn restore_relay(&self, ctl: &MutexGuard<'_, ()>) {
         if lock_relay(&self.inner).is_some() {
             return;
         }
@@ -1811,7 +2007,7 @@ impl PeerServer {
             return;
         };
         let access = token_for(store.as_ref(), &file.url);
-        if let Err(e) = self.set_relay(Some(RelayConfig { url: file.url, host_secret: secret, access })) {
+        if let Err(e) = self.set_relay_locked(Some(RelayConfig { url: file.url, host_secret: secret, access }), ctl) {
             log::warn!("remote access: the saved relay is not used: {e}");
         }
     }
@@ -1823,7 +2019,13 @@ impl PeerServer {
             let guard = lock_relay(&self.inner);
             if let Some(r) = guard.as_ref() {
                 let st = r.host.status();
-                return Some(RelayInfo { url: r.route.url.clone(), host_id: r.route.host_id.clone(), connected: st.connected, last_error: st.last_error, access_set: r.access_set });
+                return Some(RelayInfo {
+                    url: r.route.url.clone(),
+                    host_id: r.route.host_id.clone(),
+                    connected: st.connected,
+                    last_error: st.last_error,
+                    access_set: r.access_set,
+                });
             }
         }
         self.saved_relay_info()
@@ -1850,7 +2052,9 @@ impl PeerServer {
 fn resume_notice(devices: usize, addr: SocketAddr, all: bool, unconfirmed: bool) -> String {
     let n = if devices == 1 { "1 device".to_owned() } else { format!("{devices} devices") };
     if unconfirmed {
-        format!("Remote access resumed: {n}, listening on this PC only. The saved every-interface setting could not be checked, so confirm it in Remote access to open it again.")
+        format!(
+            "Remote access resumed: {n}, listening on this PC only. The saved every-interface setting could not be checked, so confirm it in Remote access to open it again."
+        )
     } else if all {
         format!("Remote access resumed: {n}, listening on all interfaces.")
     } else {
@@ -1883,7 +2087,8 @@ mod tests {
 
     #[test]
     fn the_relay_pool_and_the_direct_pool_do_not_use_each_others_room() {
-        let s = server(ServerConfig { max_unauthenticated: 2, max_unauthenticated_relay: 2, max_unauthenticated_per_ip: 100, ..ServerConfig::default() });
+        let s =
+            server(ServerConfig { max_unauthenticated: 2, max_unauthenticated_relay: 2, max_unauthenticated_per_ip: 100, ..ServerConfig::default() });
         let i = &s.inner;
         let direct: Vec<u64> = (0..2).map(|n| i.admit(Pool::Direct, ip(n), None).unwrap()).collect();
         // The relay pool is empty, whatever the direct one holds.
@@ -1913,6 +2118,98 @@ mod tests {
         let s = server(ServerConfig::default());
         assert!(s.inner.lock().conns.is_empty());
         s.inner.set_ready(12345); // an unknown connection: nothing to set, nothing breaks
+    }
+
+    /// A folder holding an enabled choice on 127.0.0.1 and a saved relay (an address nothing
+    /// answers on), as a previous run left it; and the keychain it used.
+    fn saved_run() -> (tempfile::TempDir, Arc<csm_services::secrets::MemoryStore>) {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(csm_services::secrets::MemoryStore::default());
+        let before = PeerServer::with_config(tmp.path().join("peer"), ServerConfig::default());
+        before.use_secrets(store.clone());
+        before.enable(EnableRequest { addr: "127.0.0.1:0".parse().unwrap(), allow_all_interfaces: false }, "test").unwrap();
+        before.relay_set(RelaySetRequest { url: "ws://127.0.0.1:9".into(), access: None }, "test").unwrap();
+        assert!(lock_relay(&before.inner).is_some());
+        before.inner.relay_stop();
+        before.shutdown();
+        drop(before);
+        (tmp, store)
+    }
+
+    fn next_run(tmp: &tempfile::TempDir, store: Arc<csm_services::secrets::MemoryStore>, hook: ResumeHook) -> PeerServer {
+        let s = PeerServer::with_config(tmp.path().join("peer"), ServerConfig::default());
+        s.use_secrets(store);
+        *s.inner.resume_hook.lock().unwrap() = Some(hook);
+        s
+    }
+
+    #[test]
+    fn a_disable_while_the_resume_reads_the_choice_wins() {
+        let (tmp, store) = saved_run();
+        let s = next_run(&tmp, store, Box::new(|s: &PeerServer| drop(PeerHost::disable(s, "test"))));
+        assert!(s.resume().is_none(), "the person turned it off: nothing resumes");
+        assert!(s.local_addr().is_none(), "nothing listens");
+        assert!(!s.inner.status().enabled);
+        assert!(lock_relay(&s.inner).is_none(), "the relay the disable stopped is not started again");
+        let saved: Choice = serde_json::from_str(&std::fs::read_to_string(tmp.path().join("peer").join("server.json")).unwrap()).unwrap();
+        assert!(!saved.enabled, "and the next start finds it off");
+        s.shutdown();
+    }
+
+    #[test]
+    fn an_enable_while_the_resume_starts_listening_wins_and_nothing_says_it_resumed() {
+        let (tmp, store) = saved_run();
+        let s = next_run(&tmp, store, Box::new(|_: &PeerServer| {}));
+        *s.inner.resume_late_hook.lock().unwrap() = Some(Box::new(|s: &PeerServer| {
+            PeerHost::enable(s, EnableRequest { addr: "127.0.0.1:0".parse().unwrap(), allow_all_interfaces: false }, "test").unwrap();
+        }));
+        assert!(s.resume().is_none(), "the enable replaced what the resume set up: no resumed notice");
+        assert!(!s.audit_tail(50).iter().any(|e| e["event"] == "resumed"), "{:?}", s.audit_tail(50));
+        assert!(s.local_addr().is_some(), "the enable's listener runs");
+        assert!(s.inner.lock().waiting.is_none(), "the resume left no 'waiting' behind");
+        assert!(lock_relay(&s.inner).is_some(), "one relay runs");
+        s.shutdown();
+    }
+
+    #[test]
+    fn a_shutdown_stops_the_relay() {
+        let (tmp, store) = saved_run();
+        let s = next_run(&tmp, store, Box::new(|_: &PeerServer| {}));
+        assert!(s.resume().is_some());
+        assert!(lock_relay(&s.inner).is_some(), "the saved relay came back with remote access");
+        PeerHost::shutdown(&s);
+        assert!(lock_relay(&s.inner).is_none(), "a closing app leaves no relay host running");
+    }
+
+    #[test]
+    fn a_shutdown_while_the_resume_reads_the_choice_binds_nothing() {
+        let (tmp, store) = saved_run();
+        let s = next_run(&tmp, store, Box::new(|s: &PeerServer| PeerHost::shutdown(s)));
+        assert!(s.resume().is_none());
+        assert!(s.local_addr().is_none(), "a closing app does not listen");
+        assert!(s.inner.lock().choice.is_none());
+        assert!(lock_relay(&s.inner).is_none());
+    }
+
+    #[test]
+    fn a_resume_restricts_the_folder_without_holding_the_lock() {
+        let (tmp, store) = saved_run();
+        // The hook runs after the folder is restricted: the lock is free then (a status read
+        // from another thread does not wait), and the folder is already there.
+        let dir = tmp.path().join("peer");
+        let s = next_run(
+            &tmp,
+            store,
+            Box::new(move |s: &PeerServer| {
+                assert!(s.inner.st.try_lock().is_ok(), "the folder is restricted outside the lock");
+                assert!(dir.is_dir());
+            }),
+        );
+        assert!(s.resume().is_some());
+        assert!(s.local_addr().is_some());
+        assert!(s.inner.lock().prepared);
+        s.inner.relay_stop();
+        s.shutdown();
     }
 
     #[test]

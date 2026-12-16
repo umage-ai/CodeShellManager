@@ -1,0 +1,349 @@
+{
+  "rev": 1,
+  "root": {
+    "type": "column",
+    "gap": "md",
+    "children": [
+      {
+        "type": "row",
+        "key": "header",
+        "gap": "sm",
+        "align": "center",
+        "children": [
+          {
+            "type": "badge",
+            "text": "Connected",
+            "tone": "success"
+          },
+          {
+            "type": "text",
+            "text": "nexus@nexus.example.com as allan (contract 55, full key, host 0.2.0)",
+            "style": "caption",
+            "tone": "muted",
+            "wrap": true
+          },
+          {
+            "type": "badge",
+            "text": "1 notice",
+            "tone": "info"
+          }
+        ]
+      },
+      {
+        "type": "tabs",
+        "key": "tab",
+        "selected": "setup",
+        "child": {
+          "type": "scroll",
+          "key": "setup_scroll",
+          "child": {
+            "type": "column",
+            "gap": "md",
+            "children": [
+              {
+                "type": "section",
+                "key": "claude_login",
+                "title": "Claude login",
+                "children": [
+                  {
+                    "type": "text",
+                    "text": "No Claude login for your agents.",
+                    "style": "body",
+                    "tone": "warning",
+                    "wrap": true
+                  },
+                  {
+                    "type": "text",
+                    "text": "1. Run `claude setup-token` on any machine with Claude Code (the button below opens a session here that runs it). 2. Paste the token it prints into the field below and press Set token. It goes to NEXUS's secret store and nowhere else.",
+                    "style": "caption",
+                    "tone": "muted",
+                    "wrap": true
+                  },
+                  {
+                    "type": "text_input",
+                    "key": "token",
+                    "secret": true,
+                    "placeholder": "Paste the setup token",
+                    "submit_label": "Set token",
+                    "max_len": 4096,
+                    "reset": true
+                  },
+                  {
+                    "type": "row",
+                    "gap": "sm",
+                    "align": "center",
+                    "children": [
+                      {
+                        "type": "button",
+                        "label": "Run claude setup-token here",
+                        "kind": "secondary",
+                        "action": {
+                          "tool": "session_new_dialog",
+                          "params": {
+                            "command": "claude setup-token"
+                          }
+                        },
+                        "disabled": false
+                      }
+                    ]
+                  },
+                  {
+                    "type": "text",
+                    "text": "Agents that are already running pick the token up in a new shell. New agents have it at once.",
+                    "style": "caption",
+                    "tone": "muted",
+                    "wrap": true
+                  }
+                ]
+              },
+              {
+                "type": "section",
+                "title": "Git identity",
+                "children": [
+                  {
+                    "type": "text",
+                    "text": "The author name, email and time zone your agents commit with. Stored on NEXUS for every machine of yours.",
+                    "style": "caption",
+                    "tone": "muted",
+                    "wrap": true
+                  },
+                  {
+                    "type": "text_input",
+                    "key": "git_name",
+                    "placeholder": "git author name",
+                    "value": "Allan",
+                    "on_change": true,
+                    "max_len": 2048
+                  },
+                  {
+                    "type": "text_input",
+                    "key": "git_email",
+                    "placeholder": "git author email",
+                    "value": "allan@example.com",
+                    "on_change": true,
+                    "max_len": 2048
+                  },
+                  {
+                    "type": "text_input",
+                    "key": "git_tz",
+                    "placeholder": "time zone, such as Europe/Copenhagen",
+                    "value": "",
+                    "on_change": true,
+                    "max_len": 2048
+                  },
+                  {
+                    "type": "text",
+                    "text": "Not stored on NEXUS yet: email, time zone (filled in from this machine).",
+                    "style": "caption",
+                    "tone": "muted",
+                    "wrap": true
+                  },
+                  {
+                    "type": "row",
+                    "gap": "sm",
+                    "align": "center",
+                    "children": [
+                      {
+                        "type": "button",
+                        "key": "git_save",
+                        "label": "Save",
+                        "kind": "secondary",
+                        "event": true,
+                        "disabled": false
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "section",
+                "key": "connection",
+                "title": "Connection",
+                "badge": "connected",
+                "collapsible": true,
+                "collapsed": true,
+                "children": [
+                  {
+                    "type": "text",
+                    "text": "Connected as allan: 3 agents, 2 running.",
+                    "style": "body",
+                    "tone": "default",
+                    "wrap": true
+                  },
+                  {
+                    "type": "kv",
+                    "key": "conn_kv",
+                    "rows": [
+                      [
+                        "Destination",
+                        "nexus@nexus.example.com"
+                      ],
+                      [
+                        "Key",
+                        "the add-on's own key (keys/id_ed25519, this user only)"
+                      ],
+                      [
+                        "Host key",
+                        "pinned in the add-on's own file"
+                      ],
+                      [
+                        "Caller",
+                        "allan"
+                      ],
+                      [
+                        "Contract",
+                        "55"
+                      ],
+                      [
+                        "Scope",
+                        "full"
+                      ],
+                      [
+                        "Admin",
+                        "no"
+                      ]
+                    ]
+                  },
+                  {
+                    "type": "row",
+                    "gap": "sm",
+                    "align": "center",
+                    "children": [
+                      {
+                        "type": "button",
+                        "key": "setup_test",
+                        "label": "Test",
+                        "kind": "secondary",
+                        "event": true,
+                        "disabled": false
+                      }
+                    ]
+                  },
+                  {
+                    "type": "section",
+                    "title": "Join with an invite code",
+                    "children": [
+                      {
+                        "type": "text",
+                        "text": "To connect this machine again with a new invite code from your admin. The add-on makes its own key for this machine, redeems the invite, pins the host's key from the code and connects. The code is used once and never stored.",
+                        "style": "caption",
+                        "tone": "muted",
+                        "wrap": true
+                      },
+                      {
+                        "type": "text_input",
+                        "key": "invite",
+                        "secret": true,
+                        "placeholder": "Invite code from your admin",
+                        "submit_label": "Join",
+                        "max_len": 4096,
+                        "reset": true
+                      }
+                    ]
+                  },
+                  {
+                    "type": "section",
+                    "title": "Use a key you already have",
+                    "children": [
+                      {
+                        "type": "text",
+                        "text": "For a key that is already enrolled (the one the nexus CLI uses): the ssh destination of the host and the key file. The host's key must then be in your ssh known_hosts.",
+                        "style": "caption",
+                        "tone": "muted",
+                        "wrap": true
+                      },
+                      {
+                        "type": "text_input",
+                        "key": "dest",
+                        "placeholder": "user@host or an ssh alias",
+                        "value": "nexus@nexus.example.com",
+                        "on_change": true,
+                        "max_len": 2048
+                      },
+                      {
+                        "type": "text_input",
+                        "key": "key_path",
+                        "placeholder": "path of the private key file",
+                        "value": "C:/Users/me/AppData/Roaming/CodeShellManager/addons/nexus/keys/id_ed25519",
+                        "on_change": true,
+                        "max_len": 2048
+                      },
+                      {
+                        "type": "row",
+                        "gap": "sm",
+                        "align": "center",
+                        "children": [
+                          {
+                            "type": "button",
+                            "key": "setup_save",
+                            "label": "Save and connect",
+                            "kind": "primary",
+                            "event": true,
+                            "disabled": false
+                          }
+                        ]
+                      },
+                      {
+                        "type": "text_input",
+                        "key": "passphrase",
+                        "secret": true,
+                        "placeholder": "Key passphrase, if it has one",
+                        "submit_label": "Save passphrase",
+                        "max_len": 4096,
+                        "reset": true
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "section",
+                "title": "Another machine",
+                "children": [
+                  {
+                    "type": "text",
+                    "text": "Make an invite code for another machine of yours. Paste it into the NEXUS add-on there (Setup > Connection > Join with an invite code). It works once, for 24 hours, and carries a one-time key: treat it as a secret.",
+                    "style": "caption",
+                    "tone": "muted",
+                    "wrap": true
+                  },
+                  {
+                    "type": "row",
+                    "gap": "sm",
+                    "align": "center",
+                    "children": [
+                      {
+                        "type": "button",
+                        "key": "invite_make",
+                        "label": "Add another machine",
+                        "kind": "secondary",
+                        "event": true,
+                        "disabled": false
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "tabs": [
+          {
+            "key": "agents",
+            "label": "Agents",
+            "badge": "2/3"
+          },
+          {
+            "key": "projects",
+            "label": "Projects"
+          },
+          {
+            "key": "setup",
+            "label": "Setup",
+            "badge": "!"
+          }
+        ]
+      }
+    ]
+  }
+}

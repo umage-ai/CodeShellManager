@@ -48,17 +48,18 @@ cargo +1.97 xtask ci
 
 `cargo xtask ci` runs the repository checks (and, without `--skip-cargo`, the tests and clippy
 again): `layers` (crate dependencies follow the layer map), `policy` (source rules, such as no
-process spawning or file I/O in UI frame code and `unsafe` only in the ConPTY module),
+process spawning or file I/O in UI frame code and `unsafe` only in csm-pty's ConPTY and AppUserModelID modules),
 `tools --check` (the generated catalogue in `docs/tools.md` matches the registry; run
 `cargo xtask tools` after adding a tool) and `secrets`. CI runs the same on Windows, macOS and
 Linux, plus `cargo deny check` for licences and advisories.
 
 Enable the secrets check as a pre-commit hook with `git config core.hooksPath .githooks`.
 
-UI tests use `egui_kittest`. To refresh the screenshots in `docs/screens/`:
+UI tests use `egui_kittest`. To refresh the screenshots in `docs/screens/` (from the repository
+root; a relative `CSM_SCREENS_OUT` is read from the crate folder, `crates/csm-ui`):
 
 ```sh
-CSM_SCREENS_OUT=docs/screens cargo +1.97 test -p csm-ui --test screenshots --test board_subagents
+CSM_SCREENS_OUT="$PWD/docs/screens" cargo +1.97 test -p csm-ui --test screenshots --test board_subagents
 ```
 
 ## The rules
@@ -113,3 +114,6 @@ Dependabot PRs get `dependencies` automatically. For usage questions, use
 
 By contributing, you agree your contribution is licensed under the same license as the project
 (see [LICENSE](../LICENSE)).
+
+Contributors are listed in [CONTRIBUTORS.md](../CONTRIBUTORS.md). Code, bug reports, testing and
+ideas all count.

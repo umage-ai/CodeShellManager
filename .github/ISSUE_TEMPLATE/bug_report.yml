@@ -74,4 +74,4 @@ body:
     id: extra
     attributes:
       label: Anything else
-      description: Screenshots, screen recordings, a sanitised `state.json` or `.csm` export, whatever helps.
+      description: Screenshots, screen recordings, a sanitised `state.json` or `.csm` export, whatever helps. After a crash, attach the newest `crash-*.log` from `%AppData%\CodeShellManager2\logs\` (`csm doctor` names it).

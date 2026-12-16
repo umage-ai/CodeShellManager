@@ -71,10 +71,12 @@ fn only_one_card_shows_at_a_time_and_says_how_many_wait() {
 #[test]
 fn the_card_marks_invisible_characters_and_words_the_grant_honestly() {
     let mut h = fresh();
-    h.state_mut().ui.consents = vec![card(1, "Trusted\u{202E}Client", json!({"session_id": "odulodo", "text": "x"}))];
+    let mut c = card(1, "Trusted\u{202E}Client", json!({"session_id": "odulodo", "text": "x"}));
+    c["always"] = json!({"scope": "c:/src/api", "label": "api"});
+    h.state_mut().ui.consents = vec![c];
     settle(&mut h);
     assert!(h.query_by_label_contains("U+202E").is_some(), "the override is shown as a marker, not obeyed");
-    assert!(has(&h, "Always allow clients named “TrustedClient”"), "the grant says it is by name");
+    assert!(has(&h, "Always for clients named “TrustedClient” in api"), "the grant says it is by name and where it holds");
     assert!(h.query_by_label_contains("Always for this client").is_none());
     assert!(has(&h, "on session Odulodo"), "the target session is named");
 }
@@ -249,4 +251,14 @@ fn escape_puts_a_settings_field_back_and_enter_saves_it() {
 
 fn command_field<'h>(h: &'h H) -> egui_kittest::Node<'h> {
     h.get_all_by_label("Default command").find(|n| n.accesskit_node().role() == egui::accesskit::Role::TextInput).expect("the text field")
+}
+
+#[test]
+fn a_card_the_engine_keeps_no_grant_for_has_no_always_button() {
+    // `addon_enable` (SEC-76), a paired device, a form's add-on tool: the engine sends no `always`.
+    let mut h = fresh();
+    h.state_mut().ui.consents = vec![card(1, "test-mcp", json!({"id": "some.addon"}))];
+    settle(&mut h);
+    assert!(has(&h, "Allow once"));
+    assert!(h.query_by_label_contains("Always").is_none());
 }

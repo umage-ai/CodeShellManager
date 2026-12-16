@@ -16,7 +16,7 @@ use crate::app::{Action, CsmApp};
 use crate::docs_model::{DocEntry, DocList, LOOKED_FOR, MAX_BYTES, pick, resolve_link};
 use crate::model::{Kind, SessionView};
 use crate::theme::{self, Tokens, space, text};
-use crate::widgets::{self, ButtonKind};
+use crate::widgets::{self, ButtonKind, Elide};
 
 /// How often the tab re-lists the docs (the live reload's period).
 pub const LIST_EVERY_S: f64 = 2.0;
@@ -117,16 +117,26 @@ pub fn tab(ui: &mut Ui, app: &mut CsmApp, s: &SessionView, actions: &mut Vec<Act
     }
 
     // Header: where it is, how big and how old, and what can be done with it.
+    // The size and age keep their room at the right; the path is cut in the middle before them.
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = space::SM;
-        ui.add(egui::Label::new(egui::RichText::new(&entry.rel).font(theme::mono(text::MONO)).color(t.fg)).truncate()).on_hover_text(&entry.path);
-        let age = csm_core::recent_sessions::ago(i64::try_from(entry.modified_ms).ok().filter(|m| *m > 0), i64::try_from(model.now_ms).unwrap_or(i64::MAX));
+        let age =
+            csm_core::recent_sessions::ago(i64::try_from(entry.modified_ms).ok().filter(|m| *m > 0), i64::try_from(model.now_ms).unwrap_or(i64::MAX));
         let meta = if age.is_empty() { size_text(entry.size) } else { format!("{} · {age}", size_text(entry.size)) };
-        ui.label(egui::RichText::new(meta).font(theme::regular(text::CAPTION)).color(t.muted));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let meta_w = (ui.available_width() / 2.0).max(0.0);
+            widgets::fit_text(ui, &meta, theme::regular(text::CAPTION), t.muted, meta_w, Elide::End);
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                widgets::fit_text(ui, &entry.rel, theme::mono(text::MONO), t.fg, ui.available_width(), Elide::Middle).on_hover_text(&entry.path);
+            });
+        });
     });
     let open = |actions: &mut Vec<Action>| actions.push(Action::Tool("open_with", json!({"session_id": sid})));
-    ui.horizontal(|ui| {
-        if widgets::button(ui, ButtonKind::Secondary, Some("braces"), "Open in editor", None).on_hover_text("Open this session's folder in your default editor (Open with)").clicked() {
+    ui.horizontal_wrapped(|ui| {
+        if widgets::button(ui, ButtonKind::Secondary, Some("braces"), "Open in editor", None)
+            .on_hover_text("Open this session's folder in your default editor (Open with)")
+            .clicked()
+        {
             open(actions);
         }
         if widgets::button(ui, ButtonKind::Ghost, Some("copy"), "Copy path", None).on_hover_text(&entry.path).clicked() {

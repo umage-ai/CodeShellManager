@@ -53,6 +53,8 @@ pub const MAX_OPTIONS: usize = 200;
 pub const MAX_KV_ROWS: usize = 500;
 /// Badges on one list item, file or comment.
 pub const MAX_BADGES: usize = 8;
+/// Action buttons on one list item.
+pub const MAX_ITEM_ACTIONS: usize = 3;
 /// Operations in one `screen/patch`.
 pub const MAX_PATCH_OPS: usize = 256;
 /// A node key, in characters.
@@ -305,13 +307,17 @@ pub struct Opt {
     pub label: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ListItem {
     pub key: String,
     pub title: String,
     pub subtitle: String,
     pub icon: String,
     pub badges: Vec<Badge>,
+    /// Buttons only, at most [`MAX_ITEM_ACTIONS`], drawn at the row's right end, so a row's main
+    /// action needs no selection first; a double-click on the row presses the first enabled one.
+    /// They are ordinary nodes: their keys share the tree's key space and count toward its caps.
+    pub actions: Vec<Node>,
 }
 
 /// Who wrote a comment. `agent` gets the agent mark, so a plugin cannot make an agent look like
@@ -396,7 +402,10 @@ pub enum Kind {
     Progress { value: Option<f32>, label: String },
     Comment(Comment),
     Button(Button),
-    TextInput { value: String, placeholder: String, multiline: bool, max_len: usize, submit_label: Option<String>, on_change: bool, reset: bool },
+    /// `secret`: a masked field (a token, a passphrase, an invite code). CSM draws dots, allows no
+    /// copy, never takes a `value` from the plugin, and sends what was typed only once, in the
+    /// `submit` event to the add-on that owns the screen; `multiline` and `on_change` are off.
+    TextInput { value: String, placeholder: String, multiline: bool, max_len: usize, submit_label: Option<String>, on_change: bool, reset: bool, secret: bool },
     Checkbox { label: String, checked: bool },
     Select { options: Vec<Opt>, selected: String },
     Segmented { options: Vec<Opt>, selected: String },
@@ -431,6 +440,7 @@ impl Node {
             Kind::Scroll { child } => vec![&**child],
             Kind::Tabs { child: Some(c), .. } => vec![&**c],
             Kind::Comment(c) => c.actions.iter().collect(),
+            Kind::List { items, .. } => items.iter().flat_map(|i| i.actions.iter()).collect(),
             Kind::Code(c) => c.overlay.threads.iter().map(|t| &*t.child).collect(),
             Kind::Diff(d) => d.overlay.threads.iter().map(|t| &*t.child).collect(),
             _ => Vec::new(),
@@ -444,6 +454,7 @@ impl Node {
             Kind::Scroll { child } => vec![&mut **child],
             Kind::Tabs { child: Some(c), .. } => vec![&mut **c],
             Kind::Comment(c) => c.actions.iter_mut().collect(),
+            Kind::List { items, .. } => items.iter_mut().flat_map(|i| i.actions.iter_mut()).collect(),
             Kind::Code(c) => c.overlay.threads.iter_mut().map(|t| &mut *t.child).collect(),
             Kind::Diff(d) => d.overlay.threads.iter_mut().map(|t| &mut *t.child).collect(),
             _ => Vec::new(),
@@ -570,18 +581,30 @@ pub fn action_policy(addon: &str, tool: &str, params: &Value) -> ActionPolicy {
     match tool {
         // A button opens only its own add-on's screens (SEC-22): another add-on's screen would get
         // a context this add-on chose. Screen instances are opaque ids it cannot prove it owns, so
-        // closing is left to the add-on itself (`screen/close`).
+        // closing is left to the person.
         "screen_open" => match params.get("screen").and_then(Value::as_str).and_then(split_tool_id) {
             Some((owner, _)) if owner == addon => ActionPolicy::Direct,
             _ => ActionPolicy::Refused(format!("a screen button may only open screens of its own add-on (`{addon}.<name>`)")),
         },
-        "screen_close" => ActionPolicy::Refused("a screen button cannot close screens; an add-on closes its own with `screen/close`".into()),
+        "screen_close" => ActionPolicy::Refused("a screen button cannot close screens; the person closes them".into()),
+        // Opening one of its own remotes (an agent the add-on runs) is what a click on that remote
+        // under "Remote…" does, so it runs as the person's click. Another add-on's remote is
+        // refused: its tool would run on this add-on's say-so.
+        "remote_open" => match params.get("addon").and_then(Value::as_str) {
+            Some(owner) if owner == addon => ActionPolicy::Direct,
+            _ => ActionPolicy::Refused(format!("a screen button may only open remotes of its own add-on (`\"addon\": \"{addon}\"`)")),
+        },
+        // Only shows the New session dialog (a folder and a command filled in); nothing starts
+        // until the person confirms there.
+        "session_new_dialog" => ActionPolicy::Direct,
         "session_focus" | "inspector_show" => ActionPolicy::Direct,
         "session_send_text" | "open_url" | "open_with" => ActionPolicy::Confirm,
         t if t.starts_with("addon_") || t.starts_with("plugin_") || t.starts_with("consent_") || t == "settings_set" => {
             ActionPolicy::Refused(format!("`{tool}` manages add-ons or settings; a screen button may not run it"))
         }
-        _ => ActionPolicy::Refused(format!("`{tool}` is not one of the core tools a screen button may run (session_focus, screen_open (own screens), inspector_show, open_url, session_send_text, open_with)")),
+        _ => ActionPolicy::Refused(format!(
+            "`{tool}` is not one of the core tools a screen button may run (session_focus, screen_open (own screens), remote_open (own remotes), session_new_dialog, inspector_show, open_url, session_send_text, open_with)"
+        )),
     }
 }
 
@@ -1057,14 +1080,18 @@ impl<'a> TreeParser<'a> {
             "text_input" => {
                 needs_key = true;
                 let max_len = o.get("max_len").and_then(Value::as_u64).map_or(MAX_INPUT_LEN, |n| (n as usize).clamp(1, MAX_INPUT_LEN));
+                // A secret field never holds a value the plugin sent (the tree is kept, listed and
+                // drawn; a secret must not be), is one line, and sends nothing while typing.
+                let secret = flag(o, "secret", false);
                 Kind::TextInput {
-                    value: plain(o, "value")?.chars().take(max_len).collect(),
+                    value: if secret { String::new() } else { plain(o, "value")?.chars().take(max_len).collect() },
                     placeholder: label(o, "placeholder"),
-                    multiline: flag(o, "multiline", false),
+                    multiline: !secret && flag(o, "multiline", false),
                     max_len,
                     submit_label: o.get("submit_label").and_then(Value::as_str).map(|s| clean_label(s, 40)).filter(|s| !s.is_empty()),
-                    on_change: flag(o, "on_change", false),
+                    on_change: !secret && flag(o, "on_change", false),
                     reset: flag(o, "reset", false),
+                    secret,
                 }
             }
             "checkbox" => {
@@ -1095,7 +1122,14 @@ impl<'a> TreeParser<'a> {
                     if !seen.insert(k.clone()) {
                         return err(format!("two list items have the key `{}`", clean_label(&k, 40)));
                     }
-                    items.push(ListItem { key: k, title: label(m, "title"), subtitle: label(m, "subtitle"), icon: icon_name(m), badges: badges(m.get("badges"))? });
+                    let actions = self.children(m, "actions", depth)?;
+                    if actions.len() > MAX_ITEM_ACTIONS {
+                        return err(format!("a list item has more than {MAX_ITEM_ACTIONS} actions"));
+                    }
+                    if actions.iter().any(|a| !matches!(a.kind, Kind::Button(_))) {
+                        return err("a list item's `actions` must be buttons");
+                    }
+                    items.push(ListItem { key: k, title: label(m, "title"), subtitle: label(m, "subtitle"), icon: icon_name(m), badges: badges(m.get("badges"))?, actions });
                 }
                 Kind::List { items, selected: o.get("selected").and_then(Value::as_str).map(str::to_owned) }
             }
@@ -1218,16 +1252,47 @@ impl EventKind {
 }
 
 /// An event raised by a widget. `key` is the node's key (or a list item's, for `select`).
-#[derive(Debug, Clone, PartialEq)]
+///
+/// A `secret` event (the `submit` of a masked `text_input`) carries what the person typed to the
+/// add-on that owns the screen and nowhere else: its `Debug` form, and [`ScreenEvent::redacted`]
+/// (what CSM keeps of a sent event), show [`REDACTED`] in place of the value, so it never reaches
+/// a log line, a test dump or a crash report.
+#[derive(Clone, PartialEq)]
 pub struct ScreenEvent {
     pub key: String,
     pub kind: EventKind,
     pub value: Value,
+    pub secret: bool,
+}
+
+/// What a secret event's value shows as anywhere but the message to its add-on.
+pub const REDACTED: &str = "<secret>";
+
+impl fmt::Debug for ScreenEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut d = f.debug_struct("ScreenEvent");
+        d.field("key", &self.key).field("kind", &self.kind);
+        if self.secret { d.field("value", &REDACTED) } else { d.field("value", &self.value) };
+        d.field("secret", &self.secret).finish()
+    }
 }
 
 impl ScreenEvent {
     pub fn new(key: impl Into<String>, kind: EventKind, value: Value) -> Self {
-        ScreenEvent { key: key.into(), kind, value }
+        ScreenEvent { key: key.into(), kind, value, secret: false }
+    }
+
+    /// The `submit` of a masked `text_input`: `{"value": text}`, marked secret.
+    pub fn secret_submit(key: impl Into<String>, text: String) -> Self {
+        ScreenEvent { key: key.into(), kind: EventKind::Submit, value: serde_json::json!({ "value": text }), secret: true }
+    }
+
+    /// A copy safe to keep: a secret's value is replaced by [`REDACTED`].
+    pub fn redacted(&self) -> Self {
+        if !self.secret {
+            return self.clone();
+        }
+        ScreenEvent { key: self.key.clone(), kind: self.kind, value: serde_json::json!({ "value": REDACTED }), secret: true }
     }
 
     /// The `params` of the `screen/event` notification. `rev` is the revision the person saw.

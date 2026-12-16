@@ -4,6 +4,8 @@
 use std::path::PathBuf;
 
 use csm_core::models::{AppSettings, SessionStatus, UI_ZOOM_RANGE};
+use csm_core::terminal_font::BUILTIN_FAMILY;
+use csm_services::system_fonts;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -36,11 +38,20 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         t(
             "settings_set",
             "Change a setting…",
-            "Set one setting by key. MCP clients may change only cosmetic settings (theme, fonts, zoom, sidebar layout); everything else is changed in the app.",
+            "Set one setting by key. MCP clients may change only cosmetic settings (theme, fonts, zoom, sidebar layout); everything else is changed in the app. TerminalFontFamily takes an installed family's name (font_list) or \"\" for the built-in font; TerminalSlashedZero takes true, false or null (follow the font). ResumeRemoteControl (default true): a local Claude session that had Remote Control on when it last ran, and where it was not turned off while it ran, starts again with --remote-control.",
             Toolset::App,
             Effects::MUTATES_STATE,
             schema_of::<SetParams>,
             settings_set,
+        ),
+        t(
+            "font_list",
+            "Terminal fonts",
+            "The font families installed on this computer, monospace ones first, for TerminalFontFamily (\"\" is the built-in JetBrains Mono). monospace_only: true leaves the others out; refresh: true reads the font folders again.",
+            Toolset::App,
+            Effects::READ_ONLY,
+            schema_of::<FontListParams>,
+            font_list,
         ),
         t(
             "recently_closed_list",
@@ -63,7 +74,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         t(
             "state_import_wpf",
             "Import from CodeShellManager 0.x…",
-            "Import sessions, groups and settings from CodeShellManager 0.x's state.json (default: its usual location; the file is only read). Imported sessions arrive asleep; existing ones are kept. Its Open with list is not applied: it waits for the person's answer (open_with_pending). App and CLI only.",
+            "Import sessions, groups and settings from CodeShellManager 0.x's state.json (default: its usual location; the file is only read). Imported sessions arrive asleep; existing ones are kept. Its Open with list is not applied: it waits for the person's answer (open_with_pending). From a file other than 0.x's own, its default command and launch commands are taken only with adopt_launch_settings: true; sessions naming a relative or network SSH file are refused. App and CLI only.",
             Toolset::App,
             Effects::MUTATES_STATE,
             schema_of::<ImportParams>,
@@ -81,7 +92,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         t(
             "app_quit",
             "Quit",
-            "Close every session (Claude ones get time to exit cleanly, QuitClaudeConcurrency at a time; see docs/quit.md), save, then signal the app to exit. Sessions restore next time. force: true skips the exit waits (also while a quit is already running).",
+            "Close every session (Claude ones get time to exit cleanly, QuitClaudeConcurrency at a time; see docs/quit.md), save, then signal the app to exit. Sessions restore next time. If the last save fails the app stays open and the call fails saying why; force: true skips the exit waits (also while a quit is already running) and, after a failed save, closes without saving.",
             Toolset::App,
             Effects::MAY_DISCARD_DATA,
             schema_of::<QuitParams>,
@@ -108,7 +119,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         t(
             "grant_list",
             "MCP grants",
-            "Clients allowed to call a tool without asking (\"Always for this client\" on a consent card).",
+            "Clients allowed to call a tool without asking (\"Always\" on a consent card), each in one project: `scope` is the folder of the session the client ran in, or `none`.",
             Toolset::App,
             Effects::READ_ONLY,
             empty_schema,
@@ -117,7 +128,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         t(
             "grant_revoke",
             "Revoke an MCP grant",
-            "Make a client ask again before calling a tool (or, without `tool`, before calling any tool).",
+            "Make a client ask again before calling a tool (or, without `tool`, before calling any tool), in one `scope` or, without it, everywhere.",
             Toolset::App,
             Effects::MUTATES_STATE.union(Effects::IDEMPOTENT),
             schema_of::<RevokeParams>,
@@ -147,7 +158,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
 /// The only settings an MCP client (External or Peer) may change, with no consent card: purely
 /// cosmetic. Everything else (launch commands, clipboard and close behaviour, MCP offers, secrets,
 /// anything added later) is refused for them; the person changes it in the app's Settings.
-const MCP_SETTABLE_KEYS: [&str; 25] = [
+const MCP_SETTABLE_KEYS: [&str; 26] = [
     "Theme",
     "ThemeDark",
     "ThemeLight",
@@ -169,6 +180,7 @@ const MCP_SETTABLE_KEYS: [&str; 25] = [
     "TerminalLineHeight",
     "TerminalPadding",
     "TerminalFontPoints",
+    "TerminalSlashedZero",
     "UiZoomPercent",
     "ShowGitBranch",
     "ShowToastNotifications",
@@ -201,15 +213,18 @@ fn full_settings(s: &AppSettings) -> Result<Value, serde_json::Error> {
         m.entry("OfferMcpToClaude").or_insert(json!(s.offer_mcp_to_claude));
         m.entry("TerminalPadding").or_insert(json!(s.terminal_padding));
         m.entry("TerminalFontPoints").or_insert(json!(s.terminal_font_points));
+        m.entry("TerminalSlashedZero").or_insert(json!(s.terminal_slashed_zero));
         m.entry("ClaudeCommands").or_insert(json!(s.claude_commands));
         m.entry("AllowOsc52Clipboard").or_insert(json!(s.allow_osc52_clipboard));
         m.entry("UiZoomPercent").or_insert(json!(s.ui_zoom_percent));
         m.entry("CloseAction").or_insert(json!(s.close_action));
         m.entry("TrayNoticeShown").or_insert(json!(s.tray_notice_shown));
         m.entry("PassSessionNameToClaude").or_insert(json!(s.pass_session_name_to_claude));
+        m.entry("ResumeRemoteControl").or_insert(json!(s.resume_remote_control));
         m.entry("ClaudeUsageHistory").or_insert(json!(s.claude_usage_history));
         m.entry("CleanClaudeCopies").or_insert(json!(s.clean_claude_copies));
         m.entry("ShiftEnterNewline").or_insert(json!(s.shift_enter_newline));
+        m.entry("OptionAsMeta").or_insert(json!(s.option_as_meta));
         m.entry("Keymap").or_insert(json!(s.keymap));
         m.entry("StartMinimized").or_insert(json!(s.start_minimized));
         m.entry("StartMinimizedToTray").or_insert(json!(s.start_minimized_to_tray));
@@ -220,6 +235,7 @@ fn full_settings(s: &AppSettings) -> Result<Value, serde_json::Error> {
         m.entry("IndexMaxMb").or_insert(json!(s.index_max_mb));
         m.entry("ClaudeUsageRetentionDays").or_insert(json!(s.claude_usage_retention_days));
         m.entry("QuitClaudeConcurrency").or_insert(json!(s.quit_claude_concurrency));
+        m.entry("TerminalScrollbackLines").or_insert(json!(s.terminal_scrollback_lines));
     }
     Ok(v)
 }
@@ -292,7 +308,7 @@ fn settings_set(ctx: &mut Ctx<'_>, params: Value) -> Reply {
     if key == keymap::SETTING_KEY {
         return Err(ToolError::Refused("keyboard shortcuts are changed with keymap_set and keymap_reset (each chord is checked for conflicts)".into()));
     }
-    let Ok(Value::Object(mut m)) = full_settings(&ctx.state.app.settings) else {
+    let Ok(Value::Object(m)) = full_settings(&ctx.state.app.settings) else {
         return Err(ToolError::Failed("could not read the settings".into()));
     };
     if !m.contains_key(&key) {
@@ -301,10 +317,21 @@ fn settings_set(ctx: &mut Ctx<'_>, params: Value) -> Reply {
     if ctx.caller.is_external() && !MCP_SETTABLE_KEYS.contains(&key.as_str()) {
         return Err(ToolError::Refused(format!("`{key}` can only be changed by the person: use Settings in the app")));
     }
-    m.insert(key.clone(), p.value.clone());
+    if key == FONT_FAMILY_KEY {
+        return set_font_family(ctx, &p.value);
+    }
+    apply_setting(ctx, key, p.value)
+}
+
+/// Saves one setting the caller may change (checked by [`settings_set`]), after the checks of its value.
+fn apply_setting(ctx: &mut Ctx<'_>, key: String, value: Value) -> Reply {
+    let Ok(Value::Object(mut m)) = full_settings(&ctx.state.app.settings) else {
+        return Err(ToolError::Failed("could not read the settings".into()));
+    };
+    m.insert(key.clone(), value.clone());
     let updated: AppSettings =
-        serde_json::from_value(Value::Object(m)).map_err(|e| ToolError::InvalidParams(format!("`{key}` cannot be {}: {e}", p.value)))?;
-    if key == "CloseAction" && !close_action_ok(&p.value) {
+        serde_json::from_value(Value::Object(m)).map_err(|e| ToolError::InvalidParams(format!("`{key}` cannot be {value}: {e}")))?;
+    if key == "CloseAction" && !close_action_ok(&value) {
         return Err(ToolError::InvalidParams("CloseAction is Ask, Tray or Quit (or 0, 1, 2)".into()));
     }
     if key == "UiZoomPercent" && !UI_ZOOM_RANGE.contains(&updated.ui_zoom_percent) {
@@ -319,19 +346,125 @@ fn settings_set(ctx: &mut Ctx<'_>, params: Value) -> Reply {
     if key == "QuitClaudeConcurrency" && !csm_core::models::QUIT_CLAUDE_CONCURRENCY_RANGE.contains(&updated.quit_claude_concurrency) {
         return Err(ToolError::InvalidParams("QuitClaudeConcurrency is from 1 (one after another) to 8".into()));
     }
+    if key == "TerminalScrollbackLines" && !csm_core::models::SCROLLBACK_LINES_RANGE.contains(&updated.terminal_scrollback_lines) {
+        return Err(ToolError::InvalidParams("TerminalScrollbackLines is from 500 to 100000 (lines)".into()));
+    }
+    if key == "TerminalSlashedZero" && !(value.is_boolean() || value.is_null()) {
+        return Err(ToolError::InvalidParams("TerminalSlashedZero is true, false, or null (follow the font: on for the built-in one)".into()));
+    }
     ctx.state.app.settings = updated;
     ctx.state.persist();
     // Events reach every IPC client: a secret's value never goes out.
     // Masked as `settings_get` masks it: "(set)", or "" once cleared.
     let shown = if SECRET_KEYS.contains(&key.as_str()) {
-        json!(if p.value.as_str().is_some_and(|x| !x.is_empty()) { "(set)" } else { "" })
+        json!(if value.as_str().is_some_and(|x| !x.is_empty()) { "(set)" } else { "" })
     } else {
-        p.value.clone()
+        value.clone()
     };
     ctx.events.emit(crate::Event::SettingChanged { key: key.clone(), value: shown });
     let restart = matches!(key.as_str(), "UseBundledConPty");
-    let msg = if restart { format!("{key} saved; it takes effect when the app restarts.") } else { format!("{key} saved.") };
-    Ok(ToolOutput::new(msg, json!({"key": key, "value": p.value})))
+    let msg = if restart {
+        format!("{key} saved; it takes effect when the app restarts.")
+    } else if key == "TerminalScrollbackLines" {
+        format!("{key} saved; a session keeps that much from its next start (running ones keep theirs).")
+    } else if key == FONT_FAMILY_KEY {
+        match value.as_str() {
+            Some("") | None => format!("{key} saved: the built-in {BUILTIN_FAMILY}."),
+            Some(f) => format!("{key} saved: {f}."),
+        }
+    } else {
+        format!("{key} saved.")
+    };
+    Ok(ToolOutput::new(msg, json!({"key": key, "value": value})))
+}
+
+const FONT_FAMILY_KEY: &str = "TerminalFontFamily";
+
+/// `TerminalFontFamily`: one installed family's name (saved as the font names it), or `""` (or
+/// the built-in's name) for the built-in font. A family that is not installed is an error that
+/// names close ones. The font folders are read on a worker the first time.
+fn set_font_family(ctx: &mut Ctx<'_>, value: &Value) -> Reply {
+    use csm_core::terminal_font::{FamilyChoice, family_choice, is_legacy_list};
+    let Some(raw) = value.as_str() else {
+        return Err(ToolError::InvalidParams(format!("{FONT_FAMILY_KEY} is a font family's name, or \"\" for the built-in {BUILTIN_FAMILY}")));
+    };
+    if is_legacy_list(raw) {
+        return Err(ToolError::InvalidParams(format!("{FONT_FAMILY_KEY} is one family's name (as font_list lists them), not a CSS list")));
+    }
+    let name = match family_choice(raw) {
+        FamilyChoice::BuiltIn => return apply_setting(ctx, FONT_FAMILY_KEY.to_owned(), json!("")),
+        FamilyChoice::Installed(n) => n,
+    };
+    // Known already: no disk access.
+    if let Some(c) = system_fonts::cached()
+        && let Some(f) = c.find(&name)
+    {
+        return apply_setting(ctx, FONT_FAMILY_KEY.to_owned(), json!(f.name));
+    }
+    // Not scanned yet, or installed since the last scan: read the font folders on a worker.
+    let refresh = system_fonts::cached().is_some();
+    let reply = ctx.park();
+    let engine = ctx.engine.clone();
+    let started = std::thread::Builder::new().name("csm-font-scan".into()).spawn(move || {
+        let catalog = system_fonts::catalog(refresh);
+        engine.post(Box::new(move |ctx| {
+            let r = match catalog.find(&name) {
+                Some(f) => apply_setting(ctx, FONT_FAMILY_KEY.to_owned(), json!(f.name)),
+                None => Err(unknown_family(&catalog, &name)),
+            };
+            if let Some(reply) = reply {
+                reply.send(r);
+            }
+        }));
+    });
+    match started {
+        Ok(_) => Ok(ToolOutput::message("Looking for the font.")),
+        Err(e) => Err(ToolError::Failed(format!("could not start the font scan: {e}"))),
+    }
+}
+
+fn unknown_family(catalog: &system_fonts::Catalog, name: &str) -> ToolError {
+    let like = catalog.suggestions(name, 5);
+    let hint = if like.is_empty() { String::new() } else { format!(" (installed: {})", like.join(", ")) };
+    ToolError::NotFound(format!(
+        "no font family `{name}` is installed on this computer{hint}; font_list lists them, and \"\" is the built-in {BUILTIN_FAMILY}"
+    ))
+}
+
+#[derive(Deserialize, schemars::JsonSchema, Default)]
+#[serde(default, deny_unknown_fields)]
+struct FontListParams {
+    /// Only monospace families (the ones a terminal draws well).
+    monospace_only: bool,
+    /// Read the font folders again (a font installed since the last look).
+    refresh: bool,
+}
+
+/// The installed font families for `TerminalFontFamily`, monospace ones first. The font folders
+/// are read on a worker (once per run, again with `refresh`).
+fn font_list(ctx: &mut Ctx<'_>, params: Value) -> Reply {
+    let p: FontListParams = if params.is_null() { FontListParams::default() } else { parse_params(params)? };
+    let Some(reply) = ctx.park() else { return Ok(ToolOutput::message("No answer channel.")) };
+    let started = std::thread::Builder::new().name("csm-font-list".into()).spawn(move || {
+        let catalog = system_fonts::catalog(p.refresh);
+        reply.send(Ok(font_list_output(&catalog, p.monospace_only)));
+    });
+    match started {
+        Ok(_) => Ok(ToolOutput::message("Looking.")),
+        Err(e) => Err(ToolError::Failed(format!("could not start the font scan: {e}"))),
+    }
+}
+
+fn font_list_output(catalog: &system_fonts::Catalog, monospace_only: bool) -> ToolOutput {
+    let families: Vec<Value> =
+        catalog.families.iter().filter(|f| !monospace_only || f.monospace).map(|f| json!({"name": f.name, "monospace": f.monospace})).collect();
+    let mono = catalog.families.iter().filter(|f| f.monospace).count();
+    let msg = if monospace_only {
+        format!("{} monospace font families, and the built-in {BUILTIN_FAMILY}.", families.len())
+    } else {
+        format!("{} font families ({mono} monospace), and the built-in {BUILTIN_FAMILY}.", families.len())
+    };
+    ToolOutput::new(msg, json!({"builtin": BUILTIN_FAMILY, "families": families}))
 }
 
 /// A value `CloseAction` takes: its name or its number (the enum reads anything else as Ask).
@@ -392,6 +525,9 @@ fn recently_closed_list(ctx: &mut Ctx<'_>, _p: Value) -> Reply {
 struct ImportParams {
     /// Path to the WPF app's state.json. Default: %AppData%\CodeShellManager\state.json.
     path: Option<String>,
+    /// Take the file's DefaultCommand and LaunchCommands even though `path` is not 0.x's own
+    /// state file (they decide what runs). Always taken from the default location.
+    adopt_launch_settings: bool,
 }
 
 /// A state file bigger than this is not a CodeShellManager state file.
@@ -465,6 +601,7 @@ fn state_import_beta(ctx: &mut Ctx<'_>, params: Value) -> Reply {
         engine.post(Box::new(move |ctx| {
             let r = match result {
                 Err(msg) => Err(ToolError::Failed(msg)),
+                Ok(imported) if let Some(why) = super::backup::refuse_unsafe_sessions(&imported.sessions) => Err(ToolError::Refused(why)),
                 Ok(mut imported) => {
                     let (sessions, groups) = merge_sessions(ctx, &mut imported);
                     ctx.state.rt.beta_offer = None;
@@ -497,10 +634,14 @@ fn state_import_wpf(ctx: &mut Ctx<'_>, params: Value) -> Reply {
         return Err(refused_for_mcp());
     }
     let p: ImportParams = parse_params(params)?;
+    let default = crate::persist::wpf_state_path();
     let path = match p.path.filter(|s| !s.trim().is_empty()) {
         Some(s) => PathBuf::from(s.trim()),
-        None => crate::persist::wpf_state_path().ok_or_else(|| ToolError::NotFound("no default location on this platform; pass `path`".into()))?,
+        None => default.clone().ok_or_else(|| ToolError::NotFound("no default location on this platform; pass `path`".into()))?,
     };
+    // Another file than 0.x's own (any file someone was handed) gives its launch settings only
+    // when asked, as a `.csm` backup does (SEC-87).
+    let take_launch = p.adopt_launch_settings || default.as_deref() == Some(path.as_path());
     let reply = ctx.park();
     let engine = ctx.engine.clone();
     let worker = move || {
@@ -508,7 +649,9 @@ fn state_import_wpf(ctx: &mut Ctx<'_>, params: Value) -> Reply {
         engine.post(Box::new(move |ctx| {
             let r = match result {
                 Err(msg) => Err(ToolError::Failed(msg)),
-                Ok(read) => Ok(merge(ctx, read)),
+                // The same check a `.csm` backup gets: SSH files must be absolute local paths.
+                Ok(read) if let Some(why) = super::backup::refuse_unsafe_sessions(&read.state.sessions) => Err(ToolError::Refused(why)),
+                Ok(read) => Ok(merge(ctx, read, take_launch)),
             };
             crate::lifecycle::after_step(ctx.state, ctx.engine);
             if let Some(reply) = reply {
@@ -548,13 +691,24 @@ fn merge_sessions(ctx: &mut Ctx<'_>, imported: &mut csm_core::models::AppState) 
     (sessions, groups)
 }
 
+/// Puts our default command and launch commands back over the mapped ones (they were not asked
+/// for). True when the file had different ones.
+fn keep_launch_settings(mapped: &mut csm_core::wpf_settings::WpfSettingsImport, ours: &csm_core::models::AppSettings) -> bool {
+    let differs = mapped.settings.default_command != ours.default_command || mapped.settings.launch_commands != ours.launch_commands;
+    mapped.settings.default_command.clone_from(&ours.default_command);
+    mapped.settings.launch_commands.clone_from(&ours.launch_commands);
+    mapped.changed.retain(|k| !matches!(*k, "DefaultCommand" | "LaunchCommands"));
+    differs
+}
+
 /// Adds the imported groups and sessions that are not here yet (by id; sessions arrive asleep),
 /// takes the 0.x settings that map onto ours, and offers its Open with list for consent.
-fn merge(ctx: &mut Ctx<'_>, read: WpfRead) -> ToolOutput {
+fn merge(ctx: &mut Ctx<'_>, read: WpfRead, take_launch: bool) -> ToolOutput {
     let WpfRead { state: mut imported, settings, open_with } = read;
     let (sessions, groups) = merge_sessions(ctx, &mut imported);
     // Settings: value by value; anything unusable is skipped and logged, never fatal.
-    let mapped = csm_core::wpf_settings::map(&settings, &ctx.state.app.settings);
+    let mut mapped = csm_core::wpf_settings::map(&settings, &ctx.state.app.settings);
+    let launch_kept = !take_launch && keep_launch_settings(&mut mapped, &ctx.state.app.settings);
     for line in &mapped.skipped {
         log::warn!("import 0.x settings: {line}");
     }
@@ -574,6 +728,9 @@ fn merge(ctx: &mut Ctx<'_>, read: WpfRead) -> ToolOutput {
         msg.push_str(&format!(", and {} settings", mapped.changed.len()));
     }
     msg.push('.');
+    if launch_kept {
+        msg.push_str(" Its default command and launch commands were not taken (adopt_launch_settings: true takes them).");
+    }
     if offered > 0 {
         msg.push_str(&format!(" {offered} editors from CodeShellManager 0.x are waiting for your OK."));
     }
@@ -584,6 +741,7 @@ fn merge(ctx: &mut Ctx<'_>, read: WpfRead) -> ToolOutput {
             "groups": groups,
             "settings": {"changed": mapped.changed, "skipped": mapped.skipped},
             "open_with_pending": offered,
+            "launch_settings_adopted": !launch_kept,
             "launch_commands": ctx.state.app.settings.launch_commands,
         }),
     )
@@ -593,7 +751,8 @@ fn merge(ctx: &mut Ctx<'_>, read: WpfRead) -> ToolOutput {
 #[serde(default, deny_unknown_fields)]
 struct QuitParams {
     /// Stop waiting for sessions to exit on their own: everything still running is stopped now.
-    /// Also works while a quit is already running (the shutdown board's "Force close now").
+    /// Also works while a quit is already running (the shutdown board's "Force close now"). When
+    /// the quit's last save failed (the app stays open, saying why), it closes without saving.
     force: bool,
 }
 
@@ -619,7 +778,7 @@ fn notification_test(ctx: &mut Ctx<'_>, _p: Value) -> Reply {
 }
 
 fn grant_list(ctx: &mut Ctx<'_>, _p: Value) -> Reply {
-    let list: Vec<Value> = ctx.state.app.mcp_grants.iter().map(|g| json!({"client": g.client, "tool": g.tool})).collect();
+    let list: Vec<Value> = ctx.state.app.mcp_grants.iter().map(|g| json!({"client": g.client, "tool": g.tool, "scope": g.scope})).collect();
     Ok(ToolOutput::new(format!("{} grants", list.len()), json!(list)))
 }
 
@@ -631,12 +790,18 @@ struct RevokeParams {
     /// One tool id; omit to revoke every grant this client has.
     #[serde(default)]
     tool: Option<String>,
+    /// One scope (a project folder key, or `none`), as `grant_list` shows it; omit for every scope.
+    #[serde(default)]
+    scope: Option<String>,
 }
 
 fn grant_revoke(ctx: &mut Ctx<'_>, params: Value) -> Reply {
     let p: RevokeParams = parse_params(params)?;
     let before = ctx.state.app.mcp_grants.len();
-    ctx.state.app.mcp_grants.retain(|g| !(g.client == p.client && p.tool.as_ref().is_none_or(|t| &g.tool == t)));
+    ctx.state
+        .app
+        .mcp_grants
+        .retain(|g| !(g.client == p.client && p.tool.as_ref().is_none_or(|t| &g.tool == t) && p.scope.as_ref().is_none_or(|s| &g.scope == s)));
     let removed = before - ctx.state.app.mcp_grants.len();
     if removed > 0 {
         ctx.state.persist();

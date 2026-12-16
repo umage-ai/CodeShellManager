@@ -1,0 +1,64 @@
+# Tutorial add-on: a colour theme (docs/build-an-addon.md, steps 3 and 4).
+#
+# Copy this folder to <config dir>/addons/tutorial-theme/, press Reload in Settings > Add-ons,
+# then Enable, and pick "Harbour" under Settings > Appearance > Dark theme. While it is enabled,
+# saving a change to the [[theme]] tables recolours the window within about a second.
+
+[addon]
+id = "tutorial-theme"
+name = "Harbour theme (tutorial)"
+version = "0.1.0"
+description = "A dark blue-grey theme with soft corners."
+api = 1
+kind = "pack"
+author = "CodeShellManager tutorial"
+
+[[theme]]
+id = "harbour"
+name = "Harbour"
+base = "dark"
+description = "Blue-grey surfaces, soft corners."
+
+# The 26 palette slots. A slot left out is Catppuccin Mocha's.
+[theme.colors]
+rosewater = "#fde2e4"
+flamingo = "#fbcfe8"
+pink = "#f9a8d4"
+mauve = "#c4b5fd"
+red = "#f87171"
+maroon = "#fca5a5"
+peach = "#fdba74"
+yellow = "#fde68a"
+green = "#86efac"
+teal = "#5eead4"
+sky = "#7dd3fc"
+sapphire = "#38bdf8"
+blue = "#6cb6ff"
+lavender = "#a5b4fc"
+text = "#dde6f0"
+subtext1 = "#bfcad8"
+subtext0 = "#a9b6c7"
+overlay2 = "#8090a6"
+overlay1 = "#6b7a91"
+overlay0 = "#56657c"
+surface2 = "#3a485e"
+surface1 = "#2e3b4f"
+surface0 = "#243041"
+base = "#1b2430"
+mantle = "#161d27"
+crust = "#11171f"
+
+# Optional: only the terminal colours you want to differ from what the palette gives.
+[theme.terminal]
+cursor = "#6cb6ff"
+
+# Optional: how the window draws.
+[theme.style]
+corners = "soft"
+
+# Step 4: a palette command that switches to this theme.
+[[command]]
+id = "use"
+title = "Use the Harbour theme"
+tool = "theme_set"
+params = { mode = "dark", dark = "tutorial-theme.harbour" }

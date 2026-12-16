@@ -5,12 +5,14 @@
 use egui::{Align2, CornerRadius, Id, Key, Modifiers, Order, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 use serde_json::json;
 
+use csm_core::models::Os;
 use csm_core::keymap::Keymap;
 use csm_core::session_sort::SortField;
 
 use crate::app::{Action, ConfirmState, CsmApp, Menu, consume_exact};
 use crate::icons;
 use crate::menu_nav::{self, Keys, Nav, Row};
+use crate::focus::Dir;
 use crate::model::{GridPreset, GroupMode, LayoutMode, Scope, Status, UiModel};
 use crate::theme::{self, Tokens, alpha, icon, radius, size, space, text};
 use crate::widgets;
@@ -81,7 +83,7 @@ fn hinted(icon: &'static str, label: impl Into<String>, hint: &str, action: Acti
 
 /// The first chord of an action in the keyboard map, as a menu hint ("" when it has none).
 fn chord_hint(keys: &Keymap, id: &str) -> String {
-    keys.label(id).unwrap_or_default()
+    keys.label(id).map(|l| crate::keys::os_label(&l).into_owned()).unwrap_or_default()
 }
 
 fn tool(id: &'static str, params: serde_json::Value) -> Action {
@@ -118,6 +120,19 @@ pub const NEW_WORKTREE: &str = "New worktree from this branch…";
 /// A session whose folder is on this machine (local or WSL): Open folder, Open with and a shell there apply.
 fn is_local(s: &crate::model::SessionView) -> bool {
     s.kind != crate::model::Kind::Ssh
+}
+
+/// An awake SSH session's Reconnect now (`session_reconnect`: at once, also after a network
+/// change), and Stop retrying while it reconnects by itself (`session_reconnect_stop`).
+fn reconnect_entries(s: &crate::model::SessionView, sid: &serde_json::Value) -> Vec<Entry> {
+    if s.kind != crate::model::Kind::Ssh || s.status == Status::Asleep {
+        return Vec::new();
+    }
+    let mut v = vec![hinted("restart", "Reconnect now", "a fresh connection", tool("session_reconnect", sid.clone()))];
+    if s.reconnect.is_some() {
+        v.push(item("x", "Stop retrying", tool("session_reconnect_stop", sid.clone())));
+    }
+    v
 }
 
 /// A session whose folder git can read (local or WSL, on a branch): the worktree items apply.
@@ -279,9 +294,33 @@ fn demo_status(session: &str) -> Entry {
     }
 }
 
+/// The shell "Open a shell here" starts, and the name shown beside it.
+struct ShellHere {
+    command: String,
+    hint: String,
+}
+
+/// `pwsh` on Windows; elsewhere the user's login shell (`$SHELL` if absolute, else `/bin/sh`,
+/// as the launcher does). Pure: the caller passes the OS and the environment value.
+fn shell_for(os: Os, shell_env: Option<&str>) -> ShellHere {
+    if os == Os::Windows {
+        return ShellHere { command: "pwsh".into(), hint: "pwsh".into() };
+    }
+    let command = shell_env.filter(|v| v.starts_with('/')).unwrap_or("/bin/sh").to_owned();
+    let hint = command.rsplit('/').find(|p| !p.is_empty()).unwrap_or("sh").to_owned();
+    ShellHere { command, hint }
+}
+
+/// [`shell_for`] for this machine, resolved once (the environment is not read per menu).
+fn shell_here() -> &'static ShellHere {
+    static SHELL: std::sync::OnceLock<ShellHere> = std::sync::OnceLock::new();
+    SHELL.get_or_init(|| shell_for(Os::current(), std::env::var("SHELL").ok().as_deref()))
+}
+
 pub fn pane_menu(model: &UiModel, id: &str, keys: &Keymap) -> Vec<Entry> {
     let Some(s) = model.session(id) else { return vec![] };
     let sid = json!({"session_id": id});
+    let shell = shell_here();
     let scope = model.pane_scope().key();
     let insp = |tab: &str| tool("inspector_show", json!({"tab": tab}));
     let mut v = vec![
@@ -297,7 +336,7 @@ pub fn pane_menu(model: &UiModel, id: &str, keys: &Keymap) -> Vec<Entry> {
         v.extend([
             item("folder", "Open folder", tool("open_folder", sid.clone())),
             open_with(s),
-            hinted("terminal", "Open a shell here", "pwsh", tool("session_new", json!({"folder": s.folder, "command": "pwsh", "group": s.group}))),
+            hinted("terminal", "Open a shell here", &shell.hint, tool("session_new", json!({"folder": s.folder, "command": shell.command.as_str(), "group": s.group}))),
             item("copy", "Copy path", Action::CopyText(s.folder.clone())),
         ]);
     } else {
@@ -315,6 +354,7 @@ pub fn pane_menu(model: &UiModel, id: &str, keys: &Keymap) -> Vec<Entry> {
         hinted("moon", "Sleep", "keeps it in the sidebar", tool("session_sleep", sid.clone())),
         demo_status(id),
     ]);
+    v.extend(reconnect_entries(s, &sid));
     if s.accent_overridden {
         v.push(item("palette", "Reset accent colour", tool("session_accent_reset", sid.clone())));
     }
@@ -342,11 +382,6 @@ pub fn pane_menu(model: &UiModel, id: &str, keys: &Keymap) -> Vec<Entry> {
     if !torn {
         v.push(item("tear", "Move to a new window", tool("pane_tear_off", pane.clone())));
     }
-    if lay.mode == crate::model::LayoutMode::Side {
-        let pinned = lay.pinned.iter().any(|p| p == id);
-        let (label, tid) = if pinned { ("Unpin from Side by side", "layout_unpin") } else { ("Pin to Side by side", "layout_pin") };
-        v.push(item("pin", label, tool(tid, pane.clone())));
-    }
     if let Some(run) = s.default_run() {
         if run.state == crate::model::RunState::Running {
             v.push(hinted("monitor", format!("Running: show {}", run.label), &chord_hint(keys, "run_start"), tool("run_start", sid.clone())));
@@ -369,8 +404,6 @@ pub fn row_menu(model: &UiModel, id: &str, targets: &[String], keys: &Keymap) ->
     }
     let Some(s) = model.session(id) else { return vec![] };
     let sid = json!({"session_id": id});
-    let scope = model.pane_scope();
-    let pinned = model.layout(&scope).pinned.iter().any(|p| p == id);
     let mut groups: Vec<Entry> = model
         .groups
         .iter()
@@ -384,11 +417,6 @@ pub fn row_menu(model: &UiModel, id: &str, targets: &[String], keys: &Keymap) ->
     let mut v = vec![
         Entry::Head(s.name.clone()),
         item("focus", if s.status.is_live() { "Focus" } else { "Wake and focus" }, tool("session_focus", sid.clone())),
-        item(
-            "pin",
-            if pinned { "Unpin from Side by side" } else { "Pin to Side by side" },
-            tool(if pinned { "layout_unpin" } else { "layout_pin" }, json!({"session_id": id, "group": scope.key()})),
-        ),
         hinted("tag", "Rename", &chord_hint(keys, "session_rename"), Action::StartRename(id.to_string())),
         item("pencil", "Edit session…", Action::EditSession(id.to_string())),
         Entry::Sub { icon: "layers", label: "Move to group".into(), items: groups },
@@ -411,6 +439,7 @@ pub fn row_menu(model: &UiModel, id: &str, targets: &[String], keys: &Keymap) ->
     v.push(demo_status(id));
     v.push(Entry::Sep);
     v.push(item("restart", "Restart", tool("session_restart", sid.clone())));
+    v.extend(reconnect_entries(s, &sid));
     if s.status.is_live() {
         v.push(item("moon", "Sleep", tool("session_sleep", sid.clone())));
     } else {
@@ -833,6 +862,21 @@ fn listing(app: &CsmApp, menu: &Menu) -> Option<Listing> {
     let (id, at, entries) = match menu {
         Menu::Pane { session, at } => {
             let mut e = with_demo(pane_menu(model, session, keys), demo);
+            // Move left / right / up / down: each way a pane lies next to this one (the panes as
+            // drawn), before the window bar's block.
+            let moves: Vec<Entry> = [
+                (Dir::Left, "chevL", "Move left", "ui.pane_move_left"),
+                (Dir::Right, "chevR", "Move right", "ui.pane_move_right"),
+                (Dir::Up, "chevU", "Move up", "ui.pane_move_up"),
+                (Dir::Down, "chevD", "Move down", "ui.pane_move_down"),
+            ]
+            .into_iter()
+            .filter_map(|(dir, icon, label, key)| crate::screens::panes::move_action(app, session, dir).map(|a| hinted(icon, label, &chord_hint(keys, key), a)))
+            .collect();
+            if !moves.is_empty() {
+                let at = e.iter().position(|x| matches!(x, Entry::Item { icon: "min" | "dock" | "float", .. })).unwrap_or(e.len());
+                e.splice(at..at, moves);
+            }
             if let Some(sub) = model.session(session).and_then(|s| claude_commands_entry(s, &claude_commands(app))) {
                 // At the end of the first block, before the Session section.
                 let idx = e.iter().position(|x| matches!(x, Entry::Head(h) if h == "Session")).map_or(e.len(), |i| i.saturating_sub(1));
@@ -871,7 +915,34 @@ fn listing(app: &CsmApp, menu: &Menu) -> Option<Listing> {
 }
 
 /// The main menu's areas, in the order they are drawn.
-pub const MAIN_AREAS: [&str; 8] = ["Session", "View / Layout", "Groups", "Run", "Git", "Add-ons", "Settings", "Help"];
+pub const MAIN_AREAS: [&str; 9] = ["Session", "View / Layout", "Groups", "Run", "Git", "Add-ons", "Remote", "Settings", "Help"];
+
+/// The main menu's Remote area: a remote window onto each paired computer, most recently used
+/// first, then "Connect to another…" (the pairing dialog). Empty in a remote window, which opens
+/// no windows of its own.
+pub fn remote_entries(app: &CsmApp) -> Vec<Entry> {
+    if app.remote.is_some() {
+        return Vec::new();
+    }
+    let mut out: Vec<Entry> = crate::remote_window::by_recent(&app.ui.paired)
+        .into_iter()
+        .map(|h| {
+            let hint = if h.address.is_empty() { None } else { Some(h.address.clone()) };
+            Entry::Item {
+                icon: "blank",
+                label: h.name.clone(),
+                hint,
+                danger: false,
+                action: Action::ConnectRemoteOpen { host_id: h.host_id, name: h.name },
+            }
+        })
+        .collect();
+    if !out.is_empty() {
+        out.push(Entry::Sep);
+    }
+    out.push(item("blank", "Connect to another…", Action::OpenConnectRemote));
+    out
+}
 
 /// The main menu's area for a tool, by its toolset. Board tasks and the layout tools are the
 /// view's; notes, search and the sessions themselves are the session's.
@@ -916,6 +987,9 @@ pub fn main_entries(app: &CsmApp) -> Vec<Entry> {
         action,
     };
     put("Settings", own("Settings…", &chord_hint(keys, "ui.settings"), Action::OpenSettings));
+    for e in remote_entries(app) {
+        put("Remote", e);
+    }
     put("Help", own("Keyboard shortcuts…", &chord_hint(keys, "ui.help"), Action::ShowHelp));
     put("Help", own("Command palette…", &chord_hint(keys, "ui.palette"), Action::OpenPalette));
     let scope = model.pane_scope().key();
@@ -950,8 +1024,11 @@ pub fn main_entries(app: &CsmApp) -> Vec<Entry> {
         if items.is_empty() {
             continue;
         }
-        // Each area reads alphabetically, so a row is found by its name.
-        items.sort_by(|a, b| sort_label(a).cmp(sort_label(b)));
+        // Each area reads alphabetically, so a row is found by its name. Remote keeps its own order:
+        // the most recently used computer first, the way to pair another last.
+        if *name != "Remote" {
+            items.sort_by(|a, b| sort_label(a).cmp(sort_label(b)));
+        }
         out.push(Entry::Sub { icon: "blank", label: (*name).to_string(), items });
     }
     out
@@ -1448,5 +1525,19 @@ mod key_tests {
         assert!(!left.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Backspace, .. })));
         assert!(left.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Escape, .. })), "Escape goes on");
         assert!(left.iter().any(|e| matches!(e, egui::Event::Key { key: Key::F5, .. })), "a chord carrying the command key goes on");
+    }
+
+    #[test]
+    fn the_shell_here_follows_the_os_and_login_shell() {
+        let w = shell_for(Os::Windows, Some("/bin/zsh"));
+        assert_eq!((w.command.as_str(), w.hint.as_str()), ("pwsh", "pwsh"));
+        let z = shell_for(Os::MacOs, Some("/bin/zsh"));
+        assert_eq!((z.command.as_str(), z.hint.as_str()), ("/bin/zsh", "zsh"));
+        let b = shell_for(Os::Linux, Some("/usr/bin/fish"));
+        assert_eq!((b.command.as_str(), b.hint.as_str()), ("/usr/bin/fish", "fish"));
+        for env in [None, Some("zsh"), Some("")] {
+            let d = shell_for(Os::Linux, env);
+            assert_eq!((d.command.as_str(), d.hint.as_str()), ("/bin/sh", "sh"));
+        }
     }
 }

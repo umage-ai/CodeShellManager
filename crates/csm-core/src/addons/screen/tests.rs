@@ -369,6 +369,99 @@ fn events_become_notification_params() {
 }
 
 #[test]
+fn a_secret_input_never_holds_a_value_and_sends_only_on_submit() {
+    let t = ok(json!({"type": "column", "children": [
+        {"type": "text_input", "key": "token", "secret": true, "value": "sk-ant-oat01-PLUGINSENT", "placeholder": "Claude token",
+         "multiline": true, "on_change": true, "max_len": 200, "submit_label": "Set token", "reset": true},
+        {"type": "text_input", "key": "plain", "value": "visible"}
+    ]}));
+    let Some(Node { kind: Kind::TextInput { value, placeholder, multiline, on_change, secret, max_len, submit_label, reset }, .. }) = t.find("token") else { panic!() };
+    assert!(*secret);
+    assert_eq!(value, "", "a plugin cannot put a secret into the tree");
+    assert!(!*multiline && !*on_change, "one line, nothing sent while typing");
+    assert_eq!((placeholder.as_str(), *max_len, submit_label.as_deref(), *reset), ("Claude token", 200, Some("Set token"), true));
+    assert!(!format!("{t:?}").contains("PLUGINSENT"), "not kept anywhere in the tree");
+    let Some(Node { kind: Kind::TextInput { value, secret, .. }, .. }) = t.find("plain") else { panic!() };
+    assert_eq!((value.as_str(), *secret), ("visible", false), "secret is off by default");
+    // A secret of the wrong type is not a secret, like any other flag.
+    let t = ok(json!({"type": "text_input", "key": "x", "secret": "yes", "value": "v"}));
+    assert!(matches!(&t.root.kind, Kind::TextInput { secret: false, .. }));
+}
+
+#[test]
+fn a_secret_event_reaches_its_add_on_and_shows_nowhere_else() {
+    let e = ScreenEvent::secret_submit("token", "sk-ant-oat01-TYPED".to_owned());
+    assert_eq!((e.kind, e.secret), (EventKind::Submit, true));
+    // The message to the add-on that owns the screen carries it...
+    assert_eq!(e.params("i1", 3)["value"], json!({"value": "sk-ant-oat01-TYPED"}));
+    // ...and nothing else does: not its Debug form (log lines, test dumps, crash reports)...
+    let dbg = format!("{e:?}");
+    assert!(!dbg.contains("TYPED") && dbg.contains(REDACTED), "{dbg}");
+    // ...nor the copy CSM keeps of what it sent.
+    let kept = e.redacted();
+    assert!(!kept.params("i1", 3).to_string().contains("TYPED"));
+    assert_eq!(kept.value, json!({"value": REDACTED}));
+    // An ordinary event is kept and shown as it is.
+    let plain = ScreenEvent::new("name", EventKind::Submit, json!({"value": "Ada"}));
+    assert_eq!(plain.redacted(), plain);
+    assert!(format!("{plain:?}").contains("Ada"));
+}
+
+#[test]
+fn buttons_may_open_their_own_remotes_and_the_new_session_dialog() {
+    let open = |params: Value| action_policy(ADDON, "remote_open", &params);
+    assert_eq!(open(json!({"addon": ADDON, "remote_id": "agent:proj-3"})), ActionPolicy::Direct, "its own remote runs as the click");
+    for bad in [json!({"addon": "other", "remote_id": "x"}), json!({"remote_id": "x"}), json!({"addon": 5}), json!({"addon": ""}), json!({})] {
+        assert!(matches!(open(bad.clone()), ActionPolicy::Refused(_)), "{bad}");
+    }
+    // Only shows the dialog (with a folder and a command filled in): nothing starts.
+    assert_eq!(action_policy(ADDON, "session_new_dialog", &json!({"command": "claude setup-token"})), ActionPolicy::Direct);
+    // Starting a session from a button is still refused.
+    for t in ["session_new", "session_reconnect", "remote_list"] {
+        assert!(matches!(action_policy(ADDON, t, &json!({})), ActionPolicy::Refused(_)), "{t}");
+    }
+    let t = ok(json!({"type": "button", "label": "Open", "action": {"tool": "remote_open", "params": {"addon": "other", "remote_id": "a"}}}));
+    let Kind::Button(b) = &t.root.kind else { panic!() };
+    let Bind::Action(a) = &b.bind else { panic!() };
+    assert!(matches!(&a.policy, ActionPolicy::Refused(r) if r.contains("own add-on")), "{:?}", a.policy);
+}
+
+/// `screens` 2: a list item's `actions` are buttons with the usual policy, their keys are the
+/// tree's, and they count as nodes; anything else there refuses the tree.
+#[test]
+fn list_items_carry_action_buttons() {
+    let list = |actions: Value| json!({"type": "list", "key": "agents", "items": [{"key": "a1", "title": "One", "actions": actions}, {"key": "a2", "title": "Two"}]});
+    let t = ok(list(json!([
+        {"type": "button", "label": "Open", "action": {"tool": "remote_open", "params": {"addon": ADDON, "remote_id": "a1"}}},
+        {"type": "button", "key": "start:a1", "label": "Start", "event": true},
+        {"type": "button", "label": "Quit", "action": {"tool": "app_quit"}}
+    ])));
+    let Kind::List { items, .. } = &t.root.kind else { panic!() };
+    assert_eq!(items[0].actions.len(), 3);
+    assert!(items[1].actions.is_empty(), "actions are optional");
+    let policy = |i: usize| match &items[0].actions[i].kind {
+        Kind::Button(Button { bind: Bind::Action(a), .. }) => a.policy.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(policy(0), ActionPolicy::Direct, "its own remote");
+    assert!(matches!(policy(2), ActionPolicy::Refused(_)), "the usual button rules apply");
+    assert_eq!(t.nodes, 4, "the list and its three buttons");
+    assert!(t.find("start:a1").is_some(), "an action's key is found like any node's");
+    assert_eq!(t.root.children().len(), 3);
+
+    assert!(refused(list(json!([{"type": "text", "text": "no"}]))).contains("must be buttons"));
+    let four = json!([{"type": "button", "label": "1"}, {"type": "button", "label": "2"}, {"type": "button", "label": "3"}, {"type": "button", "label": "4"}]);
+    assert!(refused(list(four)).contains("more than 3 actions"));
+    assert!(refused(list(json!([{"type": "button", "label": "Start", "event": true}]))).contains("needs a `key`"), "an event button needs a key");
+    assert!(refused(list(json!([{"type": "button", "key": "agents", "label": "Dup", "event": true}]))).contains("two nodes"), "keys are unique across the tree");
+    assert!(refused(list(json!({"type": "button"}))).contains("must be an array"));
+    // A patch may replace an action button by its key.
+    let t2 = t.apply_patch(&json!({"rev": 2, "base": 1, "ops": [{"op": "replace", "key": "start:a1", "node": {"type": "button", "key": "start:a1", "label": "Starting", "disabled": true, "event": true}}]}), ADDON).unwrap();
+    let Some(Node { kind: Kind::Button(b), .. }) = t2.find("start:a1") else { panic!() };
+    assert!(b.disabled && b.label == "Starting");
+}
+
+#[test]
 fn the_render_rate_gate_lets_thirty_a_second_through() {
     let mut g = RateGate::new();
     assert!(g.admit(1_000));

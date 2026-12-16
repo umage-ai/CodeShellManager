@@ -72,8 +72,8 @@ pub enum Status {
     Exited,
 }
 
-/// One session, as every surface shows it. Mirrors `csm_engine::SessionView` minus the look and
-/// the subagent report (see the crate docs).
+/// One session, as every surface shows it. Mirrors `csm_engine::SessionView` minus the look (see
+/// the crate docs).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionView {
     pub id: String,
@@ -131,6 +131,79 @@ pub struct SessionView {
     pub open_with: Vec<OpenWithTarget>,
     pub subagents_running: usize,
     pub subagents_total: usize,
+    /// The subagents and workflow runs the Board lists under the session's card. Absent from older
+    /// servers and when there are none; a report this build cannot read is dropped (the counts
+    /// above still hold), never a reason to refuse the snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient_report")]
+    pub subagents: Option<SubagentsReport>,
+}
+
+/// A report that does not read (a newer server's shape) is `None`, not an error.
+fn lenient_report<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<SubagentsReport>, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(v).ok())
+}
+
+/// A Claude session's subagents and dynamic workflow runs. Mirrors
+/// `csm_core::subagents::SubagentsReport` (the same JSON).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SubagentsReport {
+    pub agents: Vec<Subagent>,
+    pub runs: Vec<WorkflowRun>,
+    pub omitted: usize,
+    pub running: usize,
+    pub stale: usize,
+    pub done: usize,
+    pub total_tokens: u64,
+    pub total_cost_usd: f64,
+}
+
+/// One subagent. Mirrors `csm_core::subagents::Subagent`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Subagent {
+    pub id: String,
+    pub label: String,
+    pub kind: String,
+    pub model: Option<String>,
+    pub run: Option<String>,
+    pub phase: Option<String>,
+    pub state: AgentState,
+    pub started_ms: Option<i64>,
+    pub last_ms: Option<i64>,
+    pub requests: u64,
+    pub tokens: u64,
+    pub cost_usd: Option<f64>,
+}
+
+/// Where a subagent is. Mirrors `csm_core::subagents::AgentState`; a state this build does not
+/// know reads as `stale` (shown idle).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentState {
+    Running,
+    Done,
+    #[serde(other)]
+    Stale,
+}
+
+/// One phase of a workflow run. Mirrors `csm_core::subagents::PhaseProgress`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhaseProgress {
+    pub name: String,
+    pub done: usize,
+    pub total: usize,
+    pub running: usize,
+}
+
+/// A dynamic workflow run. Mirrors `csm_core::subagents::WorkflowRun`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkflowRun {
+    pub id: String,
+    pub phases: Vec<PhaseProgress>,
+    pub done: usize,
+    pub total: usize,
+    pub running: usize,
+    pub last_ms: Option<i64>,
 }
 
 /// A group and its counts. Mirrors `csm_engine::GroupInfo`.

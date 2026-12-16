@@ -40,7 +40,12 @@ impl Bridge {
     }
 
     fn remote(&self) -> RemoteBackend {
-        RemoteBackend::new(RemoteOptions { runtime: Some(self.runtime()), ..RemoteOptions::default() })
+        // Named by pid: the bridge keeps no state file, so it is never the default instance.
+        RemoteBackend::new(RemoteOptions {
+            runtime: Some(self.runtime()),
+            instance: Some(std::process::id().to_string()),
+            ..RemoteOptions::default()
+        })
     }
 
     /// A raw craft-ipc client with the real token, for speaking the wire protocol directly.
@@ -286,7 +291,7 @@ fn the_socket_transport_works_for_short_messages() {
     let runtime = RuntimeDir::at(dir.path().join("rt")).unwrap();
     let handle = serve_ipc_with(engine.clone(), IpcOptions { runtime: Some(runtime.clone()), tcp: Some(false), ..IpcOptions::default() }).unwrap();
     assert!(handle.record().unwrap().tcp_port().is_none());
-    let mut remote = RemoteBackend::new(RemoteOptions { runtime: Some(runtime), tcp: Some(false), ..RemoteOptions::default() });
+    let mut remote = RemoteBackend::new(RemoteOptions { runtime: Some(runtime), tcp: Some(false), instance: Some(std::process::id().to_string()), ..RemoteOptions::default() });
     let mut raw_ok = false;
     if let Ok(out) = remote.call(&Caller::Cli, "fake_toast", json!({})) {
         raw_ok = out.message == "Toasted.";
@@ -372,6 +377,30 @@ fn instances_are_selected_by_state_file_and_the_handoff_only_reaches_the_same_on
 }
 
 #[test]
+fn a_bare_csm_reaches_only_the_instance_on_the_default_state_file() {
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = || RuntimeDir::at(dir.path().join("rt")).unwrap();
+    let usual = dir.path().join("usual").join("state.json");
+    let test_copy = dir.path().join("test-copy").join("state.json");
+    let engine = common::engine();
+    // A test copy (`--config-dir`) is the only instance running.
+    let handle = serve_ipc_with(engine.clone(), IpcOptions { runtime: Some(runtime()), state_path: Some(test_copy.clone()), ..IpcOptions::default() }).unwrap();
+    let bare = |default: &std::path::Path| {
+        RemoteBackend::new(RemoteOptions { runtime: Some(runtime()), default_state: Some(default.to_path_buf()), ..RemoteOptions::default() })
+    };
+    let e = bare(&usual).call(&Caller::Cli, "fake_toast", json!({})).unwrap_err();
+    let pid = std::process::id();
+    assert!(matches!(&e, BridgeError::Unreachable(m) if m.contains(&format!("pid {pid} (another data folder")) && m.contains("--instance")), "{e:?}");
+    // Named, it is reachable; and a csm whose default is that folder (CSM_CONFIG_DIR) reaches it too.
+    let mut named = RemoteBackend::new(RemoteOptions { runtime: Some(runtime()), instance: Some(pid.to_string()), ..RemoteOptions::default() });
+    assert_eq!(named.call(&Caller::Cli, "fake_toast", json!({})).unwrap().message, "Toasted.");
+    assert_eq!(bare(&test_copy).call(&Caller::Cli, "fake_toast", json!({})).unwrap().message, "Toasted.");
+    handle.shutdown().unwrap();
+    drop(engine);
+}
+
+#[test]
 fn an_older_instance_that_names_no_state_file_still_receives_the_second_launch() {
     // An app from before the `state.` cap, still running across an upgrade, must be raised rather
     // than have a second app started beside it on the same state.json.
@@ -384,4 +413,129 @@ fn an_older_instance_that_names_no_state_file_still_receives_the_second_launch()
     assert!(csm_mcp::activate_running(RemoteOptions { runtime: Some(runtime()), ..RemoteOptions::default() }, &state).unwrap());
     handle.shutdown().unwrap();
     drop(engine);
+}
+
+/// An engine with the real tools that keeps `state` (for `open_folder_in_running`): it never saves
+/// (no session exists), and its events are returned for the checks.
+fn real_engine_on(state: &std::path::Path) -> (Engine, std::sync::mpsc::Receiver<Event>) {
+    let options = csm_engine::StateOptions { save_path: Some(state.to_path_buf()), ..csm_engine::StateOptions::default() };
+    let engine = Engine::start(csm_engine::State::new(Default::default(), options), vec![]).unwrap();
+    let rx = engine.subscribe();
+    (engine, rx)
+}
+
+#[test]
+fn the_explorer_handoff_goes_through_the_dialog_tool_and_starts_nothing() {
+    use csm_mcp::{FolderHandoff, open_folder_in_running};
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = || RuntimeDir::at(dir.path().join("rt")).unwrap();
+    let opts = || RemoteOptions { runtime: Some(runtime()), ..RemoteOptions::default() };
+    let state = dir.path().join("state.json");
+    let folder = dir.path().join("project");
+    std::fs::create_dir(&folder).unwrap();
+    let folder_text = folder.display().to_string();
+
+    // Nothing runs: the launch starts the app itself.
+    assert_eq!(open_folder_in_running(opts(), &state, &folder_text).unwrap(), FolderHandoff::NotRunning);
+
+    let (engine, events) = real_engine_on(&state);
+    let handle = serve_ipc_with(engine.clone(), IpcOptions { runtime: Some(runtime()), state_path: Some(state.clone()), ..IpcOptions::default() }).unwrap();
+
+    // Another state file is another app: not handed anything.
+    let elsewhere = dir.path().join("other").join("state.json");
+    assert_eq!(open_folder_in_running(opts(), &elsewhere, &folder_text).unwrap(), FolderHandoff::NotRunning);
+    assert!(events.try_iter().all(|e| !matches!(e, Event::NewSessionRequested { .. })));
+
+    // The running app opens its New session dialog on the folder, through `session_new_dialog`.
+    let got = open_folder_in_running(opts(), &state, &folder_text).unwrap();
+    assert!(matches!(&got, FolderHandoff::Opened(m) if m.contains("New session dialog")), "{got:?}");
+    let seen: Vec<Event> = events.try_iter().collect();
+    assert!(seen.iter().any(|e| matches!(e, Event::NewSessionRequested { folder: Some(f), .. } if std::path::Path::new(f) == folder)), "{seen:?}");
+    assert!(engine.view().sessions.is_empty(), "the dialog only shows; no session was started");
+
+    // A hostile or vanished folder is refused (the window gets a toast), and no dialog opens.
+    for bad in ["shell:Downloads", r"\?\C:\Windows", "relative", &dir.path().join("gone").display().to_string()] {
+        let got = open_folder_in_running(opts(), &state, bad).unwrap();
+        assert!(matches!(got, FolderHandoff::Refused(_)), "{bad}: {got:?}");
+    }
+    thread::sleep(Duration::from_millis(100));
+    let seen: Vec<Event> = events.try_iter().collect();
+    assert!(!seen.iter().any(|e| matches!(e, Event::NewSessionRequested { .. })), "{seen:?}");
+    assert!(seen.iter().filter(|e| matches!(e, Event::Toast { .. })).count() >= 4, "{seen:?}");
+    assert!(engine.view().sessions.is_empty());
+    handle.shutdown().unwrap();
+    drop(engine);
+}
+
+fn next_resolved(events: &mpsc::Receiver<Event>, within: Duration) -> Option<u64> {
+    let deadline = Instant::now() + within;
+    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+        match events.recv_timeout(left) {
+            Ok(Event::ConsentResolved { request_id }) => return Some(request_id),
+            Ok(_) => {}
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+fn waiting(b: &Bridge) -> usize {
+    b.engine.call(Caller::Ui, "consent_list", json!({})).unwrap().data.as_array().unwrap().len()
+}
+
+/// The reported bug: an MCP client asked for consent and went away; its card stayed up.
+#[test]
+fn a_client_that_goes_away_takes_its_consent_card_with_it() {
+    let b = Bridge::start();
+    let events = b.engine.subscribe();
+    let mut raw = b.raw();
+    let t = raw.call(wire::METHOD_SUBMIT, json!({"caller": {"kind": "external", "client": "c"}, "tool": "fake_send", "params": {"text": "x"}})).unwrap();
+    let ticket = t["ticket"].as_u64().unwrap();
+    let request = next_consent(&events);
+    // A client that keeps waiting keeps its card, well past the abandon time: each wait is
+    // answered within the slice, whatever it asked for.
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(7) {
+        let asked = Instant::now();
+        let r = raw.call(wire::METHOD_WAIT, json!({"ticket": ticket, "timeout_ms": wire::MAX_WAIT_MS})).unwrap();
+        assert_eq!(r["status"], "pending");
+        assert!(asked.elapsed() < Duration::from_secs(5), "a wait is answered within the slice");
+    }
+    assert_eq!(waiting(&b), 1, "the card stays while its client waits");
+    // The client goes away (`csm mcp` exits when its MCP client closes).
+    drop(raw);
+    let gone_at = Instant::now();
+    let resolved = next_resolved(&events, Duration::from_secs(15)).expect("the card is taken down");
+    assert_eq!(json!(resolved), request["request_id"]);
+    assert!(gone_at.elapsed() < Duration::from_secs(12), "taken down in seconds, not at the 120 s timeout: {:?}", gone_at.elapsed());
+    assert_eq!(waiting(&b), 0);
+    // Nothing ran: answering now finds no request.
+    let late = b.engine.call(Caller::Ui, "consent_answer", json!({"request_id": request["request_id"], "answer": "allow_once"}));
+    assert!(matches!(late, Err(ToolError::NotFound(_))), "{late:?}");
+}
+
+/// The real `csm mcp` path while its client is there: the card stays past the abandon time (the
+/// bridge keeps waiting) and the answer still reaches it.
+#[test]
+fn a_waiting_bridge_keeps_its_card_and_gets_the_answer() {
+    let b = Bridge::start();
+    let events = b.engine.subscribe();
+    let remote = b.remote();
+    let (tx, rx) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        let mut remote = remote;
+        let _ = tx.send(remote.call(&ext("claude-code"), "fake_send", json!({"text": "x"})));
+    });
+    let request = next_consent(&events);
+    assert_eq!(waiting(&b), 1);
+    // While the bridge waits, the card stays; nothing came back yet.
+    thread::sleep(Duration::from_secs(6));
+    assert!(rx.try_recv().is_err());
+    assert_eq!(waiting(&b), 1);
+    // The person answers: the waiting bridge gets the result as before.
+    b.engine.call(Caller::Ui, "consent_answer", json!({"request_id": request["request_id"], "answer": "allow_once"})).unwrap();
+    let out = rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+    assert_eq!(out.message, "Sent.");
+    worker.join().unwrap();
 }

@@ -58,6 +58,9 @@ pub struct SessionView {
     pub live: bool,
     pub asleep: bool,
     pub exit_code: Option<i32>,
+    /// The process failed within seconds of starting: why, as far as its exit code and last
+    /// lines tell (`csm_core::exit_explain`). `None` otherwise.
+    pub exit_explanation: Option<csm_core::exit_explain::Explanation>,
     /// The branch: polled from the folder, or pushed with OSC 9001 (which wins).
     pub branch: Option<String>,
     pub git_dirty: bool,
@@ -88,6 +91,10 @@ pub struct SessionView {
     pub remote_control: bool,
     /// The session's claude.ai link while Remote Control is on, when known (http/https only).
     pub remote_control_url: Option<String>,
+    /// Waiting for its turn to start (Claude launches are `ClaudeLaunchStaggerMs` apart): when
+    /// its process starts (epoch ms). `None` once it started, or before its turn is known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub starts_at_ms: Option<i64>,
     /// Epoch ms of the last focus (the Recent menu).
     pub last_activity_ms: Option<i64>,
     /// Epoch ms when it entered the inbox.
@@ -114,6 +121,9 @@ pub struct SessionView {
     /// The full report the Board draws (`session_subagents` returns the same data).
     #[serde(skip)]
     pub subagents: Option<std::sync::Arc<csm_core::subagents::SubagentsReport>>,
+    /// An SSH session that lost its connection and connects again by itself (`ssh.reconnect`):
+    /// the attempt, when the next one starts, and whether its add-on holds it. `None` otherwise.
+    pub reconnect: Option<crate::reconnect::ReconnectView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -182,6 +192,9 @@ pub struct Snapshot {
     pub quit_budget_ms: Option<u64>,
     /// How many Claude sessions the running quit closes at once.
     pub quit_slots: Option<u32>,
+    /// The quit's last save failed (why, naming the file): the app stays open and the board says
+    /// so; `app_quit { force: true }` closes without saving.
+    pub quit_save_failed: Option<String>,
     /// The Open with list (the editor in Settings).
     pub open_with: Vec<crate::tools::open::OpenWithView>,
     /// Open with entries from CodeShellManager 0.x waiting for the person's answer (the consent
@@ -189,9 +202,13 @@ pub struct Snapshot {
     pub pending_open_with: Vec<crate::tools::open::OpenWithView>,
     /// SSH port forwards that are running (`session_port_forwards`); the Session tab lists them.
     pub port_forwards: Vec<crate::port_forward::PortForwardView>,
+    /// Forwards that did not start or stopped by themselves, and why (the Ports list shows them).
+    pub port_forward_failures: Vec<crate::port_forward::PortForwardFailure>,
     /// A newer release than the running build, not dismissed: the title bar's badge
     /// (`update_check`, `update_dismiss`). `None`: nothing to show.
     pub update: Option<crate::tools::update::UpdateView>,
+    /// Show the one-time "Star CodeShellManager on GitHub" card (`star_nudge_answer`).
+    pub star_nudge: bool,
     /// Standing warnings (a failing save, a read-only start, an import offer); empty normally.
     pub warnings: Vec<crate::warnings::Warning>,
     /// Saved window bounds (`window_placement_set`): `main` (the state file's `LastPlacement` and
@@ -276,6 +293,9 @@ pub(crate) fn layout_key(state: &State) -> String {
 pub(crate) fn session_view(state: &State, s: &csm_core::models::ShellSession) -> SessionView {
     let rt = state.rt.sessions.get(&s.id);
     let (st, progress, message) = status::derive(s.is_dormant, state.rt.restarting.contains(&s.id), rt, state.rt.plugin_marks.get(&s.id));
+    // Lost its connection and connecting again by itself: that is its status until it is back.
+    let reconnect = if s.is_dormant { None } else { crate::reconnect::view(state, &s.id) };
+    let (st, progress, message) = if reconnect.is_some() { (Status::Reconnecting, None, None) } else { (st, progress, message) };
     let annotation = state.rt.plugin_marks.get(&s.id).and_then(|m| m.annotation.clone());
     let folder_short = match &annotation {
         Some(a) => format!("{} · {a}", s.folder_short()),
@@ -311,6 +331,7 @@ pub(crate) fn session_view(state: &State, s: &csm_core::models::ShellSession) ->
             Phase::Exited { code } => code,
             _ => None,
         }),
+        exit_explanation: rt.filter(|r| matches!(r.phase, Phase::Exited { .. })).and_then(|r| r.exit_explanation.clone()),
         branch: git.branch,
         git_dirty: git.dirty,
         git_upstream: git.upstream,
@@ -327,6 +348,7 @@ pub(crate) fn session_view(state: &State, s: &csm_core::models::ShellSession) ->
         reports_status: rt.is_some_and(|r| r.has_program_status),
         remote_control: rt.is_some_and(|r| r.remote_control.is_some()),
         remote_control_url: rt.and_then(|r| r.remote_control.as_ref()).and_then(|r| r.url.clone()),
+        starts_at_ms: rt.filter(|r| r.phase == Phase::Starting).and_then(|r| r.starts_at_ms),
         last_activity_ms: s.last_activity_at.epoch_ms(),
         inbox_since_ms: state.rt.inbox_since.get(&s.id).copied(),
         status_since_ms: state.rt.status_since.get(&s.id).map(|(_, t)| *t),
@@ -336,6 +358,7 @@ pub(crate) fn session_view(state: &State, s: &csm_core::models::ShellSession) ->
         runs: crate::runs::views(state, s),
         open_with: crate::tools::open::targets(&state.app.settings.open_with, s),
         look: Some(csm_core::look::Look::from_session(s)).filter(|l| !l.is_empty()),
+        reconnect,
         subagents_running: state.rt.subagents.get(&s.id).map_or(0, |r| r.running),
         subagents_total: state.rt.subagents.get(&s.id).map_or(0, |r| r.total()),
         subagents: state.rt.subagents.get(&s.id).cloned(),
@@ -448,13 +471,16 @@ pub(crate) fn build(state: &mut State, version: u64) -> Snapshot {
         quit: state.rt.quit,
         quit_budget_ms: state.rt.quit_budget_ms,
         quit_slots: state.rt.quit_slots,
+        quit_save_failed: state.rt.quit_save_failed.clone(),
         port_forwards: {
-            crate::port_forward::prune(&mut state.rt.forwards);
+            crate::port_forward::prune(&mut state.rt.forwards, &mut state.rt.forward_failures);
             crate::port_forward::live_views(&state.rt.forwards)
         },
+        port_forward_failures: state.rt.forward_failures.clone(),
         open_with: crate::tools::open::list_view(&state.app.settings.open_with),
         pending_open_with: crate::tools::open::list_view(&state.app.pending_open_with),
         update: crate::tools::update::view(state),
+        star_nudge: crate::tools::star::due(state),
         warnings: crate::warnings::current(state),
         windows,
         recently_closed: state

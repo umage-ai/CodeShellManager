@@ -6,4 +6,5 @@
 /dist
 /publish
 .vs/
-.claude/
+.claude/*
+!.claude/skills/

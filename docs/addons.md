@@ -5,6 +5,9 @@ Spec for the manifest format, the enable rules and the tools. The code is `csm-c
 (parsing, pure), `csm-services::addons` (the folder), `csm-engine::addons` and `tools/addons.rs`
 (state and tools), and `csm-ui/src/screens/addons.rs` (Settings > Add-ons).
 
+New to add-ons? [build-an-addon.md](build-an-addon.md) builds a pack, a theme, a process add-on
+and a screen step by step. This page is the reference it links to.
+
 ## Where add-ons live
 
 An add-on is a folder `<config dir>/addons/<id>/` containing `addon.toml`. The config dir is the
@@ -111,7 +114,7 @@ are plain. The consent dialog shows that exact command line.
   wrong without it.
 - **A palette command naming a tool that does not exist** is dropped when the add-on loads (the
   registry is the authority). A command may never call an `addon_*` tool, and may not call a tool
-  that writes into a session (`session_send_text` and similar) or enables an extension. Beyond read-only tools, only these may be named: `session_new`, `session_focus`, `session_wake`, `session_recent`, `layout_set`, `theme_set`, `view_set`, `window_show`, `inspector_show`, `inbox_next`, `pane_focus_next`, `pane_focus_prev`, `rail_tab_next`, `rail_tab_prev`. Anything else (`settings_set`, `open_with_set`, `state_import` and the like) is dropped and reported.
+  that writes into a session (`session_send_text` and similar) or enables an extension. Beyond read-only tools, only these may be named: `session_new`, `session_focus`, `session_wake`, `session_recent`, `layout_set`, `theme_set`, `view_set`, `window_show`, `inspector_show`, `inbox_next`, `pane_focus_next`, `pane_focus_prev`, `rail_tab_next`, `rail_tab_prev`, `session_focus_next`, `session_focus_prev`, `group_focus_next`, `group_focus_prev`, `session_back`, `session_forward`. Anything else (`settings_set`, `open_with_set`, `state_import` and the like) is dropped and reported.
 
 ## Profiles
 
@@ -125,10 +128,14 @@ A profile is an agent launch profile. `addon-id.name` is its id.
   screen is read about once a second on a worker. The first rule whose regex matches the last 12
   non-empty lines (up to 4 KiB) sets the status: `needs_you_approval`, `needs_you_question`,
   `working`, `idle` or `done` (done shows as "done, unseen"). No match leaves the status to the
-  usual rules.
+  usual rules. The lines are matched as one text joined with line breaks, so `^` and `$` are the
+  start and end of those lines, not of each line: `[^\n]*$` matches only on the last line, and
+  `(?m)` makes `^` and `$` match at every line. Trailing spaces are trimmed from each line first, so a
+  rule never requires one before `$` (write `> ?$`, not `> $`).
 - **Resume.** Restore starts a session again unless its profile says otherwise:
-  - `"re-run"` (and the default, when the restore path can start the session) relaunches the same argv.
-  - `"none"` brings the session back **asleep**; the person wakes it.
+  - `"re-run"` relaunches the same argv.
+  - `"none"`, and a profile without `resume` (the default), brings the session back **asleep**;
+    the person wakes it.
   - An argv template with `{session_id}` is validated but **not applied yet** (no session id is
     passed to the program). It behaves like `"re-run"` until it is applied; see Limits.
   - A session from a profile whose add-on is **not enabled** also comes back asleep. Nothing from an
@@ -228,7 +235,8 @@ inactive_text = "#c0c0c0"
   egui's own fonts stay behind it for the symbols it lacks. `ui_font_scale` sizes it: a pixel
   font wants its native size.
 - `terminal_font`: the terminal's font, the same way (`mono` is the terminal's own font already).
-  Terminal text keeps the size set in Settings.
+  Terminal text keeps the size set in Settings. A font the person picks in Settings → Appearance →
+  Terminal (or `--font`) wins over the theme's; the theme's is drawn while the built-in font is chosen.
 
 **Fonts a theme brings.** Font files are read once, on the add-on scan's worker thread (never on
 the UI thread), when the add-ons load, and again when the folder is rescanned or the font file
@@ -278,6 +286,8 @@ Add-ons are **off until the person enables them**.
    and its skipped entries.
 2. **Enable…** opens a confirm dialog listing what the add-on contributes: profiles, run
    commands, slash presets, palette commands, and for a process add-on the effects it declares.
+   For a process add-on it first says plainly that the program runs with the person's full user
+   rights and that the app cannot limit what it reads, writes or runs.
 3. Confirming calls `addon_enable` with the `version` and `digest` shown (both from `addon_list`).
    The engine refuses if the file now differs in either, so what the person approved is exactly the
    text that loads.
@@ -325,7 +335,16 @@ calls = ["session_list"]            # core tools it may call without a consent c
 
 `argv[0]` is a bare program name (looked up beside the app, then on PATH), an absolute path, or a
 path relative to the add-on folder (`./bin/server.exe`: joined to the folder, never to the app's own
-working folder; one that leaves the folder, like `../x`, is refused).
+working folder; one that leaves the folder, like `../x`, is refused). The app's own programs,
+`csm` and `codeshell` (with or without `.exe`, by any path), are refused as `argv[0]` (SEC-88):
+`csm` would reach the app as the CLI, which never asks.
+
+**A process add-on is not sandboxed.** It is a native program that runs with the person's full
+user rights: it can read and write any file they can, start any program and use the network,
+whatever effects it declares. The enable dialog says so first. Effects, `calls` and the consent
+cards for `csm/call` are a courtesy for well-behaved add-ons, so that the person sees and approves
+what a tool does through the app. They do not stop an add-on that goes around the app (a renamed
+copy of `csm`, its own files, its own network calls). Enable an add-on only from a source you trust.
 
 ### Start and stop
 
@@ -344,7 +363,7 @@ CSM sends is the handshake:
 
 ```
 -> {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"api":1,"csm_version":"0.0.1",
-    "capabilities":{"caller":1,"data_dir":1,"standing_calls":1,"screens":1},"data_dir":null}}
+    "capabilities":{"caller":1,"data_dir":1,"standing_calls":1,"screens":2,"status":1},"data_dir":null}}
 <- {"jsonrpc":"2.0","id":1,"result":{"api":1,"name":"Echo test","tools":[
       {"id":"echo-test.echo","title":"Echo","summary":"Returns its arguments",
        "input_schema":{"type":"object"},"effects":[]},
@@ -352,10 +371,12 @@ CSM sends is the handshake:
     "subscriptions":["session_changed","inbox_changed"]}}
 ```
 
-- `api` must be 1 (`PROTOCOL_API`). Another value refuses the plugin.
+- `api` must be 1 (`PROTOCOL_API`). Another value refuses the plugin; leaving it out is accepted.
 - `capabilities` is an object of feature name to version, so a plugin can tell what this CSM does:
   `caller` (`tools/call` carries `caller`), `data_dir` (the data folder below), `standing_calls`
-  (`[process] calls`), `screens` (the add-on may declare screens; see Screens below). Names are only ever added; ignore the ones you do not know. A CSM that
+  (`[process] calls`), `screens` (the add-on may declare screens; see Screens below; version 2
+  adds a `list` item's `actions`), `status` (`csm/status`). Names are only ever added and
+  versions only go up; ignore the ones you do not know. A CSM that
   predates one leaves it out, so check before relying on it.
 - `data_dir` is the add-on's own folder, `<state folder>/addon-data/<id>/`, which CSM creates when
   the process starts. It is a string only for an add-on that declared `stores_data` and only when
@@ -365,7 +386,9 @@ CSM sends is the handshake:
   (up to 48 bytes). Any other prefix is refused.
 - A tool's `effects` may only name effects the `[process]` table declares. A tool that names an
   undeclared one is **refused** (the other tools still load), and the problem is shown.
-- `input_schema` is an object schema, at most 16 KiB. Omitted, it accepts no fields.
+- `input_schema` is an object schema, at most 16 KiB. Omitted, it declares no fields. CSM shows the
+  schema to MCP clients and `csm` builds its flags from it (and asks for the `required` ones), but
+  the engine does not check a call's arguments against it: the plugin checks its own arguments.
 - `subscriptions` may name `session_changed`, `session_removed`, `inbox_changed`, and, for sessions the
   add-on owns, `session_asleep` and `session_awake`. Each matching
   event is sent to the plugin as a notification:
@@ -385,8 +408,9 @@ CSM sends is the handshake:
 asked; it is never taken from the plugin or the arguments, and an argument named `caller` stays an
 argument. `kind` is one of: `ui` (the person, in the app), `cli` (`csm <tool>`), `external` (an MCP
 client: `client` is the name it gave, and when it runs inside one of our sessions also
-`session_id`, `session_name` and `project`, the project key tasks use), or `addon` (another add-on's
-`csm/call`, or this one's own: `addon` is its id). A plugin uses it to refuse what only the person
+`session_id`, `session_name` and `project`, the project key tasks use), `addon` (another add-on's
+`csm/call`, or this one's own: `addon` is its id), or `peer` (a paired device, see
+[remote-access.md](remote-access.md): `device_id` and `name`). A plugin uses it to refuse what only the person
 should do (for example pairing a device from an MCP agent) and to scope an agent to its project. It
 is only present on calls that come through CSM, which is all of them.
 
@@ -409,8 +433,9 @@ The call runs as the **add-on's own caller** (`add-on <id>`, not the person). It
 like an MCP call, so a tool whose effects need consent asks the person first, and the consent card
 names the add-on. A failed call answers with `error.code = -32000` and `error.data` holding the tool
 error (`{"code":"refused","message":"..."}`). At most 8 `csm/call`s run at once per add-on.
-`csm/log` with `{"message": "..."}` is written to the app log. Any other method is answered with
-`-32601`.
+`csm/log` with `{"message": "..."}` is written to the app log (`<config dir>/logs/codeshell.log`, as
+`add-on <id>: <message>`, cut at 300 characters). Any other request is answered with `-32601`; a
+notification CSM does not know is ignored.
 
 **`csm/status` (the indicator).** `csm/status` with `{"text": "...", "tone": "ok"}` sets the add-on's
 one-line state in CSM. `tone` is `ok`, `warn`, `error` or `idle`; `text` is plain text (never markup),
@@ -515,6 +540,19 @@ sleeping session stays `asleep`). The note appears after the session's subtitle 
 Both are runtime only and are cleared when the plugin's process stops, crashes or is disabled; set
 them again after the handshake.
 
+`session_annotate` also takes `reconnect: "hold"` or `"go"` for an owned SSH session that reconnects
+by itself (`ssh.reconnect`, see `docs/ssh-ports.md`, "Reconnect"). `hold` pauses the automatic
+retries (the add-on knows the agent is stopped, so retrying is pointless) and the session shows
+"Reconnect on hold"; `go` resumes them. The person's Reconnect now still works while held. Like the
+status, the hold is runtime only and goes when the plugin stops.
+
+```
+csm/call {"tool":"session_annotate","params":{"session_id":"...","reconnect":"hold"}}
+```
+
+A remote's `session` object may set `"ssh": {..., "reconnect": true}` to open sessions that
+reconnect by themselves.
+
 **Sleep and wake.** A plugin that subscribes to `session_asleep` and `session_awake` is sent
 `{"method":"event","params":{"event":"session_asleep","session_id":"..."}}` when a session it owns
 goes to sleep or is woken, and for no other session. A session that sleeps closes its local process
@@ -558,8 +596,9 @@ asking.
 | `stores_secrets` | keeps secrets in the OS keychain | no: only the add-on itself can call them |
 | `stores_data` | writes only inside its own `data_dir` | no: counted as the app's own state, like `task_new` |
 
-`stores_data` means the add-on writes only inside its own data folder. It is shown in the enable
-dialog ("Stores its own data"), asks no one, and is only as honest as the plugin, like every effect.
+`stores_data` means the add-on says it writes only inside its own data folder. It is shown in the
+enable dialog ("It says it stores its own data ..."), asks no one, and is only as honest as the
+plugin, like every effect: nothing stops a process add-on from writing elsewhere.
 
 A tool that **omits** `effects` is given all of the add-on's declared effects, so it asks before an
 MCP client runs it whenever the add-on declares any. Declaring a narrower list (or `[]`) is the
@@ -575,7 +614,7 @@ A `csm/call` from a plugin runs as `add-on <id>`. An MCP client may not claim a 
   line **over 1 MiB**, or does **not answer `initialize` within 10 seconds** is stopped. Its tools
   are removed, and any call waiting on it fails with "stopped before it answered".
 - A stopped process starts again after a backoff of 1, 2, 4, 8 and 16 seconds (capped at 30). After
-  **5 failures in a row** it is left alone (state `gave_up`) until `plugin_restart`. A run that lasted
+  **5 restarts (6 failures in a row)** it is left alone (state `gave_up`) until `plugin_restart`. A run that lasted
   60 seconds before it failed starts the count again.
 - `plugin_status` shows, per enabled process add-on: `state` (`starting`, `running`, `crashed`,
   `gave_up`, `stopped`), `pid`, `restarts`, `last_error`, its `tools`, the handshake `problems`, and
@@ -589,7 +628,7 @@ A `csm/call` from a plugin runs as `add-on <id>`. An MCP client may not claim a 
 | `plugin_restart` | launches a process, may discard data | `id`: stop and start an enabled process add-on |
 | `remote_list` | read | the remotes enabled process add-ons offer |
 | `remote_open` | state, launch, network (consent for MCP) | `addon`, `remote_id`, optional `focus` |
-| `session_annotate` | ui | add-on callers only: `session_id`, `status`, `annotation` on a session the add-on owns |
+| `session_annotate` | ui | add-on callers only: `session_id`, `status`, `annotation`, `reconnect` (`hold`/`go`) on a session the add-on owns |
 | `addon_secret_set` / `_get` / `_delete` | secrets | add-on callers only: `key` (and `value`) in the add-on's own keychain namespace |
 | `screen_list`, `screen_open`, `screen_close`, `screen_pop_out`, `screen_dock` | read / ui | the add-on screens (see Screens below) |
 
@@ -790,8 +829,9 @@ later work.
   `icon` names an icon from CSM's own set (an unknown one draws none). `scope` is `project`,
   `session` or `global` (the default): it decides which context the screen needs when it is opened.
 - At most 4 screens. A bad entry is dropped and listed in `problems` (`plugin_status`).
-- The screens are offered while the process runs, in the palette ("Open <title>") and in
-  `screen_list`. They go away when it stops.
+- The screens are offered while the process runs, in the palette ("Open <title>"), as an
+  **Open <title>** button on the add-on's row in Settings > Add-ons (which the title bar's add-on
+  status dot opens), and in `screen_list`. They go away when it stops.
 
 CSM sends `screen/open` as a **request**; the plugin has 10 seconds to answer with
 `{"rev": 1, "root": {...}}`. Until then the tab shows a spinner; after that, "<add-on> did not
@@ -867,7 +907,7 @@ Widgets send events to the plugin as notifications; the plugin answers with a re
 | `click` | a `button` with `"event": true` | null |
 | `select` | `list`, `file_list`, `select`, `segmented`, `tabs` | `{"key"}` (list, tabs), `{"path"}` (file_list), `{"value"}` (select, segmented) |
 | `toggle` | `checkbox` | `{"checked": bool}` |
-| `submit` | `text_input` (Enter, or its `submit_label` button) | `{"value": text}` |
+| `submit` | `text_input` (Enter, or its `submit_label` button) | `{"value": text}` (for a `secret` input, see below) |
 | `change` | `text_input` with `on_change`, 300 ms after the last keystroke | `{"value": text}` |
 | `link` | a `csm:` link in Markdown text | `{"href": "csm:..."}` |
 | `range_action` | `code`, `diff` (a range action clicked) | `{"id", "side": "old" or "new", "start", "end"}` |
@@ -882,7 +922,20 @@ through the normal dispatch as a click of the person, so a button does nothing a
 with the same tool. Which tools is decided when the tree is parsed, by the tool id:
 
 - The add-on's own tools (`<its id>.*`) run directly.
-- `session_focus` and `inspector_show` run directly. `screen_open` runs directly for a screen of the button's own add-on only; another add-on's screen is refused, and `screen_close` is refused (an add-on closes its own screens with `screen/close`).
+- `session_focus` and `inspector_show` run directly. `screen_open` runs directly for a screen of the button's own add-on only; another add-on's screen is refused, and `screen_close` is refused. There is no message with which an add-on closes its own screen: the
+  person closes it.
+- `remote_open` runs directly for **the button's own add-on's remotes** only (`params.addon` must be
+  its id; another add-on's is refused). It opens what the add-on already offers in its
+  `csm/remotes_changed` list, as the person picking it from the palette would:
+  `{"type":"button","label":"Open","action":{"tool":"remote_open","params":{"addon":"<its id>","remote_id":"agent-1"}}}`.
+- `session_new_dialog` runs directly: it only opens the New session dialog, and nothing starts until
+  the person confirms there. It takes an optional `folder` and an optional `command` (one line, at
+  most 1024 characters; no control or format characters, no whitespace but plain spaces and no more
+  than three in a row). The dialog says "Filled in by add-on <name>", and a bare Enter does not
+  start it in the first second after it opened. The command is put in the dialog's command row: the
+  listed launch command when it is one, otherwise "Other…" with the command typed in (for this
+  session only):
+  `{"type":"button","label":"Log in to Claude","action":{"tool":"session_new_dialog","params":{"command":"claude setup-token"}}}`.
 - `session_send_text`, `open_url` and `open_with` run only after **a confirm CSM draws**: it names
   the add-on, the tool, the exact text or address and the target session (invisible characters shown
   as markers). The button's label is the plugin's, so the confirm is where the truth is shown.
@@ -916,12 +969,32 @@ required child, a duplicate key or a cap breach refuses the tree. `tone` is
 | `progress` | `value?` (0 to 1; absent is a spinner), `label?` |
 | `comment` | `author: {name, kind: "person"\|"agent"}`, `time_ms`, `body` (Markdown), `badges?`, `actions?` (buttons). `kind: agent` gets CSM's agent mark |
 | `button` | `label`, `kind` (`primary`, `secondary`, `ghost`, `danger`), `icon?`, `disabled?`, and either `action` or `"event": true` |
-| `text_input` | `key`, `value`, `placeholder`, `multiline?`, `max_len` (up to 16 KiB), `submit_label?`, `on_change?`, `reset?` |
+| `text_input` | `key`, `value`, `placeholder`, `multiline?`, `max_len` (up to 16 KiB), `submit_label?`, `on_change?`, `reset?`, `secret?` (see below) |
 | `checkbox` | `key`, `label`, `checked` |
 | `select`, `segmented` | `key`, `options: [{value, label}]` (up to 200), `selected` |
-| `list` | `key`, `items: [{key, title, subtitle?, icon?, badges?}]` (up to 20,000, virtualised), `selected?` |
+| `list` | `key`, `items: [{key, title, subtitle?, icon?, badges?, actions?}]` (up to 20,000, virtualised), `selected?`. `actions` (`screens` 2): up to 3 buttons drawn at the row's right end (badges left of them), with the usual button rules; their keys are the tree's and they count as nodes. A double-click on the row presses its first enabled action (after the `select` of the first click). An older CSM ignores `actions`, so keep the same buttons where the selection shows them |
 | `file_list` | `key`, `files: [{path, status?: M A D R C U ?, old_path?, badges?}]` (up to 20,000), `view: "tree"` (default) or `"flat"`, `selected?`: CSM builds the folder tree from the paths; folders fold locally |
 | `qr` | `text` (1 to 1024 bytes, no control characters: the code is drawn from it and the text is not kept), `label?` (the caption under the code and its accessible name), `size?` (`sm`, `md` (default) or `lg`). A bad `text` draws a notice in the code's place; the rest of the screen is unaffected. The code is at least medium error correction, dark on light in both themes, with its quiet zone drawn |
+
+**Secret inputs.** A `text_input` with `"secret": true` is for a token, a passphrase or an invite
+code:
+
+```
+{"type":"text_input","key":"token","secret":true,"placeholder":"Paste the token",
+ "submit_label":"Set token","max_len":512,"reset":true}
+```
+
+- CSM draws dots, never the text; copy and cut are off, and the accessibility tree carries no value.
+- It is one line and sends **only `submit`** (`multiline` and `on_change` are ignored). A `value` the
+  plugin sends is ignored too: a tree is kept, listed and drawn, and a secret must not be.
+- The submit is the usual event, `{"instance","rev","key":"token","kind":"submit","value":{"value":"<typed>"}}`,
+  sent to **the add-on that owns the screen and nowhere else**. The field is emptied as it is sent
+  (its undo history too). An empty field sends nothing.
+- The value is never logged and never kept: not in the screen tree, `screen_list`, the snapshot, a
+  consent card, an MCP transcript or a crash report. Where CSM records an event (the UI's list of
+  sent events, a debug line) it shows `<secret>`.
+- What the add-on does with it is its business; storing it in the keychain with `addon_secret_set`
+  is the usual next step. Do not echo it back in a render.
 
 ### Code and diff
 
@@ -1032,6 +1105,12 @@ with status rules, a run template, a slash preset and a palette command. Copy th
 `<config dir>/addons/`, then enable it in Settings > Add-ons. `crates/csm-core/tests/example_pack.rs`
 parses it with no problems.
 
+The add-ons [build-an-addon.md](build-an-addon.md) builds are beside it: `tutorial-aider` (a
+profile with status rules, a run template, slash presets and a palette command), `tutorial-theme`
+(a theme) and `tutorial-notes` (a process add-on in Node.js with tools, a standing call and a
+screen). `example_pack.rs` parses them, and `crates/csm-engine/tests/tutorial_addons.rs` runs them
+through the engine (the Node.js one only where `node` is on PATH).
+
 ## Built-in add-ons
 
 Some features are part of the app but opt-in, so they are switched like add-ons. They are listed
@@ -1059,7 +1138,7 @@ Claude Code token and API-equivalent cost accounting from Claude's own transcrip
 | Subagent transcripts | not read (the subagents list still comes from Claude's meta files, without cost) | read and priced |
 | Past transcripts (history import) | never | with `ClaudeUsageHistory` on (default), a few files per pass; never under `--clean` or an isolated run |
 | Context fill on the sidebar chips (`usage_context`) | yes, from the light tail, `cost_usd` null | yes, with cost |
-| Remote Control indicator, subagents, `claude_session_id`, status and titles | unchanged (none of them need the add-on) | unchanged |
+| Remote Control indicator (transcript, plus Claude's `sessions/<pid>.json`), subagents, `claude_session_id`, status and titles | unchanged (none of them need the add-on) | unchanged |
 | `usage_session`, `usage_summary`, `usage_report` | refused: "Claude usage is off — enable it in Settings › Add-ons" (still listed, so a caller learns why) | answer |
 | Usage tab, dashboard, its palette entry, Settings > Usage's cost per project | hidden (Settings > Usage points to Add-ons) | shown |
 

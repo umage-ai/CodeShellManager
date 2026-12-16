@@ -31,7 +31,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         t(
             "session_port_forwards",
             "Port forwards",
-            "The running SSH port forwards: session, remote port, local port, the ssh process and its address. With `session_id`, only that session's.",
+            "The running SSH port forwards: session, remote port, local port, the ssh process and its address; and `failures`: forwards that did not start or stopped by themselves, with why (a forward never prompts, so it needs a key login). With `session_id`, only that session's.",
             Effects::READ_ONLY,
             schema_of::<ListParams>,
             list,
@@ -108,14 +108,19 @@ fn list(ctx: &mut Ctx<'_>, params: serde_json::Value) -> Reply {
     if let Some(id) = p.session_id.as_deref() {
         find(ctx.state, id)?;
     }
-    port_forward::prune(&mut ctx.state.rt.forwards);
+    port_forward::prune(&mut ctx.state.rt.forwards, &mut ctx.state.rt.forward_failures);
     let rows: Vec<_> = port_forward::live_views(&ctx.state.rt.forwards)
         .into_iter()
         .filter(|v| p.session_id.as_deref().is_none_or(|id| id == v.session_id))
         .collect();
+    let failures: Vec<_> = ctx.state.rt.forward_failures.iter().filter(|f| p.session_id.as_deref().is_none_or(|id| id == f.session_id)).cloned().collect();
     let n = rows.len();
     let noun = if n == 1 { "port forward" } else { "port forwards" };
-    Ok(ToolOutput::new(format!("{n} {noun}."), json!({"forwards": rows})))
+    let message = match failures.last() {
+        Some(f) => format!("{n} {noun}. Port {} failed: {}", f.remote_port, f.message),
+        None => format!("{n} {noun}."),
+    };
+    Ok(ToolOutput::new(message, json!({"forwards": rows, "failures": failures})))
 }
 
 fn unforward(ctx: &mut Ctx<'_>, params: serde_json::Value) -> Reply {

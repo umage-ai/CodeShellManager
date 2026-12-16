@@ -67,9 +67,103 @@ fn a_view_call_stays_on_the_laptop_and_a_focus_reaches_the_office() {
 
     call(&mut b, "session_focus", json!({"session_id": id})).unwrap();
     assert_eq!(b.model().active.as_deref(), Some(id.as_str()));
-    assert_eq!(office.engine.view().focused.as_deref(), Some(id.as_str()), "the focus reached the office");
-    assert!(b.submitted().iter().any(|c| c.id == "session_focus"));
+    // The office hears it (to wake the session and mark it seen); its own focus stays its own
+    // (a_laptops_focus_leaves_the_offices_own_view_as_it_is).
+    assert!(b.submitted().iter().any(|c| c.id == "session_focus"), "the focus reached the office");
     assert!(!b.busy(), "nothing is left waiting");
+}
+
+#[test]
+fn a_laptops_focus_leaves_the_offices_own_view_as_it_is() {
+    let office = Office::new();
+    let (mine, _p1, _h1) = office.session();
+    let (theirs, _p2, _h2) = office.session();
+    let home = office.ui("group_new", json!({"name": "Home"})).unwrap().data["group_id"].as_str().unwrap().to_owned();
+    let work = office.ui("group_new", json!({"name": "Work"})).unwrap().data["group_id"].as_str().unwrap().to_owned();
+    office.ui("session_move_to_group", json!({"session_id": mine, "group_id": home})).unwrap();
+    office.ui("session_move_to_group", json!({"session_id": theirs, "group_id": work})).unwrap();
+    // The office sits on Home with its own session in front.
+    office.ui("view_set", json!({"rail_tab": home})).unwrap();
+    office.ui("session_focus", json!({"session_id": mine})).unwrap();
+    assert_eq!(office.engine.view().rail_tab.as_deref(), Some(home.as_str()));
+    let (mut b, _me) = connect(&office, None, "Laptop");
+    settle(&mut b, "both sessions in the mirror", |b| live(b) && !b.tools().is_empty() && [&mine, &theirs].iter().all(|id| b.model().sessions.iter().any(|s| &s.id == *id)));
+
+    // The laptop switches to Work (focusing its session there) and then focuses it directly.
+    call(&mut b, "view_set", json!({"rail_tab": work})).unwrap();
+    settle(&mut b, "the focus answered", |b| !b.busy());
+    call(&mut b, "session_focus", json!({"session_id": theirs})).unwrap();
+    settle(&mut b, "the second focus answered", |b| !b.busy());
+    assert_eq!(b.model().rail, csm_ui::model::Scope::Group(work.clone()), "the laptop is on Work");
+    assert_eq!(b.model().active.as_deref(), Some(theirs.as_str()));
+    let view = office.engine.view();
+    assert_eq!(view.rail_tab.as_deref(), Some(home.as_str()), "the office stays on Home");
+    assert_eq!(view.focused.as_deref(), Some(mine.as_str()), "and keeps its own session in front");
+}
+
+#[test]
+fn a_rail_tab_switches_the_laptops_rail_and_the_office_only_hears_the_focus() {
+    let office = Office::new();
+    let (id, _pty, _handle) = office.session();
+    let gid = office.ui("group_new", json!({"name": "Work"})).unwrap().data["group_id"].as_str().unwrap().to_owned();
+    office.ui("session_move_to_group", json!({"session_id": id, "group_id": gid})).unwrap();
+    let (mut b, _me) = connect(&office, None, "Laptop");
+    settle(&mut b, "the group in the mirror", |b| live(b) && b.model().groups.iter().any(|g| g.id == gid) && b.model().sessions.iter().any(|s| s.id == id));
+    settle(&mut b, "the host's tool list", |b| !b.tools().is_empty());
+    let office_rail_before = office.engine.view().rail_tab.clone();
+    assert_eq!(b.model().rail, csm_ui::model::Scope::All);
+    // Focus an ungrouped session first, so the group tab has something to switch to.
+    let (other, _p2, _h2) = office.session();
+    settle(&mut b, "the second session", |b| b.model().sessions.iter().any(|s| s.id == other));
+    call(&mut b, "session_focus", json!({"session_id": other})).unwrap();
+    let sent_before = b.submitted().len();
+
+    // A group tab click: the laptop switches, and the office gets the focus but keeps its own tab.
+    call(&mut b, "view_set", json!({"rail_tab": gid})).unwrap();
+    assert_eq!(b.model().rail, csm_ui::model::Scope::Group(gid.clone()), "the laptop's rail switched");
+    assert_eq!(b.model().active.as_deref(), Some(id.as_str()), "and focused the group's session");
+    assert_eq!(office.engine.view().rail_tab, office_rail_before, "the office's rail tab did not follow");
+    let sent: Vec<_> = b.submitted()[sent_before..].iter().map(|c| (c.id.clone(), c.params.clone())).collect();
+    assert_eq!(sent, vec![("session_focus".to_owned(), json!({"session_id": id}))], "only the focus was sent");
+    // The office answers the focus (results seen, last used) but keeps its own session in front.
+    settle(&mut b, "the office's answer", |b| !b.busy());
+    assert_ne!(office.engine.view().focused.as_deref(), Some(id.as_str()), "the office's own focus did not follow");
+
+    // Next from the group wraps to All: nothing to focus, so nothing is sent at all.
+    let sent_before = b.submitted().len();
+    call(&mut b, "rail_tab_next", json!({})).unwrap();
+    assert_eq!(b.model().rail, csm_ui::model::Scope::All, "the laptop wrapped to All");
+    assert_eq!(office.engine.view().rail_tab, office_rail_before, "the office's rail tab is untouched");
+    assert!(b.submitted()[sent_before..].iter().all(|c| c.id != "session_focus"), "a tab with no focus sends nothing to the office");
+    call(&mut b, "rail_tab_next", json!({})).unwrap();
+    assert_eq!(b.model().rail, csm_ui::model::Scope::Group(gid), "and the next step is the group again");
+    assert_eq!(office.engine.view().rail_tab, office_rail_before);
+
+    let unknown = call(&mut b, "view_set", json!({"rail_tab": "no-such-group"}));
+    assert!(matches!(unknown, Err(ToolError::NotFound(_))), "an unknown group is refused locally: {unknown:?}");
+    assert!(!b.busy(), "nothing is left waiting");
+}
+
+#[test]
+fn the_session_steps_move_the_laptops_focus_and_the_office_only_hears_where_it_landed() {
+    let office = Office::new();
+    let (one, _p1, _h1) = office.session();
+    let (two, _p2, _h2) = office.session();
+    office.ui("session_focus", json!({"session_id": two})).unwrap();
+    let (mut b, _me) = connect(&office, None, "Laptop");
+    settle(&mut b, "both sessions", |b| live(b) && b.model().sessions.len() == 2);
+    settle(&mut b, "the host's tool list", |b| !b.tools().is_empty());
+    call(&mut b, "session_focus", json!({"session_id": one})).unwrap();
+
+    for (step, lands) in [("session_focus_next", &two), ("session_back", &one), ("session_forward", &two), ("session_focus_prev", &one)] {
+        let sent_before = b.submitted().len();
+        call(&mut b, step, json!({})).unwrap();
+        settle(&mut b, "the office's answer", |b| !b.busy());
+        assert_eq!(b.model().active.as_deref(), Some(lands.as_str()), "{step}");
+        let sent: Vec<_> = b.submitted()[sent_before..].iter().map(|c| (c.id.clone(), c.params.clone())).collect();
+        assert_eq!(sent, vec![("session_focus".to_owned(), json!({"session_id": lands}))], "{step}: only the focus was sent");
+        assert_eq!(office.engine.view().focused.as_deref(), Some(two.as_str()), "{step}: the office keeps its own session in front");
+    }
 }
 
 #[test]
@@ -110,6 +204,42 @@ fn a_terminal_follows_the_office_types_pastes_and_resizes() {
     // A pane that is hidden is unsubscribed: its emulator is no longer offered.
     b.show_terminals(&[]);
     assert!(b.terminal(&id).is_none());
+}
+
+/// A restart on the office ends the pane's stream (the old process is gone). The pane must follow
+/// the new process by itself, without the person switching away and back.
+#[test]
+fn a_restarted_session_shows_its_new_terminal_without_reopening_the_pane() {
+    let office = Office::new();
+    let (id, _pty, _handle) = office.session();
+    let (mut b, _me) = connect(&office, None, "Laptop");
+    settle(&mut b, "the session list", |b| live(b) && b.model().sessions.iter().any(|s| s.id == id));
+
+    let shown = std::slice::from_ref(&id);
+    b.show_terminals(shown);
+    settle(&mut b, "the pane's first screen", |b| b.terminal(&id).is_some_and(|t| t.state() == SourceState::Running));
+    let first = b.terminal(&id).unwrap();
+
+    let before = office.ptys.lock().unwrap().len();
+    office.ui("session_restart", json!({"session_id": id})).unwrap();
+    let pty2 = wait_for("the new fake PTY", || office.ptys.lock().unwrap().get(before).cloned());
+    settle(&mut b, "the old stream to end", |_| first.state() == SourceState::Exited(None));
+
+    // Frames go on drawing the same pane, as the UI does; nothing else happens.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let _ = b.poll();
+        b.show_terminals(shown);
+        if b.terminal(&id).is_some_and(|t| t.state() == SourceState::Running && !Arc::ptr_eq(&t, &first)) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the pane never followed the restarted session");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    pty2.emit(b"after the restart\r\n");
+    settle(&mut b, "the new process's output in the pane", |b| {
+        b.terminal(&id).is_some_and(|t| text_of(&screen_of_pane(t.as_ref())).contains("after the restart"))
+    });
 }
 
 #[test]
@@ -219,7 +349,9 @@ fn a_consent_card_from_an_office_agent_shows_on_the_laptop_and_the_first_answer_
 fn a_window_shares_one_connection_between_its_port_and_its_view() {
     let office = Office::new();
     let (id, _pty, _handle) = office.session();
-    let (b, _me) = connect(&office, None, "Laptop");
+    let (mut b, _me) = connect(&office, None, "Laptop");
+    // A pairing from before the names were separated stored this laptop's own name as the label.
+    b.describe("Laptop", "tcp://127.0.0.1:1");
     let (mut port, view, handle) = csm_remote::shared(b);
 
     // The port's calls go to the office and come back; the view sees the same link and mirror.
@@ -232,6 +364,8 @@ fn a_window_shares_one_connection_between_its_port_and_its_view() {
     });
     let status = view.remote().expect("a remote window always has a status");
     assert_eq!(status.link, csm_ui::remote_window::RemoteLink::Connected);
+    // The strip names the office as it names itself, never this laptop ("Laptop").
+    assert_ne!(status.host_name, "Laptop", "{status:?}");
     port.submit("session_rename", json!({"session_id": id, "name": "Shared"}));
     wait_for("the rename's reply", || {
         let (done, _) = port.poll();
@@ -374,4 +508,78 @@ fn a_terminal_is_veiled_while_the_link_is_down_and_clear_again_after() {
     settle(&mut b, "the terminal to be veiled", |b| state(b) == Some(SourceState::Stale));
     settle(&mut b, "the link to come back", live);
     settle(&mut b, "the terminal to run again", |b| state(b) == Some(SourceState::Running));
+}
+
+/// Counts the window's repaint requests (the egui context's `request_repaint` in the app).
+fn repaint_counter(b: &RemoteBackend) -> Arc<std::sync::atomic::AtomicUsize> {
+    let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let c = n.clone();
+    b.set_repaint(Arc::new(move || {
+        c.fetch_add(1, Ordering::SeqCst);
+    }));
+    n
+}
+
+/// Waits (without polling the backend: no frame, no input) until the window was asked to repaint.
+fn woken(n: &std::sync::atomic::AtomicUsize, what: &str) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while n.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < deadline, "the window was never woken for {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A remote window with no focus and no mouse over it gets no frames from eframe: the office's news
+/// must wake it. The link state, a delta and terminal output each request a repaint on their own,
+/// with nobody polling the backend in between.
+#[test]
+fn news_from_the_office_wakes_a_window_nobody_touches() {
+    let office = Office::new();
+    let (id, pty, _handle) = office.session();
+    let (mut b, _me) = connect(&office, None, "Laptop");
+    let n = repaint_counter(&b);
+    woken(&n, "the connection");
+    settle(&mut b, "the session list", |b| live(b) && b.model().sessions.iter().any(|s| s.id == id));
+
+    // A change on the office (a delta), with no frame drawn since.
+    let _ = b.poll();
+    std::thread::sleep(Duration::from_millis(50));
+    n.store(0, Ordering::SeqCst);
+    office.ui("session_rename", json!({"session_id": id, "name": "Renamed on the office"})).unwrap();
+    woken(&n, "a delta");
+    settle(&mut b, "the rename", |b| b.model().sessions.iter().any(|s| s.name == "Renamed on the office"));
+
+    // Terminal output in a shown pane: the emulator is fed on the worker thread, and the window
+    // must draw it.
+    b.show_terminals(std::slice::from_ref(&id));
+    settle(&mut b, "the pane's terminal", |b| b.terminal(&id).is_some_and(|t| t.state() == SourceState::Running));
+    let _ = b.poll();
+    std::thread::sleep(Duration::from_millis(50));
+    n.store(0, Ordering::SeqCst);
+    pty.emit(b"output nobody asked for\r\n");
+    woken(&n, "terminal output");
+}
+
+/// A burst of output is a handful of wakes, not one per chunk.
+#[test]
+fn a_burst_of_output_is_coalesced_into_few_wakes() {
+    let office = Office::new();
+    let (id, pty, _handle) = office.session();
+    let (mut b, _me) = connect(&office, None, "Laptop");
+    let n = repaint_counter(&b);
+    settle(&mut b, "the session list", |b| live(b) && b.model().sessions.iter().any(|s| s.id == id));
+    b.show_terminals(std::slice::from_ref(&id));
+    settle(&mut b, "the pane's terminal", |b| b.terminal(&id).is_some_and(|t| t.state() == SourceState::Running));
+    std::thread::sleep(Duration::from_millis(100));
+    n.store(0, Ordering::SeqCst);
+    let start = Instant::now();
+    for i in 0..2000 {
+        pty.emit(format!("line {i}\r\n").as_bytes());
+    }
+    woken(&n, "the burst");
+    std::thread::sleep(Duration::from_millis(200));
+    let elapsed = usize::try_from(start.elapsed().as_millis()).unwrap();
+    let wakes = n.load(Ordering::SeqCst);
+    // At most one wake per 16 ms frame, plus one for the edge.
+    assert!(wakes <= elapsed / 16 + 2, "{wakes} wakes in {elapsed} ms");
 }

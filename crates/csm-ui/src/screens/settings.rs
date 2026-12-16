@@ -11,6 +11,7 @@ use crate::icons;
 use crate::model::GroupMode;
 use crate::theme::{self, Tokens, icon, radius, semibold, size, space, text};
 use crate::widgets::{self, ButtonKind};
+use csm_core::terminal_font::{BUILTIN_LABEL, FamilyChoice, family_choice};
 
 fn set(key: &str, value: Value) -> Action {
     Action::Tool("settings_set", json!({"key": key, "value": value}))
@@ -134,7 +135,7 @@ fn keyboard(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                     "Press keys…".to_owned()
                 } else {
                     let all: Vec<String> = e.chords().iter().map(ToString::to_string).collect();
-                    if all.is_empty() { "None".to_owned() } else { all.join(" or ") }
+                    if all.is_empty() { "None".to_owned() } else { crate::keys::os_label(&all.join(" or ")).into_owned() }
                 };
                 if widgets::button(ui, ButtonKind::Secondary, None, &shown, None).clicked() {
                     app.ui.settings.keymap_capture = Some(e.id().to_owned());
@@ -148,7 +149,8 @@ fn keyboard(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
 
 pub(crate) fn caption(ui: &mut Ui, s: &str) {
     let t = Tokens::get(ui.ctx());
-    ui.add(egui::Label::new(egui::RichText::new(s).font(theme::regular(text::CAPTION)).color(t.muted)).wrap());
+    let s = crate::keys::os_label(s);
+    ui.add(egui::Label::new(egui::RichText::new(s.as_ref()).font(theme::regular(text::CAPTION)).color(t.muted)).wrap());
 }
 
 pub(crate) fn section(ui: &mut Ui, s: &str) {
@@ -337,7 +339,10 @@ fn general(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         actions,
     );
     number_setting(ui, app, "ClaudeLaunchStaggerMs", "Claude launch stagger", 0..=10_000, "ms", actions);
-    caption(ui, "A flat pause between Claude starts, so two never rewrite ~/.claude.json at once.");
+    caption(
+        ui,
+        "A flat pause between Claude starts, so two never rewrite ~/.claude.json at once. Restoring many Claude sessions takes this long per session (60 at 2000 ms: about 2 minutes); each waiting session shows when it starts.",
+    );
     number_setting(ui, app, "QuitClaudeConcurrency", "Claude sessions closed at once when quitting", 1..=8, "", actions);
     caption(
         ui,
@@ -390,9 +395,14 @@ fn notifications(ui: &mut Ui, app: &CsmApp, actions: &mut Vec<Action>) {
         actions,
     );
     bool_setting(ui, app, "ShowNotificationSound", "Play a sound with notifications", "The system's notification sound.", actions);
+    // No tray icon on Linux (or when the OS refused one): no promise about it.
     caption(
         ui,
-        "Never for the session you are looking at, and at most one per session every 5 seconds. The tray icon shows how many sessions need you either way.",
+        if app.background.tray_available {
+            "Never for the session you are looking at, and at most one per session every 5 seconds. The tray icon shows how many sessions need you either way."
+        } else {
+            "Never for the session you are looking at, and at most one per session every 5 seconds."
+        },
     );
     if widgets::button(ui, ButtonKind::Secondary, Some("send"), "Send a test notification", None).clicked() {
         actions.push(Action::Tool("notification_test", json!({})));
@@ -416,7 +426,8 @@ fn updates(ui: &mut Ui, app: &CsmApp, actions: &mut Vec<Action>) {
 }
 
 /// Settings › General › Storage: the search index's limits (`IndexMaxMb`,
-/// `ClaudeUsageRetentionDays`) and "Clean up now" (`storage_clean`). The engine also cleans up on
+/// `ClaudeUsageRetentionDays`), the scrollback new terminals keep (`TerminalScrollbackLines`) and
+/// "Clean up now" (`storage_clean`). The engine also cleans up on
 /// its own every hour; `storage_info` reports the sizes (shown as a toast).
 fn storage(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     section(ui, "Storage");
@@ -424,6 +435,8 @@ fn storage(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     caption(ui, "Terminal output is kept for search up to this size in total; the oldest lines go first. A closed session's output is removed 30 days after it was last seen.");
     number_setting(ui, app, "ClaudeUsageRetentionDays", "Keep Claude usage for", 0..=3650, "days", actions);
     caption(ui, "Older Claude usage rows are removed (0 keeps them all).");
+    number_setting(ui, app, "TerminalScrollbackLines", "Scrollback per session", 500..=100_000, "lines", actions);
+    caption(ui, "How far back each terminal can scroll, kept in memory. A session uses a new value from its next start.");
     ui.horizontal(|ui| {
         if widgets::button(ui, ButtonKind::Secondary, Some("eraser"), "Clean up now", None).clicked() {
             actions.push(Action::Tool("storage_clean", json!({})));
@@ -435,7 +448,6 @@ fn storage(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
 }
 
 fn appearance(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
-    let t = Tokens::get(ui.ctx());
     section(ui, "Theme");
     let cur = app.ui.settings.str("Theme").unwrap_or("dark").to_ascii_lowercase();
     let options = ["Dark", "Light", "System"];
@@ -468,14 +480,8 @@ fn appearance(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     number_setting(ui, app, "UiZoomPercent", "Interface size", i64::from(*zoom.start())..=i64::from(*zoom.end()), "%", actions);
     caption(ui, "Text, icons and spacing of the whole window; terminals keep their own font size. Ctrl+= and Ctrl+- step it, Ctrl+0 resets it.");
     section(ui, "Terminal");
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Font").font(theme::regular(text::BODY)).color(t.fg));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let face = lock_face(app);
-            ui.label(egui::RichText::new(face).font(theme::mono(text::MONO)).color(t.fg2));
-        });
-    });
-    caption(ui, "The built-in JetBrains Mono, or the font passed with --font at start-up.");
+    terminal_font(ui, app, actions);
+    slashed_zero(ui, app, actions);
     number_setting(ui, app, "TerminalFontPoints", "Font size (0 = default)", 0..=32, "pt", actions);
     number_setting(ui, app, "TerminalPadding", "Padding inside a pane", 0..=32, "pt", actions);
     bool_setting(
@@ -502,6 +508,16 @@ fn appearance(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         "Keeps typing on a new line instead of sending the prompt. cmd.exe may clear the line instead.",
         actions,
     );
+    if cfg!(target_os = "macos") {
+        bool_setting(
+            ui,
+            app,
+            "OptionAsMeta",
+            "Use Option as Meta",
+            "Option+letter sends Esc and the letter, for shortcuts like Option+B in the shell. Off, Option types the characters your keyboard layout puts on it, such as @, [ and {.",
+            actions,
+        );
+    }
     section(ui, "Windows Terminal profiles");
     bool_setting(
         ui,
@@ -548,14 +564,93 @@ fn theme_row(ui: &mut Ui, entry: &theme::ThemeEntry, slot: &str, selected: bool)
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
-/// The primary terminal face's name.
-fn lock_face(app: &CsmApp) -> String {
+/// The terminal face drawn now, and whether `--font` pinned it for this run.
+fn drawn_face(app: &CsmApp) -> (String, bool) {
     let host = crate::terminal::lock(&app.host);
-    let d = host.renderer.fonts.describe();
-    let name = d.split(" (").next().unwrap_or_default();
-    // "<face> <size>pt": the face is what this row is about.
-    let face = name.rsplit_once(' ').map_or(name, |(f, _)| f);
-    if face.starts_with("JetBrainsMono") { "JetBrains Mono (built in)".to_string() } else { face.to_string() }
+    let fonts = &host.renderer.fonts;
+    let name = if fonts.primary_is_builtin() { BUILTIN_LABEL.to_owned() } else { fonts.primary_name().to_owned() };
+    (name, fonts.pinned)
+}
+
+/// Settings › Appearance › Terminal › Font: the built-in JetBrains Mono, then the installed
+/// families (`font_list`), monospace ones only unless "Show all fonts" is on. Picking one saves
+/// `TerminalFontFamily` (`settings_set`, which checks the family is installed); the app then
+/// loads and checks the face on a worker and draws with it, with no restart.
+fn terminal_font(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
+    let t = Tokens::get(ui.ctx());
+    let saved = app.ui.settings.str("TerminalFontFamily").unwrap_or_default().to_owned();
+    let chosen = match family_choice(&saved) {
+        FamilyChoice::BuiltIn => None,
+        FamilyChoice::Installed(n) => Some(n),
+    };
+    let shown = chosen.clone().unwrap_or_else(|| BUILTIN_LABEL.to_owned());
+    let all = app.ui.settings.fonts_all;
+    let families: Option<Vec<(String, bool)>> = app.ui.settings.fonts.get("families").and_then(Value::as_array).map(|list| {
+        list.iter()
+            .filter_map(|f| Some((f.get("name")?.as_str()?.to_owned(), f.get("monospace").and_then(Value::as_bool).unwrap_or(false))))
+            .filter(|(_, mono)| all || *mono)
+            .collect()
+    });
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Font").font(theme::regular(text::BODY)).color(t.fg));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let r = egui::ComboBox::from_id_salt("settings-terminal-font").selected_text(shown.clone()).width(size::FIELD_W).height(size::FONT_LIST_H).show_ui(
+                ui,
+                |ui| {
+                    if ui.selectable_label(chosen.is_none(), BUILTIN_LABEL).clicked() && chosen.is_some() {
+                        actions.push(set("TerminalFontFamily", json!("")));
+                    }
+                    match &families {
+                        None => {
+                            ui.label(egui::RichText::new("Looking for installed fonts…").font(theme::regular(text::CAPTION)).color(t.muted));
+                        }
+                        Some(list) => {
+                            for (name, _) in list {
+                                let on = chosen.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(name));
+                                if ui.selectable_label(on, name.as_str()).clicked() && !on {
+                                    actions.push(set("TerminalFontFamily", json!(name)));
+                                }
+                            }
+                        }
+                    }
+                },
+            );
+            r.response.widget_info(move || egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, format!("Terminal font: {shown}")));
+        });
+    });
+    if widgets::toggle(ui, all, "Show all fonts", Some("Proportional fonts too. A terminal draws every character in the same width, so they look spaced out.")).clicked() {
+        app.ui.settings.fonts_all = !all;
+    }
+    let (drawn, pinned) = drawn_face(app);
+    let note = if pinned {
+        format!("This run draws {drawn}, given with --font at start-up; the font chosen here applies when the app starts without it.")
+    } else {
+        format!(
+            "Drawn now: {drawn}. Installed fonts, monospace ones first; a theme with its own terminal font uses it while the built-in font is chosen. A font that cannot be used falls back to the built-in one, with a notice."
+        )
+    };
+    caption(ui, &note);
+}
+
+/// Settings › Appearance › Terminal › Slashed zero (`TerminalSlashedZero`): Automatic (null)
+/// follows the font, On and Off are the person's choice. Glyphs are drawn again at once.
+fn slashed_zero(ui: &mut Ui, app: &CsmApp, actions: &mut Vec<Action>) {
+    let t = Tokens::get(ui.ctx());
+    let values = [Value::Null, Value::Bool(true), Value::Bool(false)];
+    let cur = app.ui.settings.values.get("TerminalSlashedZero").cloned().unwrap_or(Value::Null);
+    let sel = values.iter().position(|v| *v == cur).or(Some(0));
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Slashed zero").font(theme::regular(text::BODY)).color(t.fg));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if let Some(i) = widgets::segmented(ui, "Slashed zero", &["Automatic", "On", "Off"], sel)
+                && Some(i) != sel
+                && let Some(v) = values.get(i)
+            {
+                actions.push(set("TerminalSlashedZero", v.clone()));
+            }
+        });
+    });
+    caption(ui, "Automatic: on for the built-in JetBrains Mono (at terminal sizes its dotted zero reads as an 8), off for a picked font, which is drawn as designed.");
 }
 
 fn groups(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
@@ -598,8 +693,16 @@ fn mcp(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         actions,
     );
     caption(ui, "Any MCP client can use them by hand: claude mcp add codeshell -- csm mcp");
+    bool_setting(
+        ui,
+        app,
+        "ResumeRemoteControl",
+        "Turn Remote Control back on when a session resumes",
+        "A Claude session that had Remote Control on when it last ran starts again with --remote-control after a restore, wake or restart, so you can go on from claude.ai or the Claude app. Turning it off inside the session (/remote-control) is remembered. Local sessions only.",
+        actions,
+    );
     section(ui, "Always allowed");
-    caption(ui, "Clients that answered “Always for this client” on a consent card. Revoke one and it asks again.");
+    caption(ui, "Clients that answered “Always” on a consent card, each for one project. Revoke one and it asks again.");
     let grants = app.ui.settings.grants.clone();
     widgets::card_frame(&t).inner_margin(egui::Margin::symmetric(space::MD as i8, space::XS as i8)).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -617,6 +720,8 @@ fn mcp(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         for (i, g) in grants.iter().enumerate() {
             let client = g["client"].as_str().unwrap_or_default().to_string();
             let tool = g["tool"].as_str().unwrap_or_default().to_string();
+            let scope = g["scope"].as_str().unwrap_or_default().to_string();
+            let place = if scope == "none" { "outside any session".to_owned() } else { format!("in {scope}") };
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), size::CONTROL_LG), Sense::hover());
             if i > 0 {
                 ui.painter().hline(r.x_range(), r.min.y, Stroke::new(size::HAIRLINE, t.surface0));
@@ -628,12 +733,12 @@ fn mcp(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                 ui,
                 pos2(cr.max.x + space::SM, r.center().y),
                 Align2::LEFT_CENTER,
-                &format!("may run {title} ({tool})"),
+                &format!("may run {title} ({tool}) {place}"),
                 theme::regular(text::CAPTION),
                 t.muted,
                 b.min.x - cr.max.x - space::LG,
             );
-            let label = format!("Revoke {client} · {tool}");
+            let label = format!("Revoke {client} · {tool} · {scope}");
             let resp = ui
                 .scope_builder(UiBuilder::new().max_rect(b).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
                     widgets::button(ui, ButtonKind::Danger, None, "Revoke", None)
@@ -641,7 +746,7 @@ fn mcp(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                 .inner;
             resp.widget_info(move || egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label.clone()));
             if resp.clicked() {
-                actions.push(Action::Tool("grant_revoke", json!({"client": client, "tool": tool})));
+                actions.push(Action::Tool("grant_revoke", json!({"client": client, "tool": tool, "scope": scope})));
             }
         }
     });

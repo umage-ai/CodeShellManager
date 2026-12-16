@@ -26,6 +26,7 @@ for one); `docs/design/keyboard.md` has the current list of gaps.
 | `Ctrl+Alt+PgUp` / `Ctrl+Alt+PgDn` | Previous / next rail tab |
 | `Ctrl+PgUp` / `Ctrl+PgDn` | Previous / next add-on screen tab (while one is open) |
 | `Ctrl+Alt+Arrows` | Focus the pane in that direction |
+| `Ctrl+Alt+Shift+Arrows` | Swap the active pane with the one in that direction (Move left / right / up / down; the session list follows) |
 | `Ctrl+F` | Search all output and notes |
 | `Ctrl+I` | Show or hide the inspector |
 | `Ctrl+Shift+N` | Notes for the active session |
@@ -33,6 +34,7 @@ for one); `docs/design/keyboard.md` has the current list of gaps.
 | `Ctrl+Shift+C` | Copy Claude's last reply (nothing selected) |
 | `F5` / `Shift+F5` / `Ctrl+Shift+F5` | Run (shows it if running) / stop / restart (asks first) the default run command |
 | `Ctrl+,` | Settings |
+| `Ctrl+Alt+R` | Open a remote window onto a paired computer: with one, its window; with several, a picker (most recently used first); with none, the connect dialog. A window already open comes to the front |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Larger / smaller / 100% interface |
 | `F10` | Main menu: every action, by area |
 | `Shift+F10` | Menu of the focused item (outside the terminal) |
@@ -89,7 +91,7 @@ itself.
 
 ## Terminals and these keys
 
-Every shortcut in the table above is taken from a focused terminal (F6, F10, Ctrl+Alt+Arrows,
+Every chord in the table above (not Esc or `?`) is taken from a focused terminal (F6, F10, Ctrl+Alt+Arrows,
 Ctrl+1 to Ctrl+9, Ctrl+Tab and Ctrl+J among them), with two exceptions: Shift+F10 stays with the
 terminal, and Ctrl+PgUp and Ctrl+PgDn go to the screen tabs only while an add-on screen is open
 (with none, a terminal keeps them; vim uses them for its tabs). Programs that use the same keys

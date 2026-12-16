@@ -1,9 +1,9 @@
-# CodeShellManager 2 (branch `v2`)
+# CodeShellManager 2
 
-CodeShellManager 2 is the cross-platform Rust rewrite (egui + wgpu) of the WPF app. It lives on
-the long-lived `v2` branch of `umage-ai/CodeShellManager`; `main` stays the WPF 1.x line and
-takes its hotfixes as before. The rewrite's history (formerly `umage-ai/CodeShellManager-rs`)
-is merged into this branch. **Read `docs/plan.md` first**: the architecture, decisions and
+CodeShellManager 2 is the cross-platform Rust rewrite (egui + wgpu) of the WPF app. Since 2.0.0
+it is the app on `main` of `umage-ai/CodeShellManager`; the WPF app (0.x) is history, kept in the
+repo's tags and in `docs/wpf/`. It was built on the `v2` branch, which is now frozen: work goes
+to `main`. The rewrite's history (formerly `umage-ai/CodeShellManager-rs`) is merged in. **Read `docs/plan.md` first**: the architecture, decisions and
 phases are there. `docs/wpf/lessons.md` is the WPF app's CLAUDE.md, the record of hard-won
 behaviour (ConPTY, git, quoting, restart and shutdown races); when porting a feature, read its
 section there and carry over the invariant, not the C# shape.
@@ -34,7 +34,7 @@ cargo xtask ci --skip-cargo                      # layers, source policy, tool c
   and goes to winget (`UmageAI.CodeShellManager`) and Chocolatey (`codeshellmanager`) by
   dispatching `winget.yml` / `chocolatey.yml` with its tag, by hand, only when Allan says so.
 - A dry run (unsigned MSI and zip as a workflow artifact, no release):
-  `gh workflow run release-v2.yml --ref v2 -f channel=beta|stable`.
+  `gh workflow run release-v2.yml --ref main -f channel=beta|stable`.
 - MSI versions are numeric: `2.0.0-beta.N` -> `2.0.0.N`, `-rc.N` -> `2.0.0.(100+N)`, final -> `2.0.0`.
 - The channel is compiled in: `CSM_CHANNEL=beta` (set by `release-v2.yml` for beta builds;
   unset = stable, also for every local build) gives a beta its own data folders
@@ -56,14 +56,14 @@ cargo xtask ci --skip-cargo                      # layers, source policy, tool c
   honestly; consent for MCP callers is derived from them. Widget-level input (keystrokes into the
   focused pane, scrolling, selection, resize) goes straight to the session's terminal handle and
   is not a tool; programmatic input is (`session_send_text`).
-- **Remote:** `github.com/umage-ai/CodeShellManager`. Version 2 work goes to `v2`, never to
-  `main` (the WPF line), and only after a merge that passes the gate above. Agents working on
+- **Remote:** `github.com/umage-ai/CodeShellManager`. Work goes to `main` through a pull request
+  from a feature branch, and only after the gate above passes. `v2` is frozen; never push to it. Agents working on
   feature branches never push and never add remotes.
 - **Layering:** `csm-core` (pure) → `csm-pty`, `csm-term` → `csm-services` → `csm-engine` →
   `csm-ui` → `apps/*`. Lower crates never depend on higher ones; only `csm-ui` and apps use egui.
 - **`unsafe`:** workspace lint is `deny`; every crate root has `#![forbid(unsafe_code)]` except
-  `csm-pty`, whose Windows ConPTY module alone may `#[allow(unsafe_code)]`, each block with a
-  `// SAFETY:` comment.
+  `csm-pty`, whose Windows ConPTY module and one-call AppUserModelID module (`app_id.rs`) alone
+  may `#[allow(unsafe_code)]`, each block with a `// SAFETY:` comment.
 - **Never crash on input.** No `unwrap`/`expect`/`panic!`/indexing on values derived from PTY
   output, state files, imports, OSC payloads or git output. Tests may unwrap.
 - **Never block the UI thread.** No process spawn, file or network I/O, or lock waits in egui

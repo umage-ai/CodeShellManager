@@ -956,13 +956,26 @@ pub mod size {
     pub const WINDOW_MIN: [f32; 2] = [760.0, 480.0];
     /// Below this window width the sidebar folds to the rail.
     pub const COMPACT_W: f32 = 1000.0;
-    pub const INSPECTOR_MIN: f32 = 280.0;
+    /// The narrowest the inspector is dragged: its tab row (the open tab labelled, the others as
+    /// icons) and its widest single control (a button such as "Usage by model and day") fit,
+    /// beside the body's margins and a scroll bar. Every tab lays out at this width.
+    pub const INSPECTOR_MIN: f32 = 300.0;
+    /// The room the inspector always leaves the panes beside it: widening it stops here, so the
+    /// terminals are never squeezed to nothing.
+    pub const INSPECTOR_PANES_MIN: f32 = 360.0;
+    /// The most of the window body the inspector may take, whatever the panes' minimum allows.
+    pub const INSPECTOR_MAX_FRACTION: f32 = 0.7;
+    /// The inspector's default width is [`INSPECTOR`](size::INSPECTOR) or this much of the body,
+    /// whichever is less.
+    pub const INSPECTOR_DEFAULT_FRACTION: f32 = 0.4;
     /// The settings page's section list.
     pub const SETTINGS_NAV_W: f32 = 200.0;
     /// The settings page's column of controls.
     pub const SETTINGS_W: f32 = 620.0;
     /// A text field in a settings row.
     pub const FIELD_W: f32 = 300.0;
+    /// The terminal font list's drop-down (Settings › Appearance), at most.
+    pub const FONT_LIST_H: f32 = 320.0;
     /// The shortcut list.
     pub const HELP_W: f32 = 560.0;
     /// A pane edge that takes a split drop: this fraction of the pane's width or height.
@@ -1015,9 +1028,13 @@ pub mod alpha {
 /// How long a toast stays, and the status glyph animation rate.
 pub mod timing {
     pub const TOAST_SECS: f32 = 3.2;
+    /// A failure stays longer: it says why something did not happen, and has to be read.
+    pub const ERROR_TOAST_SECS: f32 = 8.0;
     /// Working glyphs turn at this many frames per second, and only while visible: a spinner
     /// repainting every frame would pin a core with many panes.
     pub const SPINNER_FPS: f32 = 10.0;
+    /// …and at this many while their window is unfocused or minimised.
+    pub const SPINNER_FPS_BACKGROUND: f32 = 2.0;
 }
 
 // ---- fonts ---------------------------------------------------------------------------------
@@ -1095,6 +1112,15 @@ fn install_ui_font(ctx: &egui::Context, ui_font: &UiFont, scale_percent: u16) {
             (custom("Figtree"), custom("Figtree-Medium"), custom("Figtree-SemiBold"))
         }
     };
+    // JetBrains Mono last: symbols Figtree and egui's fonts lack (▸ ▾ ● ⋯ ❯ ➜ and the box drawing
+    // in text from sessions and git) draw from it rather than as tofu.
+    let last_resort = |mut v: Vec<String>| {
+        if !v.iter().any(|f| f == "JetBrainsMono") {
+            v.push("JetBrainsMono".to_owned());
+        }
+        v
+    };
+    let (regular_f, medium_f, semibold_f) = (last_resort(regular_f), last_resort(medium_f), last_resort(semibold_f));
     fonts.families.insert(FontFamily::Proportional, regular_f);
     fonts.families.insert(medium_family(), medium_f);
     fonts.families.insert(semibold_family(), semibold_f);

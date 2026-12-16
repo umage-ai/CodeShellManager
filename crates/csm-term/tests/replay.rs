@@ -545,3 +545,25 @@ fn random_streams_with_scrollback_replay() {
     assert_eq!(seen_gaps, KNOWN_SCROLLBACK_WRAP_GAPS.len());
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// What an attach holds the terminal lock for: the snapshot only, not its VT rendering.
+#[test]
+#[ignore = "timing, release mode"]
+fn attach_lock_time_bench() {
+    let mut t = term(120, 40);
+    for i in 0..3000 {
+        t.advance(format!("\x1b[3{}mline {i} {}\x1b[0m\r\n", i % 8, "x".repeat(90)).as_bytes());
+    }
+    let n = 50;
+    let start = std::time::Instant::now();
+    for _ in 0..n {
+        std::hint::black_box(serialize(&mut t, 1000));
+    }
+    let whole = start.elapsed() / n;
+    let start = std::time::Instant::now();
+    for _ in 0..n {
+        std::hint::black_box(snapshot(&mut t, 1000));
+    }
+    let snap = start.elapsed() / n;
+    eprintln!("attach with 1000 history lines: lock held {whole:?} before, {snap:?} now");
+}

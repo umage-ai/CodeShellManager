@@ -2,10 +2,13 @@
 //! through the `csm-services` builders (MSVCRT quoting, the WSL `-e` / SSH single-argument
 //! rules) and is split back into argv elements, which `csm-pty` quotes again for CreateProcess.
 //!
-//! The only shell payload is the user's own command (`pwsh -NoExit -Command <command> <args>`
+//! The only shell payload is the user's own command (`pwsh -NoExit -Command "<command> <args>"`
 //! on Windows, `$SHELL -l -i -c` elsewhere), exactly as the WPF app runs it, so profile functions
-//! (`claudelocal`) resolve as bare commands. Anything the app adds to that payload (a
-//! `--resume <id>`) is validated to a strict alphabet first.
+//! (`claudelocal`) resolve as bare commands. The payload is always ONE argv element holding the
+//! line as typed, so the shell parses the user's own quoting (never split into words first: pwsh
+//! re-joins the words after `-Command` with their quotes gone). A shell the user starts directly
+//! on Windows gets the rest of its line verbatim (`Plan::verbatim`). Anything the app adds to the
+//! payload (a `--resume <id>`) is validated to a strict alphabet first.
 //!
 //! [`plan`] is pure. [`resolve`] does the I/O (Claude resume lookup, pwsh location, folder
 //! check) and must run on a worker thread.
@@ -24,12 +27,24 @@ use crate::{proc, which, wsl_probe};
 
 /// The environment changes every session and run command starts with (issue #162): the
 /// launching terminal's session markers (`CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `WT_SESSION`,
-/// `VSCODE_*`, …) removed, `TERM_PROGRAM`/`TERM_PROGRAM_VERSION`/`CSM_ENV` set. Reads the
+/// `VSCODE_*`, …) removed, `TERM_PROGRAM`/`TERM_PROGRAM_VERSION`/`CSM_ENV` set (and on macOS
+/// `LANG` when the app has no locale: `session_env::locale_default`). Reads the
 /// current environment's names, fresh each time; call it on the spawning worker.
+///
+/// Also `CSM_INSTANCE` = this app's pid: a `csm` run inside the session, and the `csm mcp` a
+/// Claude session starts, talk to this app, never to whichever instance is the default (a test
+/// copy's sessions stay with the test copy, the person's app's sessions with it).
 pub fn inherited_env_changes() -> Vec<(OsString, Option<OsString>)> {
     let names: Vec<OsString> = std::env::vars_os().map(|(k, _)| k).collect();
-    csm_core::session_env::session_env_changes(names.iter().map(OsString::as_os_str), env!("CARGO_PKG_VERSION"))
+    let mut out = csm_core::session_env::session_env_changes(names.iter().map(OsString::as_os_str), env!("CARGO_PKG_VERSION"));
+    out.push((INSTANCE_ENV.into(), Some(std::process::id().to_string().into())));
+    // macOS: an app started from Finder has no locale; sessions get UTF-8.
+    out.extend(csm_core::session_env::locale_default(cfg!(target_os = "macos"), |n: &str| std::env::var_os(n)));
+    out
 }
+
+/// The variable `csm` reads to pick an instance (`--instance` on its command line wins).
+pub const INSTANCE_ENV: &str = "CSM_INSTANCE";
 
 /// `ClaudeSessionService.IsClaudeCommand`.
 pub fn is_claude_command(command: &str) -> bool {
@@ -41,6 +56,9 @@ pub fn is_claude_command(command: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
     pub argv: Vec<String>,
+    /// Windows only: `argv` is just the program and this follows it on the command line verbatim
+    /// (a shell the user starts directly: `cmd /k …` parses its own line, not by MSVCRT rules).
+    pub verbatim: Option<String>,
     /// `None`: the user's home folder.
     pub cwd: Option<PathBuf>,
     pub is_claude: bool,
@@ -67,6 +85,7 @@ fn spec_of(s: &ShellSession, wsl_shell: Option<&str>) -> LaunchSpec {
         ssh_port: s.ssh_port,
         ssh_remote_folder: s.ssh_remote_folder.clone(),
         ssh_config_file: s.ssh_config_file.clone(),
+        ssh_key_file: s.ssh_key_file.clone(),
         ssh_remote_argv: s.ssh_remote_argv.clone(),
         wsl_distro: s.wsl_distro.clone(),
         wsl_user: s.wsl_user.clone(),
@@ -124,6 +143,46 @@ pub fn with_claude_name(s: &ShellSession) -> ShellSession {
     c
 }
 
+/// The flag that turns Claude Code's Remote Control on at start (`claude --help`: "Start an
+/// interactive session with Remote Control enabled (optionally named)").
+pub const REMOTE_CONTROL_FLAG: &str = "--remote-control";
+
+/// The user's own words already ask for Remote Control (`--remote-control [name]`, `--rc`).
+fn has_remote_control_flag(text: &str) -> bool {
+    text.split_whitespace().any(|w| {
+        let w = w.trim_matches(['"', '\'']);
+        w == "--rc" || w == REMOTE_CONTROL_FLAG || w.starts_with("--rc=") || w.starts_with("--remote-control=")
+    })
+}
+
+/// Settings › Claude "Turn Remote Control back on when a session resumes": a local Claude session
+/// whose Remote Control was on when it last ran (`ShellSession::remote_control_was_on`) gets
+/// [`REMOTE_CONTROL_FLAG`] at the **end** of its arguments. The flag takes an optional name, so
+/// nothing may follow it that Claude would read as one. Only for local Claude sessions (the only
+/// ones whose Remote Control is detected), not for re-run sessions, not when the arguments already
+/// ask for it, and not after a bare `--` (what follows that is the prompt). A fixed literal: no
+/// value is interpolated.
+pub fn with_remote_control(s: &ShellSession) -> ShellSession {
+    let mut c = s.clone();
+    if !s.remote_control_was_on || !remote_control_applies(s) {
+        return c;
+    }
+    let args = s.args.trim();
+    c.args = if args.is_empty() { REMOTE_CONTROL_FLAG.to_owned() } else { format!("{args} {REMOTE_CONTROL_FLAG}") };
+    c
+}
+
+/// [`with_remote_control`] would add the flag to this session if its Remote Control had been on
+/// (whether it was on aside).
+pub(crate) fn remote_control_applies(s: &ShellSession) -> bool {
+    s.kind == SessionKind::Local
+        && !s.resume_rerun
+        && is_claude_command(&s.command)
+        && !has_remote_control_flag(&s.args)
+        && !has_remote_control_flag(&s.command)
+        && !s.args.split_whitespace().any(|w| w == "--")
+}
+
 const PASSTHROUGH_SHELLS: [&str; 10] = ["cmd", "powershell", "pwsh", "wsl", "bash", "zsh", "sh", "ssh", "nu", "fish"];
 
 fn is_passthrough_shell(command: &str) -> bool {
@@ -156,6 +215,7 @@ pub fn plan_with(s: &ShellSession, claude_id: Option<ClaudeId<'_>>, wrapper: &st
     if let Some(msg) = s.launch_validation_error() {
         return Err(msg.to_owned());
     }
+    let mut verbatim = None;
     let argv = match s.kind {
         SessionKind::Local => {
             let command = s.command.trim();
@@ -173,7 +233,9 @@ pub fn plan_with(s: &ShellSession, claude_id: Option<ClaudeId<'_>>, wrapper: &st
             }
             let full = if args.is_empty() { command.to_owned() } else { format!("{command} {args}") };
             if cfg!(windows) {
-                split_command_line(&sl::build_cmd_line(command, &full, wrapper))
+                let l = sl::build_windows_launch(command, &full, wrapper);
+                verbatim = l.verbatim_tail;
+                l.argv
             } else if is_passthrough_shell(command) {
                 // POSIX words, not the Windows MSVCRT rules: `sh -c 'echo hi'` must reach sh as
                 // three arguments. Windows splitting ignores single quotes, so on Unix a quoted
@@ -202,7 +264,7 @@ pub fn plan_with(s: &ShellSession, claude_id: Option<ClaudeId<'_>>, wrapper: &st
         SessionKind::Local if !s.working_folder.trim().is_empty() => Some(PathBuf::from(s.working_folder.trim())),
         _ => None,
     };
-    Ok(Plan { argv, cwd, is_claude, path: None, claude_session_id: None })
+    Ok(Plan { argv, verbatim, cwd, is_claude, path: None, claude_session_id: None })
 }
 
 /// [`resolve_with`] for a session alone in its folder (tests).
@@ -211,11 +273,20 @@ pub fn resolve(s: &ShellSession, resume: bool, mcp: Option<&McpOffer>) -> Result
     resolve_with(s, resume, true, mcp)
 }
 
+/// Why a session of this kind cannot start on this OS, if it cannot: WSL exists only on Windows
+/// (a session restored from a Windows state file or backup shows this instead of trying `wsl.exe`).
+fn wsl_unavailable(kind: SessionKind, windows: bool) -> Option<&'static str> {
+    (kind == SessionKind::Wsl && !windows).then_some("WSL sessions run on Windows only. This session was made on Windows; edit it to run locally or over SSH.")
+}
+
 /// [`plan_with`] plus its I/O: the Claude conversation lookup, the PowerShell to wrap with, and a
 /// folder that no longer exists falling back to home (the WPF rule). `sole_in_folder`: no other
 /// CSM Claude session works in this folder (false: a resume never adopts a newer transcript of
 /// the folder). Blocking; worker threads only.
 pub fn resolve_with(s: &ShellSession, resume: bool, sole_in_folder: bool, mcp: Option<&McpOffer>) -> Result<Plan, String> {
+    if let Some(why) = wsl_unavailable(s.kind, cfg!(windows)) {
+        return Err(why.to_owned());
+    }
     // "Offer CodeShellManager's tools to Claude sessions" (Settings → MCP, off by default): a local
     // Claude session gets `--mcp-config <file>` pointing at `csm mcp --session <id>`, so its calls
     // carry the session id and the consent card can say "Claude in <name> wants to…".
@@ -487,6 +558,13 @@ mod tests {
     }
 
     #[test]
+    fn sessions_are_told_which_app_started_them() {
+        let env = inherited_env_changes();
+        let pid = std::process::id().to_string();
+        assert!(env.iter().any(|(k, v)| k == INSTANCE_ENV && v.as_deref() == Some(std::ffi::OsStr::new(&pid))), "{env:?}");
+    }
+
+    #[test]
     #[cfg(windows)]
     fn wsl_blank_and_tilde_folders_mean_home_unquoted() {
         for folder in ["", "  ", "~"] {
@@ -503,6 +581,15 @@ mod tests {
     }
 
     /// What `wsl_session` does to a folder that needs no probe.
+    #[cfg(windows)]
+    #[test]
+    fn wsl_sessions_refuse_to_start_off_windows() {
+        assert!(wsl_unavailable(SessionKind::Wsl, false).is_some());
+        assert!(wsl_unavailable(SessionKind::Wsl, true).is_none());
+        assert!(wsl_unavailable(SessionKind::Local, false).is_none());
+        assert!(wsl_unavailable(SessionKind::Ssh, false).is_none());
+    }
+
     #[cfg(windows)]
     fn wsl_session_no_probe(folder: &str) -> ShellSession {
         wsl_session(&wsl(folder)).unwrap()
@@ -530,11 +617,12 @@ mod tests {
     #[cfg(windows)]
     fn local_commands_are_wrapped_and_shells_pass_through() {
         let p = plan(&local("claude", "--model \"a b\""), Some("0b1c-22"), "pwsh.exe", "/bin/sh").unwrap();
-        assert_eq!(p.argv, ["pwsh.exe", "-NoExit", "-Command", "claude", "--resume", "0b1c-22", "--model", "a b"]);
+        assert_eq!(p.argv, ["pwsh.exe", "-NoExit", "-Command", "claude --resume 0b1c-22 --model \"a b\""]);
+        assert_eq!(p.verbatim, None);
         assert!(p.is_claude);
         assert_eq!(p.cwd.as_deref(), Some(Path::new(r"C:\src\a b")));
         let p = plan(&local("cmd", "/c echo hi"), None, "pwsh.exe", "/bin/sh").unwrap();
-        assert_eq!(p.argv, ["cmd", "/c", "echo", "hi"]);
+        assert_eq!((p.argv.as_slice(), p.verbatim.as_deref()), (["cmd".to_owned()].as_slice(), Some("/c echo hi")));
     }
 
     #[test]
@@ -579,6 +667,26 @@ mod tests {
         assert_eq!(p.argv[4], "agent-1");
         assert_eq!(p.argv[5], "tmux new-session -A -s 'ma in; rm -rf x'");
         assert_eq!(p.argv.len(), 6);
+    }
+
+    #[test]
+    fn ssh_key_file_reaches_the_session_and_its_port_forwards() {
+        let s = ShellSession {
+            id: "s".into(),
+            kind: SessionKind::Ssh,
+            ssh_host: "box".into(),
+            ssh_key_file: "C:\\my keys\\id \"x\"".into(),
+            command: "bash".into(),
+            ..Default::default()
+        };
+        let p = plan(&s, None, "pwsh.exe", "/bin/sh").unwrap();
+        assert_eq!(&p.argv[..5], ["ssh", "-i", "C:\\my keys\\id \"x\"", "-t", "box"], "{:?}", p.argv);
+        // The forward's connection keeps `-i` and its value.
+        let conn = csm_services::ssh_ports::connection_of(&p.argv).unwrap();
+        assert_eq!(conn.args, ["-i", "C:\\my keys\\id \"x\"", "box"]);
+        let dash = ShellSession { ssh_key_file: "-oProxyCommand=calc".into(), ..s };
+        let p = plan(&dash, None, "pwsh.exe", "/bin/sh").unwrap();
+        assert_eq!(&p.argv[..4], ["ssh", "-i", "-oProxyCommand=calc", "-t"], "{:?}", p.argv);
     }
 
     #[test]
@@ -672,7 +780,7 @@ mod tests {
     #[cfg(windows)]
     fn the_session_id_goes_before_the_users_arguments() {
         let p = plan_with(&local("claude", "--model x"), Some(ClaudeId::New("abc-1")), "pwsh.exe", "/bin/sh", None).unwrap();
-        assert_eq!(p.argv, ["pwsh.exe", "-NoExit", "-Command", "claude", "--session-id", "abc-1", "--model", "x"]);
+        assert_eq!(p.argv, ["pwsh.exe", "-NoExit", "-Command", "claude --session-id abc-1 --model x"]);
         let p = plan_with(&local("claude", ""), Some(ClaudeId::New("x; calc")), "pwsh.exe", "/bin/sh", None).unwrap();
         assert!(!p.argv.iter().any(|a| a.contains("calc")), "{:?}", p.argv);
     }
@@ -928,13 +1036,59 @@ mod claude_name_tests {
         assert_eq!(with_claude_name(&claude("'''", "")).args, "", "nothing safe left: no flag");
     }
 
+    fn rc(args: &str) -> ShellSession {
+        ShellSession { remote_control_was_on: true, ..claude("My repo", args) }
+    }
+
+    #[test]
+    fn remote_control_goes_last_only_where_it_was_on() {
+        assert_eq!(with_remote_control(&rc("")).args, "--remote-control");
+        assert_eq!(with_remote_control(&rc("  --model opus ")).args, "--model opus --remote-control");
+        // After a quoted prompt: the prompt keeps its quotes and nothing follows the flag.
+        assert_eq!(with_remote_control(&rc(r#"--model opus "fix the build""#)).args, r#"--model opus "fix the build" --remote-control"#);
+        // Not remembered: nothing added.
+        assert_eq!(with_remote_control(&claude("My repo", "--model opus")).args, "--model opus");
+    }
+
+    #[test]
+    fn remote_control_is_not_added_twice_nor_where_it_cannot_work() {
+        for args in ["--rc", "--remote-control", "--remote-control mine", "--remote-control=mine", "--rc=x", "-- --remote-control later"] {
+            assert_eq!(with_remote_control(&rc(args)).args, args, "{args}");
+        }
+        assert_eq!(with_remote_control(&rc("-- a prompt")).args, "-- a prompt", "after -- it would be part of the prompt");
+        let ssh = ShellSession { kind: SessionKind::Ssh, ..rc("") };
+        assert_eq!(with_remote_control(&ssh).args, "");
+        let wsl = ShellSession { kind: SessionKind::Wsl, ..rc("") };
+        assert_eq!(with_remote_control(&wsl).args, "");
+        let shell = ShellSession { command: "pwsh".into(), ..rc("") };
+        assert_eq!(with_remote_control(&shell).args, "");
+        let rerun = ShellSession { resume_rerun: true, ..rc("") };
+        assert_eq!(with_remote_control(&rerun).args, "");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_resumed_session_with_remote_control_and_its_name_has_the_flag_last() {
+        let s = with_remote_control(&with_claude_name(&ShellSession { working_folder: r"C:src".into(), ..rc("--model opus") }));
+        let p = plan(&s, Some("0b1c-22"), "pwsh.exe", "/bin/sh").unwrap();
+        assert_eq!(p.argv, ["pwsh.exe", "-NoExit", "-Command", "claude --resume 0b1c-22 --name 'My repo' --model opus --remote-control"]);
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn a_resumed_session_with_remote_control_and_its_name_has_the_flag_last() {
+        let s = with_remote_control(&with_claude_name(&ShellSession { working_folder: "/src".into(), ..rc("--model opus") }));
+        let p = plan(&s, Some("0b1c-22"), "pwsh.exe", "/bin/sh").unwrap();
+        assert_eq!(p.argv, ["/bin/sh", "-l", "-i", "-c", "claude --resume 0b1c-22 --name 'My repo' --model opus --remote-control"]);
+    }
+
     #[test]
     #[cfg(windows)]
     fn the_argv_on_windows_carries_the_quoted_name_to_powershell() {
         let s = with_claude_name(&ShellSession { working_folder: r"C:\src".into(), ..claude("My repo", "--model opus") });
         let p = plan(&s, Some("0b1c-22"), "pwsh.exe", "/bin/sh").unwrap();
-        // pwsh joins the words after -Command with spaces: `claude --resume … --name 'My repo' …`.
-        assert_eq!(p.argv, ["pwsh.exe", "-NoExit", "-Command", "claude", "--resume", "0b1c-22", "--name", "'My", "repo'", "--model", "opus"]);
+        // One PowerShell script, as typed: pwsh parses `--name 'My repo'` itself.
+        assert_eq!(p.argv, ["pwsh.exe", "-NoExit", "-Command", "claude --resume 0b1c-22 --name 'My repo' --model opus"]);
     }
 
     #[test]
@@ -943,5 +1097,122 @@ mod claude_name_tests {
         let s = with_claude_name(&ShellSession { working_folder: "/src".into(), ..claude("My repo", "--model opus") });
         let p = plan(&s, Some("0b1c-22"), "pwsh.exe", "/bin/sh").unwrap();
         assert_eq!(p.argv, ["/bin/sh", "-l", "-i", "-c", "claude --resume 0b1c-22 --name 'My repo' --model opus"]);
+    }
+}
+
+/// What the user typed as a session's arguments reaches the program with its quoting intact, on
+/// every launch path (QA on dev.23: `-p "Reply with one sentence"` reached Claude as `-p Reply`).
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod typed_args_tests {
+    use super::*;
+    use csm_pty::cmdline::build_command_line;
+
+    /// Spaces, double and single quotes, `$`, backticks, empty arguments, a path with spaces.
+    const TYPED: [&str; 8] = [
+        r#"-p "Reply with one sentence""#,
+        r#"-e "console.log(1+1)""#,
+        r#"--add-dir "C:\Program Files\x" --model 'a b'"#,
+        r#"-c 'it''s' "say \"hi\"""#,
+        r#"--cost '$5' "$HOME" ${x}"#,
+        r#"-m "tick `date` `$x""#,
+        r#"-e "" --x ''"#,
+        "",
+    ];
+
+    fn session(kind: SessionKind, command: &str, args: &str) -> ShellSession {
+        ShellSession {
+            id: "s".into(),
+            kind,
+            command: command.into(),
+            args: args.into(),
+            ssh_host: "h".into(),
+            ssh_remote_folder: "/srv/a b".into(),
+            wsl_distro: "Ubuntu".into(),
+            wsl_working_folder: "/home/a".into(),
+            ..Default::default()
+        }
+    }
+
+    fn line(command: &str, args: &str) -> String {
+        if args.is_empty() { command.to_owned() } else { format!("{command} {args}") }
+    }
+
+    /// The command line CreateProcess gets, split back the way the child's runtime splits it.
+    fn as_the_child_sees_it(argv: &[String]) -> Vec<String> {
+        let w: Vec<Vec<u16>> = argv.iter().map(|a| a.encode_utf16().collect()).collect();
+        let cl = String::from_utf16(&build_command_line(&w).unwrap()).unwrap();
+        let (_, rest) = sl::split_program(&cl);
+        std::iter::once(argv[0].clone()).chain(split_command_line(rest)).collect()
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn powershell_gets_the_typed_line_as_one_script() {
+        for args in TYPED {
+            for command in ["claude", "node"] {
+                let p = plan(&session(SessionKind::Local, command, args), None, "pwsh.exe", "/bin/sh").unwrap();
+                assert_eq!(p.argv, ["pwsh.exe", "-NoExit", "-Command", line(command, args).as_str()], "{args}");
+                assert_eq!(p.verbatim, None);
+                assert_eq!(as_the_child_sees_it(&p.argv), p.argv, "the script survives CreateProcess: {args}");
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_shell_started_directly_gets_the_rest_of_the_line_verbatim() {
+        for args in TYPED {
+            for command in ["cmd", "pwsh.exe", r"C:\Program Files\Git\bin\bash.exe"] {
+                let quoted = if command.contains(' ') { format!("\"{command}\"") } else { command.to_owned() };
+                let p = plan(&session(SessionKind::Local, &quoted, args), None, "pwsh.exe", "/bin/sh").unwrap();
+                assert_eq!(p.argv, [command]);
+                assert_eq!(p.verbatim.as_deref(), (!args.is_empty()).then_some(args), "{command} {args}");
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn the_login_shell_gets_the_typed_line_as_one_payload() {
+        for args in TYPED {
+            let p = plan(&session(SessionKind::Local, "claude", args), None, "pwsh.exe", "/bin/sh").unwrap();
+            assert_eq!(p.argv, ["/bin/sh", "-l", "-i", "-c", line("claude", args).as_str()]);
+        }
+    }
+
+    #[test]
+    fn ssh_hands_the_remote_shell_the_typed_line() {
+        for args in TYPED {
+            let p = plan(&session(SessionKind::Ssh, "claude", args), None, "pwsh.exe", "/bin/sh").unwrap();
+            let remote = format!("cd '/srv/a b' && {}", line("claude", args));
+            assert_eq!(p.argv.last(), Some(&remote), "{args}");
+            assert_eq!(as_the_child_sees_it(&p.argv), p.argv, "ssh gets the remote command as one argument: {args}");
+        }
+    }
+
+    #[test]
+    fn ssh_remote_argv_elements_reach_the_remote_program_one_by_one() {
+        let elements = ["claude", "-p", "Reply with one sentence", "it's", "say \"hi\"", "$HOME", "`date`", "", r"C:\a b\"];
+        let s = ShellSession {
+            ssh_remote_argv: elements.map(String::from).to_vec(),
+            ssh_remote_folder: String::new(),
+            ..session(SessionKind::Ssh, "", "")
+        };
+        let p = plan(&s, None, "pwsh.exe", "/bin/sh").unwrap();
+        assert_eq!(as_the_child_sees_it(&p.argv), p.argv);
+        // The remote shell (POSIX) splits the one remote command back into the same elements.
+        let remote = p.argv.last().unwrap();
+        assert_eq!(shlex::split(remote).unwrap(), elements, "{remote}");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn wsl_hands_its_login_shell_the_typed_line() {
+        for args in TYPED {
+            let p = plan_with(&session(SessionKind::Wsl, "claude", args), None, "pwsh.exe", "/bin/sh", Some("bash")).unwrap();
+            assert_eq!(&p.argv[p.argv.len() - 3..], ["bash", "-lc", line("claude", args).as_str()], "{args}");
+            assert_eq!(as_the_child_sees_it(&p.argv), p.argv, "{args}");
+        }
     }
 }

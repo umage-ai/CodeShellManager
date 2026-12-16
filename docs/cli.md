@@ -15,8 +15,8 @@ Put these before the command name.
 | Flag | Effect |
 |---|---|
 | `--start` | Start CodeShellManager if it is not running, then connect. |
-| `--app PATH` | The app `--start` launches. Default: the `CSM_APP` environment variable. |
-| `--instance PID\|STATE-PATH` | Talk to one running instance, by its process id or the `state.json` it keeps. Default: the newest instance that is not a `--clean` run. The `CSM_INSTANCE` environment variable does the same; the flag wins. |
+| `--app PATH` | The app `--start` launches. Default: the `CSM_APP` environment variable, else the app installed beside `csm`. |
+| `--instance PID\|STATE-PATH` | Talk to one running instance, by its process id or the `state.json` it keeps. Default: the instance on csm's usual data folder (the installed app's, or `CSM_CONFIG_DIR` / `CSM_STATE_PATH`), never a `--clean` or `--config-dir` copy; when it is not running, csm lists what runs instead of guessing. The `CSM_INSTANCE` environment variable does the same as the flag (the flag wins); the app sets it in each of its sessions, so `csm` inside a session reaches that session's app. |
 | `--in-process` | Run an engine inside `csm` instead of talking to the app. It has none of your sessions. For tests. |
 
 `CSM_RUNTIME_DIR` moves the folder where the app records its running instances.
@@ -29,10 +29,10 @@ own after the command name.
 | Command | What it does |
 |---|---|
 | `csm tools [--toolset SET] [--json]` | List the tools (alias: `csm commands`). |
-| `csm mcp [--session ID] [--all-tools]` | Serve the tools over MCP on stdio. MCP clients see a core set and turn on more toolsets as they need them; `--all-tools` lists every tool and ignores toolsets. `--session` names the session the server runs inside, so an agent cannot type into its own session. `--auto-allow` (only with `--in-process`) answers every consent request, because there is no app to ask. |
+| `csm mcp [--session ID] [--all-tools]` | Serve the tools over MCP on stdio. MCP clients see a core set and turn on more toolsets as they need them; `--all-tools` lists every tool and ignores toolsets. `--session` names the session the server runs inside, so an agent cannot type into its own session and an "Always" grant holds in that session's project. Without it, `CSM_SESSION_ID` is used when `CSM_INSTANCE` (both set by the app in each session) names the app `csm` talks to. `--auto-allow` (only with `--in-process`) answers every consent request, because there is no app to ask. |
 | `csm events` | Print the running app's engine events as JSON lines until interrupted. |
 | `csm attach` | Show a session of a paired office in this console. See [remote-access.md](remote-access.md). |
-| `csm setup [--client ID] [--dry-run] [--json]` | Add `csm mcp` to Claude Code, Claude Desktop, Codex and Cursor. Keeps comments, makes a backup, verifies. |
+| `csm setup [--client ID] [--command PATH] [--dry-run] [--json]` | Add `csm mcp` to Claude Code, Claude Desktop, Codex and Cursor. Keeps comments, makes a backup, verifies. |
 | `csm doctor [--json]` | Check the install and print the fix for anything wrong. `--skip-self-test` and `--skip-signature` skip the slower checks. |
 | `csm uninstall [--client ID] [--dry-run] [--json]` | Remove only the entries `csm setup` added. |
 

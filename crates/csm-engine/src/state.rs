@@ -52,6 +52,9 @@ pub struct StateOptions {
     /// sets it). The sessions start empty and nothing is saved or moved aside, so the real file
     /// survives. `None`: the normal case.
     pub read_only: Option<String>,
+    /// With [`Self::read_only`]: the sessions were restored from `state.json.bak` (the primary could
+    /// not be read but its backup could), so the run is not empty, though still read-only.
+    pub read_only_restored: bool,
     /// Test hook: restart workers cannot be spawned (`restart_core` must not leave a session stuck).
     #[doc(hidden)]
     pub fail_worker_spawn: bool,
@@ -95,6 +98,10 @@ pub struct StateOptions {
     pub claude_roots: crate::usage_tail::ClaudeRoots,
     /// How often followed transcripts are checked for new lines.
     pub usage_poll: Duration,
+    /// How long Claude Remote Control has to stay off, with its process running, before the
+    /// session stops turning it back on at its next start
+    /// ([`csm_core::remote_control::FORGET_AFTER_MS`]; tests shrink it).
+    pub remote_control_forget_after: Duration,
     /// The bundled sample add-ons (`<install dir>/samples/addons`), which `addon_install_samples`
     /// copies into the add-ons folder. `None` (tests, unless they say otherwise): no samples.
     pub samples_dir: Option<PathBuf>,
@@ -104,6 +111,10 @@ pub struct StateOptions {
     /// Starting the app at sign-in (`app_autostart_get` / `app_autostart_set`). Default (tests, the
     /// demo): an entry in memory, so nothing real changes. Production: the current user's own.
     pub autostart: Autostart,
+    /// The per-user switch for Explorer's "Open in CodeShellManager" entry (`app_explorer_menu_get` /
+    /// `app_explorer_menu_set`). Default (tests, the demo, `--clean`): a registry in memory, so nothing
+    /// real changes. Production: the current user's classes.
+    pub explorer_menu: ExplorerMenu,
     /// The peer server (remote access from another CodeShellManager). Default: none, so a run
     /// that wires nothing (tests, `--clean`, the demo) can never listen. Production wires
     /// `csm-peer`'s host, which is itself off until the person turns it on.
@@ -121,6 +132,27 @@ pub struct StateOptions {
     /// The update check (`update_check`). Default (tests, the demo): no network, no schedule.
     /// Production: GitHub, once a day ([`crate::UpdateOptions::production`]).
     pub update: crate::tools::update::UpdateOptions,
+    /// Automatic reconnect of SSH sessions (`ssh.reconnect`): one backoff unit (1 s; the waits are
+    /// 1, 2, 4, 8, 16, 30 and 60 units), how often the wall clock is read for a jump (5 s), and the
+    /// wall clock itself. Tests shrink the unit and move the clock.
+    pub reconnect: ReconnectOptions,
+}
+
+/// Reads the wall clock (ms since the epoch). Production: the system clock.
+pub type WallClock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+/// See [`StateOptions::reconnect`].
+#[derive(Clone)]
+pub struct ReconnectOptions {
+    pub unit: Duration,
+    pub wake_check: Duration,
+    pub wall_clock: WallClock,
+}
+
+impl Default for ReconnectOptions {
+    fn default() -> Self {
+        ReconnectOptions { unit: Duration::from_secs(1), wake_check: Duration::from_secs(5), wall_clock: Arc::new(crate::session::now_ms) }
+    }
 }
 
 /// Where the start-at-sign-in entry lives and the program it should start.
@@ -166,6 +198,31 @@ impl Autostart {
     }
 }
 
+/// Where the Explorer menu switch lives (see `csm_services::explorer_menu`).
+#[derive(Clone)]
+pub struct ExplorerMenu {
+    /// `None`: no Explorer menu to manage here (not Windows, or a run that must not touch it).
+    pub store: Option<Arc<dyn csm_services::explorer_menu::Store>>,
+}
+
+impl Default for ExplorerMenu {
+    fn default() -> Self {
+        ExplorerMenu { store: Some(Arc::new(csm_services::explorer_menu::MemoryStore::default())) }
+    }
+}
+
+impl ExplorerMenu {
+    /// The current user's real classes registry (Windows only).
+    pub fn system() -> Self {
+        ExplorerMenu { store: csm_services::explorer_menu::system().map(Arc::from) }
+    }
+
+    /// Nothing to manage: the tools say it is not available and write nothing.
+    pub fn none() -> Self {
+        ExplorerMenu { store: None }
+    }
+}
+
 /// The Windows Terminal settings the profile tools read.
 #[derive(Debug, Clone, Default)]
 pub enum TerminalProfiles {
@@ -186,6 +243,7 @@ impl Default for StateOptions {
             save_path: None,
             clean: false,
             read_only: None,
+            read_only_restored: false,
             fail_worker_spawn: false,
             pty: real_pty_factory(),
             first_size_timeout: Duration::from_millis(1500),
@@ -200,9 +258,11 @@ impl Default for StateOptions {
             terminal_profiles: TerminalProfiles::None,
             claude_roots: crate::usage_tail::ClaudeRoots::None,
             usage_poll: Duration::from_secs(2),
+            remote_control_forget_after: Duration::from_millis(csm_core::remote_control::FORGET_AFTER_MS.unsigned_abs()),
             samples_dir: None,
             secrets: Arc::new(csm_services::secrets::MemoryStore::default()),
             autostart: Autostart::default(),
+            explorer_menu: ExplorerMenu::default(),
             peer_host: Arc::new(crate::peer_host::NoPeerHost),
             peer_client: Arc::new(crate::peer_client::NoPeerClient),
             remote_window_launcher: Arc::new(|_| Err("remote windows are not available in this build".into())),
@@ -210,6 +270,7 @@ impl Default for StateOptions {
             url_opener: Arc::new(|url| log::info!("open_url: {url} (this engine opens no browser)")),
             ssh: Arc::new(crate::port_forward::NoSsh),
             update: crate::tools::update::UpdateOptions::default(),
+            reconnect: ReconnectOptions::default(),
         }
     }
 }
@@ -240,6 +301,7 @@ impl StateOptions {
             samples_dir: bundled_samples_dir(),
             secrets: Arc::new(csm_services::secrets::KeyringStore),
             autostart: Autostart::system(),
+            explorer_menu: ExplorerMenu::system(),
             update: crate::tools::update::UpdateOptions::production(),
             ..Self::default()
         }
@@ -285,8 +347,13 @@ pub(crate) struct Wait {
 /// Runtime-only state: never persisted.
 #[derive(Default)]
 pub(crate) struct Runtime {
+    /// The worker that reads screens for profile status rules (`lifecycle::tick`), started on
+    /// first use.
+    pub(crate) addon_status_worker: Option<std::sync::mpsc::Sender<crate::lifecycle::AddonRead>>,
     /// SSH port forwards (`port_forward.rs`): runtime only, never persisted or restored.
     pub(crate) forwards: Vec<crate::port_forward::Forward>,
+    /// Forwards that failed to start or stopped by themselves, and why (the Ports list shows them).
+    pub(crate) forward_failures: Vec<crate::port_forward::PortForwardFailure>,
     /// Add-ons found on disk and their state (`addons.rs`).
     pub(crate) addons: crate::addons::Catalogue,
     pub sessions: HashMap<String, SessionRt>,
@@ -317,6 +384,9 @@ pub(crate) struct Runtime {
     pub quit_slots: Option<u32>,
     /// `app_quit { force: true }` while a quit runs: skip the remaining Claude exit waits.
     pub quit_force: Arc<std::sync::atomic::AtomicBool>,
+    /// Set when the quit's last save failed (why, in words): the app stays open, the board says
+    /// so, and it closes once a save works or the person closes without saving.
+    pub quit_save_failed: Option<String>,
     pub waits: Vec<Wait>,
     /// When the session entered the inbox (epoch ms), for "oldest first".
     pub inbox_since: HashMap<String, i64>,
@@ -326,8 +396,10 @@ pub(crate) struct Runtime {
     pub dirty: bool,
     pub prev: Arc<Snapshot>,
     pub instance_seq: u64,
-    /// Next Claude launch slot (flat stagger), shared with spawn workers.
-    pub claude_gate: Arc<Mutex<Option<Instant>>>,
+    /// The Claude launch stagger (its next slot and its last launch), shared with spawn workers.
+    pub(crate) claude_gate: Arc<Mutex<crate::lifecycle::ClaudeGate>>,
+    /// Spawn workers seeding or starting a process at once ([`crate::lifecycle::SPAWNS_AT_ONCE`]).
+    pub(crate) spawn_gate: Arc<crate::lifecycle::SpawnGate>,
     pub saver: Option<persist::Saver>,
     /// The ConPTY in use and why (resolved once off the engine thread).
     pub conpty: Arc<OnceLock<String>>,
@@ -371,6 +443,15 @@ pub(crate) struct Runtime {
     pub(crate) new_sessions: BTreeMap<String, crate::tools::new_session::FormRun>,
     /// The update check: the last result, the schedule, a dismissed notice.
     pub(crate) update: crate::tools::update::UpdateRt,
+    /// SSH sessions that lost their connection and reconnect by themselves (`reconnect.rs`):
+    /// their retry state, by session id. Runtime only.
+    pub(crate) reconnect: HashMap<String, csm_core::reconnect::Retry>,
+    /// Sessions whose retries the person stopped (Stop retrying) while an attempt was running: its
+    /// next drop stays exited. Cleared by the next launch (restart, wake, Reconnect now).
+    pub(crate) reconnect_stopped: HashSet<String>,
+    /// Notices that the machine slept (a jump of the wall clock), and when it last looked.
+    pub(crate) wake: csm_core::reconnect::WakeDetector,
+    pub(crate) wake_checked: Option<Instant>,
 }
 
 /// The engine's state. Create with [`State::default`] (tests), [`State::new`] or [`State::load`].
@@ -410,7 +491,8 @@ impl State {
         let focused = app.ui.focused_session.clone().filter(|f| app.sessions.iter().any(|s| &s.id == f));
         let mut rt = Runtime { focused, dirty: true, index: crate::index::open(&options), ..Runtime::default() };
         let mode = crate::usage_tail::mode_of(&app.settings, &options);
-        rt.usage = crate::usage_tail::UsageTail::start(rt.index.as_ref(), &options.claude_roots, options.save_path.as_deref(), options.usage_poll, mode);
+        rt.usage =
+            crate::usage_tail::UsageTail::start(rt.index.as_ref(), &options.claude_roots, options.save_path.as_deref(), options.usage_poll, mode);
         if options.writes_state()
             && let Some(path) = &options.save_path
         {
@@ -442,6 +524,7 @@ impl State {
                 if let Some(why) = out.unreadable {
                     log::error!("state: could not read {why}; starting read-only so the file is not replaced");
                     options.read_only = Some(why);
+                    options.read_only_restored = out.loaded.source == LoadSource::Backup;
                 }
                 // Written by a NEWER app (a downgrade, or a beta's file): this build must neither
                 // guess at it nor replace it. Start empty and read-only; the file is untouched.

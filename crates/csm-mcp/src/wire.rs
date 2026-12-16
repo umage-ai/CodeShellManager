@@ -5,8 +5,10 @@
 //! craft-ipc's server answers a request within 60 s or gives up, but a tool call may wait two
 //! minutes for the person to answer a consent card, and `session_wait` up to ten. So a call is two
 //! requests: `csm.submit` returns a ticket at once, and `csm.wait` is a long poll (at most
-//! [`MAX_WAIT_MS`] per request) that the client repeats until the call finishes. Nothing here
-//! shortens the engine's own limits.
+//! [`MAX_WAIT_MS`] per request; the app may answer `pending` sooner) that the client repeats
+//! until the call finishes. Nothing here shortens the engine's own limits. A client that stops
+//! waiting has gone away: the app drops its call a few seconds later (a consent card it raised
+//! is taken down).
 //!
 //! | method | params | result |
 //! |---|---|---|

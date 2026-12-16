@@ -69,9 +69,6 @@ fn default_max_search() -> i32 {
 fn default_retention() -> i32 {
     30
 }
-fn default_font_family() -> String {
-    "'Cascadia Code', 'Cascadia Mono', Consolas, 'Courier New', monospace".to_owned()
-}
 fn default_font_size() -> i32 {
     14
 }
@@ -84,20 +81,49 @@ fn default_padding() -> i32 {
 fn default_line_height() -> f64 {
     1.0
 }
+/// The operating systems whose defaults differ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Os {
+    Windows,
+    Linux,
+    MacOs,
+}
+
+impl Os {
+    /// The OS this binary was built for. The only `cfg!` here; everything else takes an `Os`.
+    pub const fn current() -> Os {
+        if cfg!(windows) {
+            Os::Windows
+        } else if cfg!(target_os = "macos") {
+            Os::MacOs
+        } else {
+            Os::Linux
+        }
+    }
+
+    /// WSL exists only on Windows: elsewhere nothing may offer it.
+    pub const fn has_wsl(self) -> bool {
+        matches!(self, Os::Windows)
+    }
+}
+
 fn default_launch_commands() -> Vec<String> {
-    [
-        "claude",
-        "claude --continue",
-        "claude --model claude-opus-4-6",
-        "claude --dangerously-skip-permissions",
-        "codex",
-        "gh copilot suggest",
-        "pwsh",
-        "cmd",
-    ]
-    .iter()
-    .map(|s| (*s).to_owned())
-    .collect()
+    default_launch_commands_for(Os::current())
+}
+
+/// The launch-command presets for a fresh settings object: the agents everywhere, then only the
+/// shells that are basically always installed on that OS.
+pub fn default_launch_commands_for(os: Os) -> Vec<String> {
+    let shells: &[&str] = match os {
+        Os::Windows => &["pwsh", "cmd"],
+        Os::Linux => &["bash"],
+        Os::MacOs => &["zsh", "bash"],
+    };
+    ["claude", "claude --continue", "claude --model claude-opus-4-6", "claude --dangerously-skip-permissions", "codex", "gh copilot suggest"]
+        .iter()
+        .chain(shells)
+        .map(|s| (*s).to_owned())
+        .collect()
 }
 
 /// User settings, persisted inside `state.json`. Every field has the C# default, so an old or
@@ -151,6 +177,11 @@ pub struct AppSettings {
     pub program_status_probe: ProgramStatusProbeMode,
 
     // Terminal font settings
+    /// The terminal font's family (Settings › Appearance, `settings_set`); empty = the built-in
+    /// JetBrains Mono. Kept as written (a file read back stays as it was): a CSS font list (0.x's
+    /// value, and this app's default before issue #193) is the built-in font when it is read
+    /// (`crate::terminal_font::family_choice`).
+    #[serde(deserialize_with = "nd")]
     pub terminal_font_family: String,
     pub terminal_font_size: i32,
     pub terminal_font_ligatures: bool,
@@ -181,6 +212,10 @@ pub struct AppSettings {
     /// `TerminalFontSize` is CSS pixels for xterm.js and stays as it was.)
     #[serde(skip_serializing_if = "is_zero")]
     pub terminal_font_points: i32,
+    /// `TerminalSlashedZero`: draw a slash through the terminal's `0`. `None` (the default) follows
+    /// the font: on for the built-in one, off for a picked one (`terminal_font::slashed_zero`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal_slashed_zero: Option<bool>,
     /// The Claude slash commands a Claude pane's menu offers ("Claude commands ▸", the WPF
     /// ⚡ Commands panel), sent typed plus Enter by `session_send_command`. Written only when
     /// changed from the defaults.
@@ -215,6 +250,12 @@ pub struct AppSettings {
     /// line, and a Claude CLI too old to know `--name` would refuse to start.
     #[serde(skip_serializing_if = "is_false")]
     pub pass_session_name_to_claude: bool,
+    /// A local Claude session that had Remote Control on when it last ran (and where the person
+    /// did not turn it off) starts again with `--remote-control`, so it can still be continued
+    /// from claude.ai or the Claude app after a restore, wake or restart
+    /// (`ShellSession::remote_control_was_on`). On by default; written only when turned off.
+    #[serde(skip_serializing_if = "is_true")]
+    pub resume_remote_control: bool,
     /// With the Claude usage add-on on: also read every past Claude transcript on this machine
     /// (the dashboard's history), not only the sessions CSM runs. On by default; written only
     /// when turned off. Never read under `--clean` or an isolated run.
@@ -256,6 +297,11 @@ pub struct AppSettings {
     /// when changed from the default.
     #[serde(skip_serializing_if = "is_default_quit_concurrency")]
     pub quit_claude_concurrency: i32,
+    /// How many lines of scrollback each session's terminal keeps (500 to 100000). A session uses
+    /// it from its next start; a running one keeps the scrollback it started with. Written only
+    /// when changed from the default.
+    #[serde(skip_serializing_if = "is_default_scrollback")]
+    pub terminal_scrollback_lines: i32,
     /// A selection copied from a Claude Code pane is cleaned up: Claude's markers, frames and
     /// indentation go and the lines it wrapped are joined again (Alt while copying gives the raw
     /// text). On by default; written only when turned off.
@@ -271,6 +317,12 @@ pub struct AppSettings {
     /// only when turned off.
     #[serde(skip_serializing_if = "is_true")]
     pub shift_enter_newline: bool,
+    /// macOS: Option+letter in a session's terminal sends ESC+letter (Option as Meta), as Alt does
+    /// on Windows and Linux. Off by default: Option types the character the keyboard layout gives
+    /// it (`@ [ ] { } | \ ~` on German, Nordic and French layouts). Ignored on other systems;
+    /// written only when on.
+    #[serde(skip_serializing_if = "is_false")]
+    pub option_as_meta: bool,
     /// The person's keyboard overrides (`csm_core::keymap`): action id to chords. Changed by the
     /// `keymap_*` tools; written only while some binding differs from its default. A damaged entry
     /// is dropped on load, entry by entry.
@@ -300,11 +352,26 @@ pub const DEFAULT_QUIT_CLAUDE_CONCURRENCY: i32 = 4;
 /// The range `QuitClaudeConcurrency` accepts; a stored value outside it is clamped when used.
 pub const QUIT_CLAUDE_CONCURRENCY_RANGE: std::ops::RangeInclusive<i32> = 1..=8;
 
+/// `TerminalScrollbackLines` by default. A busy session's full scrollback costs its rows times its
+/// width times 24 bytes a cell: about 50 MB at 200 columns.
+pub const DEFAULT_SCROLLBACK_LINES: i32 = 10_000;
+/// The range `TerminalScrollbackLines` accepts; a stored value outside it is clamped when used.
+pub const SCROLLBACK_LINES_RANGE: std::ops::RangeInclusive<i32> = 500..=100_000;
+
+fn is_default_scrollback(v: &i32) -> bool {
+    *v == DEFAULT_SCROLLBACK_LINES
+}
+
 fn is_default_quit_concurrency(v: &i32) -> bool {
     *v == DEFAULT_QUIT_CLAUDE_CONCURRENCY
 }
 
 impl AppSettings {
+    /// The scrollback a new terminal keeps, in lines, clamped to [`SCROLLBACK_LINES_RANGE`].
+    pub fn scrollback_lines(&self) -> usize {
+        usize::try_from(self.terminal_scrollback_lines.clamp(*SCROLLBACK_LINES_RANGE.start(), *SCROLLBACK_LINES_RANGE.end())).unwrap_or(10_000)
+    }
+
     /// How many Claude sessions a quit closes at once, clamped to 1..=8.
     pub fn quit_slots(&self) -> usize {
         usize::try_from(self.quit_claude_concurrency.clamp(*QUIT_CLAUDE_CONCURRENCY_RANGE.start(), *QUIT_CLAUDE_CONCURRENCY_RANGE.end())).unwrap_or(1)
@@ -384,7 +451,7 @@ impl Default for AppSettings {
             debug_terminal_trace: false,
             use_bundled_con_pty: t(),
             program_status_probe: ProgramStatusProbeMode::Auto,
-            terminal_font_family: default_font_family(),
+            terminal_font_family: String::new(),
             terminal_font_size: default_font_size(),
             terminal_font_ligatures: t(),
             terminal_font_weight: default_font_weight(),
@@ -396,6 +463,7 @@ impl Default for AppSettings {
             offer_mcp_to_claude: false,
             terminal_padding: default_padding(),
             terminal_font_points: 0,
+            terminal_slashed_zero: None,
             claude_commands: SlashCommand::defaults(),
             addon_approvals: Default::default(),
             allow_osc52_clipboard: t(),
@@ -404,10 +472,12 @@ impl Default for AppSettings {
             close_to_tray: false,
             tray_notice_shown: false,
             pass_session_name_to_claude: false,
+            resume_remote_control: t(),
             claude_usage_history: t(),
             clean_claude_copies: t(),
             reopen_remote_windows: t(),
             shift_enter_newline: t(),
+            option_as_meta: false,
             keymap: crate::keymap::Overrides::new(),
             start_minimized: false,
             start_minimized_to_tray: false,
@@ -415,6 +485,7 @@ impl Default for AppSettings {
             index_max_mb: DEFAULT_INDEX_MAX_MB,
             claude_usage_retention_days: DEFAULT_USAGE_RETENTION_DAYS,
             quit_claude_concurrency: DEFAULT_QUIT_CLAUDE_CONCURRENCY,
+            terminal_scrollback_lines: DEFAULT_SCROLLBACK_LINES,
         }
     }
 }
@@ -445,13 +516,30 @@ pub struct WindowPlacementState {
     pub dpi: i32,
 }
 
-/// An MCP client allowed to call one tool without the consent card ("Always for this client").
-/// Revocable in Settings → MCP (`grant_revoke`).
+/// An MCP client allowed to call one tool without the consent card, in one project ("Always for
+/// this client in this folder"). Revocable in Settings → MCP (`grant_revoke`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct McpGrant {
     pub client: String,
     pub tool: String,
+    /// Where it holds: the `folder_key` of the calling session's folder (`ssh://host/folder` for an
+    /// SSH session), or [`McpGrant::NO_SESSION`] for a client that runs in none of our sessions.
+    /// A grant saved before grants had a scope has none, and is dropped when the state is loaded.
+    pub scope: String,
+}
+
+impl McpGrant {
+    /// The scope of a call from a client that runs in none of our sessions.
+    pub const NO_SESSION: &'static str = "none";
+}
+
+/// `McpGrants`, read leniently, without grants saved before they had a scope (SEC-80): those
+/// held in every project, and the person is asked once more instead.
+fn scoped_grants<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<McpGrant>, D::Error> {
+    let mut v: Vec<McpGrant> = nd(d)?;
+    v.retain(|g| !g.scope.trim().is_empty());
+    Ok(v)
 }
 
 fn default_layout() -> String {
@@ -484,7 +572,7 @@ pub struct AppState {
     pub window_maximized: bool,
 
     /// "Always for this client" answers to MCP consent cards. Absent in WPF files.
-    #[serde(deserialize_with = "nd", skip_serializing_if = "Vec::is_empty")]
+    #[serde(deserialize_with = "scoped_grants", skip_serializing_if = "Vec::is_empty")]
     pub mcp_grants: Vec<McpGrant>,
 
     /// Open with entries imported from CodeShellManager 0.x, waiting for the person's yes or no
@@ -498,6 +586,11 @@ pub struct AppState {
     #[serde(deserialize_with = "lenient", skip_serializing_if = "UiState::is_default")]
     pub ui: UiState,
 
+    /// The one-time "Star on GitHub" card: days of use and the answer (`csm_core::star_nudge`).
+    /// Absent in WPF files and older ones; read leniently (a bad value is a fresh count).
+    #[serde(deserialize_with = "lenient_star", skip_serializing_if = "is_default_star")]
+    pub star_nudge: crate::star_nudge::StarNudge,
+
     /// Version of the Rust app's file format; absent in files the WPF app wrote. The Rust app
     /// stamps it on every save.
     #[serde(rename = "CsmRsVersion", skip_serializing_if = "Option::is_none")]
@@ -507,6 +600,14 @@ pub struct AppState {
 fn lenient_entries<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<OpenWithEntry>, D::Error> {
     let serde_json::Value::Array(items) = serde_json::Value::deserialize(d)? else { return Ok(Vec::new()) };
     Ok(items.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
+}
+
+fn lenient_star<'de, D: serde::Deserializer<'de>>(d: D) -> Result<crate::star_nudge::StarNudge, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or_default())
+}
+
+fn is_default_star(n: &crate::star_nudge::StarNudge) -> bool {
+    *n == crate::star_nudge::StarNudge::default()
 }
 
 fn nd_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<AppSettings, D::Error> {
@@ -529,6 +630,7 @@ impl Default for AppState {
             mcp_grants: Vec::new(),
             pending_open_with: Vec::new(),
             ui: UiState::default(),
+            star_nudge: Default::default(),
             csm_rs_version: None,
         }
     }
@@ -553,6 +655,17 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grants_saved_before_they_had_a_scope_are_dropped_on_load() {
+        let json = r#"{"McpGrants":[{"Client":"c","Tool":"git_pull"},{"Client":"c","Tool":"git_pull","Scope":" "},{"Client":"c","Tool":"git_pull","Scope":"c:\\src\\app"},{"Client":"d","Tool":"t","Scope":"none"}]}"#;
+        let s: AppState = serde_json::from_str(json).unwrap();
+        let kept: Vec<(&str, &str)> = s.mcp_grants.iter().map(|g| (g.client.as_str(), g.scope.as_str())).collect();
+        assert_eq!(kept, vec![("c", r"c:\src\app"), ("d", McpGrant::NO_SESSION)]);
+        let back: AppState = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.mcp_grants, s.mcp_grants, "a scoped grant survives a save");
+        assert!(serde_json::from_str::<AppState>(r#"{"McpGrants":null}"#).unwrap().mcp_grants.is_empty());
+    }
 
     #[test]
     fn osc52_copy_is_on_by_default_and_written_only_when_off() {
@@ -585,6 +698,29 @@ mod tests {
         assert!(json.contains(r#""CheckForUpdates":false"#), "{json}");
         assert!(!serde_json::from_str::<AppSettings>(&json).unwrap().check_for_updates);
         assert!(serde_json::from_str::<AppSettings>("{}").unwrap().check_for_updates);
+    }
+
+    #[test]
+    fn resume_remote_control_is_on_by_default_and_written_only_when_off() {
+        let d = AppSettings::default();
+        assert!(d.resume_remote_control);
+        assert!(!serde_json::to_string(&d).unwrap().contains("ResumeRemoteControl"));
+        let off = AppSettings { resume_remote_control: false, ..Default::default() };
+        let json = serde_json::to_string(&off).unwrap();
+        assert!(json.contains(r#""ResumeRemoteControl":false"#), "{json}");
+        assert!(!serde_json::from_str::<AppSettings>(&json).unwrap().resume_remote_control);
+        // A state file from before the setting existed: on.
+        assert!(serde_json::from_str::<AppSettings>("{}").unwrap().resume_remote_control);
+    }
+
+    #[test]
+    fn option_as_meta_is_off_by_default_written_only_when_on_and_round_trips() {
+        let d = AppSettings::default();
+        assert!(!d.option_as_meta);
+        assert!(!serde_json::to_string(&d).unwrap().contains("OptionAsMeta"));
+        let json = serde_json::to_string(&AppSettings { option_as_meta: true, ..Default::default() }).unwrap();
+        assert!(json.contains(r#""OptionAsMeta":true"#), "{json}");
+        assert!(serde_json::from_str::<AppSettings>(&json).unwrap().option_as_meta);
     }
 
     #[test]
@@ -622,6 +758,24 @@ mod tests {
     }
 
     #[test]
+    fn terminal_font_family_defaults_to_the_builtin_and_slashed_zero_is_written_only_when_chosen() {
+        use crate::terminal_font::{FamilyChoice, family_choice};
+        assert_eq!(AppSettings::default().terminal_font_family, "");
+        let css = "'Cascadia Code', 'Cascadia Mono', Consolas, 'Courier New', monospace";
+        let s: AppSettings = serde_json::from_str(&format!(r#"{{"TerminalFontFamily": "{css}"}}"#)).unwrap();
+        assert_eq!(s.terminal_font_family, css, "kept as written");
+        assert_eq!(family_choice(&s.terminal_font_family), FamilyChoice::BuiltIn, "and read as the built-in font");
+        let s: AppSettings = serde_json::from_str(r#"{"TerminalFontFamily": null}"#).unwrap();
+        assert_eq!((s.terminal_font_family.as_str(), s.terminal_slashed_zero), ("", None));
+        assert!(!serde_json::to_string(&s).unwrap().contains("TerminalSlashedZero"));
+        let s = AppSettings { terminal_slashed_zero: Some(false), ..Default::default() };
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains(r#""TerminalSlashedZero":false"#), "{json}");
+        let back: AppSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.terminal_slashed_zero, Some(false));
+    }
+
+    #[test]
     fn missing_keys_take_the_csharp_defaults() {
         let s: AppSettings = serde_json::from_str("{}").unwrap();
         assert!(s.auto_restore_sessions && s.auto_resume_claude && s.warn_on_close_when_busy);
@@ -630,7 +784,7 @@ mod tests {
         assert_eq!(s.group_display_mode, GroupDisplayMode::FilterStrip);
         assert_eq!(s.sidebar_action_icons_mode, SidebarActionIconsMode::OnHover);
         assert_eq!((s.terminal_font_size, s.terminal_line_height), (14, 1.0));
-        assert_eq!(s.launch_commands.len(), 8);
+        assert_eq!(s.launch_commands, default_launch_commands_for(Os::current()));
         assert!(!s.open_with_seeded && s.use_bundled_con_pty);
         let st: AppState = serde_json::from_str("{}").unwrap();
         assert_eq!(st.last_layout, "Single");
@@ -638,5 +792,17 @@ mod tests {
         let st: AppState = serde_json::from_str(r#"{"Ui": {"Layouts": 7}, "Sessions": [{"Id": "a"}]}"#).unwrap();
         assert_eq!(st.sessions.len(), 1);
         assert!(st.ui.layouts.is_empty());
+    }
+
+    #[test]
+    fn launch_command_defaults_follow_the_os() {
+        let tail = |os| default_launch_commands_for(os)[6..].to_vec();
+        assert_eq!(default_launch_commands_for(Os::Windows).len(), 8);
+        assert_eq!(tail(Os::Windows), ["pwsh", "cmd"]);
+        assert_eq!(tail(Os::Linux), ["bash"]);
+        assert_eq!(tail(Os::MacOs), ["zsh", "bash"]);
+        for os in [Os::Windows, Os::Linux, Os::MacOs] {
+            assert_eq!(default_launch_commands_for(os)[0], "claude");
+        }
     }
 }

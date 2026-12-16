@@ -525,20 +525,26 @@ pub(crate) fn request_open(store: ScreenStore, link: Arc<Link>, req: OpenRequest
     let spawned = std::thread::Builder::new().name("csm-screen-open".into()).spawn({
         let (store, instance) = (store.clone(), instance.clone());
         move || {
+            log::info!("add-on {addon}: screen/open `{screen}` as {instance}");
             let mut params = json!({"screen": screen, "instance": instance, "context": context});
             if let (Some(t), Some(o)) = (theme, params.as_object_mut()) {
                 o.insert("theme".into(), Value::String(t));
             }
             match link.request("screen/open", params, OPEN_TIMEOUT) {
-                Ok(result) => {
-                    if let Applied::Refused(msg) = store.opened(&addon, generation, &instance, Ok(&result), false) {
+                Ok(result) => match store.opened(&addon, generation, &instance, Ok(&result), false) {
+                    Applied::Refused(msg) => {
+                        log::info!("add-on {addon}: screen {instance}: its first view was refused: {msg}");
                         link.notify("screen/error", json!({"instance": instance, "message": msg}));
                     }
-                }
+                    _ => log::info!("add-on {addon}: screen {instance} is open"),
+                },
                 Err(ReqError::TimedOut) => {
-                    store.opened(&addon, generation, &instance, Err(format!("{addon} did not answer within {} seconds", OPEN_TIMEOUT.as_secs())), true);
+                    let msg = format!("{addon} did not answer within {} seconds", OPEN_TIMEOUT.as_secs());
+                    log::info!("add-on {addon}: screen {instance}: {msg}");
+                    store.opened(&addon, generation, &instance, Err(msg), true);
                 }
                 Err(ReqError::Refused(m) | ReqError::Failed(m)) => {
+                    log::info!("add-on {addon}: screen {instance}: screen/open failed: {m}");
                     store.opened(&addon, generation, &instance, Err(m), true);
                 }
             }

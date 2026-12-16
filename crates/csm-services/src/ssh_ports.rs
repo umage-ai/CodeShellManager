@@ -220,10 +220,52 @@ pub fn check_port(value: i64) -> Result<u16, String> {
     u16::try_from(value).ok().filter(|p| *p != 0).ok_or_else(|| format!("{value} is not a port (1 to 65535)"))
 }
 
+/// What a forward needs when its ssh cannot log in on its own: it runs with `BatchMode=yes`, so
+/// it never asks for a password, a passphrase or a new host key.
+pub const NEEDS_PROMPT_FREE_LOGIN: &str = "Port forwards need a login without a prompt: use a key (and ssh-agent for a passphrase).";
+
+/// Why a forward's ssh ended, from its exit code and what it wrote to stderr (untrusted: only
+/// searched, never echoed). A refused login, an unknown host key, or any exit 255 that names no
+/// network cause is [`NEEDS_PROMPT_FREE_LOGIN`]: in BatchMode that is where a prompt would have been.
+pub fn forward_failure_reason(code: Option<i32>, stderr: &str) -> String {
+    let text = stderr.to_lowercase();
+    let has = |needles: &[&str]| needles.iter().any(|n| text.contains(n));
+    if has(&["could not resolve hostname", "name or service not known", "no such host is known"]) {
+        "ssh could not find the host name.".into()
+    } else if has(&["connection refused"]) {
+        "ssh: connection refused (nothing accepts SSH at that host and port).".into()
+    } else if has(&["timed out", "no route to host", "network is unreachable"]) {
+        "ssh could not reach the host (timed out).".into()
+    } else if has(&["host key verification failed", "remote host identification has changed"]) {
+        format!("{NEEDS_PROMPT_FREE_LOGIN} The host key is not accepted yet: connect once from a terminal to accept it.")
+    } else if has(&["permission denied", "too many authentication failures", "passphrase", "password"]) || code == Some(255) {
+        NEEDS_PROMPT_FREE_LOGIN.into()
+    } else {
+        match code {
+            Some(c) => format!("ssh exited with code {c}."),
+            None => "ssh stopped.".into(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
     use super::*;
+
+    #[test]
+    fn a_forward_that_cannot_log_in_asks_for_a_prompt_free_login() {
+        let denied = forward_failure_reason(Some(255), "alice@h: Permission denied (publickey,password).\r\n");
+        assert_eq!(denied, NEEDS_PROMPT_FREE_LOGIN);
+        assert_eq!(forward_failure_reason(Some(255), ""), NEEDS_PROMPT_FREE_LOGIN);
+        assert_eq!(forward_failure_reason(None, "Permission denied (publickey)."), NEEDS_PROMPT_FREE_LOGIN);
+        assert!(forward_failure_reason(Some(255), "Host key verification failed.").starts_with(NEEDS_PROMPT_FREE_LOGIN));
+        assert!(forward_failure_reason(Some(255), "ssh: connect to host h port 22: Connection refused").contains("connection refused"));
+        assert!(forward_failure_reason(Some(255), "ssh: Could not resolve hostname x: Name or service not known").contains("host name"));
+        assert!(forward_failure_reason(Some(255), "connect to host h port 22: Connection timed out").contains("timed out"));
+        assert_eq!(forward_failure_reason(Some(1), "something else"), "ssh exited with code 1.");
+        assert_eq!(forward_failure_reason(None, ""), "ssh stopped.");
+    }
 
     fn argv(s: &str) -> Vec<String> {
         s.split_whitespace().map(str::to_owned).collect()

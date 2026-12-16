@@ -76,7 +76,12 @@ fn settings_has_the_switch_and_check_now() {
 
 /// The real app over an engine whose GitHub answers `v2.1.0`; the running build is 2.0.0.
 fn real_app() -> Harness<'static, CsmApp> {
-    let fetch: csm_engine::UpdateFetch = Arc::new(|_: &str| Ok(r#"{"tag_name": "v2.1.0", "prerelease": false}"#.to_owned()));
+    real_app_answering(r#"{"tag_name": "v2.1.0", "prerelease": false}"#)
+}
+
+/// The real app over an engine whose GitHub answers `body`; the running build is 2.0.0.
+fn real_app_answering(body: &'static str) -> Harness<'static, CsmApp> {
+    let fetch: csm_engine::UpdateFetch = Arc::new(move |_: &str| Ok(body.to_owned()));
     let options = StateOptions {
         pty: Arc::new(|_| Err(std::io::Error::other("no processes in this test"))),
         restore_on_start: false,
@@ -111,4 +116,19 @@ fn a_check_on_the_real_engine_shows_the_badge_and_dismiss_hides_it() {
     assert_eq!(h.state().model.update.as_ref().unwrap().url, URL);
     h.get_by_label("Dismiss the update notice").click_accesskit();
     step_until(&mut h, "the badge to go", |h| h.query_by_label_contains("Update available").is_none());
+}
+
+#[test]
+fn check_now_with_no_release_in_the_answer_says_it_could_not_check() {
+    for body in ["null", "[]", r#"{"message": "API rate limit exceeded"}"#] {
+        let mut h = real_app_answering(body);
+        settle(&mut h);
+        let ctx = h.ctx.clone();
+        h.state_mut().run(&ctx, Action::Tool("update_check", json!({})));
+        step_until(&mut h, "the answer", |h| h.state().ui.toasts.iter().any(|t| t.text.contains("could not check for updates")));
+        let toasts: Vec<(String, bool)> = h.state().ui.toasts.iter().map(|t| (t.text.clone(), t.error)).collect();
+        assert!(toasts.iter().any(|(t, error)| *error && t.contains("could not check for updates")), "{body}: {toasts:?}");
+        assert!(!toasts.iter().any(|(t, _)| t.contains("up to date")), "{body}: {toasts:?}");
+        assert!(h.query_by_label_contains("Update available").is_none());
+    }
 }

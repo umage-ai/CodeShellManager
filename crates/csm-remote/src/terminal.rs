@@ -19,10 +19,13 @@ use crate::link::Cmd;
 pub(crate) const STARTING: u8 = 0;
 /// The emulator shows the host's screen.
 pub(crate) const RUNNING: u8 = 1;
-/// The host ended the stream (the session is gone, or it was unsubscribed).
+/// The host ended the stream because the session's process ended (or the session is gone). When
+/// the snapshot shows the session running again (a restart, a wake), the window subscribes anew.
 pub(crate) const ENDED: u8 = 2;
 /// The link is down: the emulator shows the last screen the laptop had, veiled until the link is back.
 pub(crate) const STALE: u8 = 3;
+/// The host refused the stream (forbidden, unknown, too large): ended, and not asked for again.
+pub(crate) const REFUSED: u8 = 4;
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -85,13 +88,40 @@ impl RemoteTerminal {
         }
     }
 
-    pub(crate) fn subscribe_cmd(&self) -> Cmd {
+    /// Whether the host ended this stream because the process ended (it may be asked for again).
+    pub(crate) fn ended(&self) -> bool {
+        self.state.load(Ordering::Acquire) == ENDED
+    }
+
+    /// Whether its emulator shows a screen the host sent (a hidden pane shown again can resume it).
+    pub(crate) fn has_screen(&self) -> bool {
+        matches!(self.state.load(Ordering::Acquire), RUNNING | STALE)
+    }
+
+    /// The same emulator on a new stream (a hidden pane shown again): what it showed stays until
+    /// the host's resume or attach arrives.
+    pub(crate) fn reopened(&self, stream: u32) -> Self {
+        Self {
+            session: self.session.clone(),
+            stream,
+            term: self.term.clone(),
+            mode: self.mode.clone(),
+            state: self.state.clone(),
+            cmds: self.cmds.clone(),
+            requested: Mutex::new(None),
+            driver: AtomicBool::new(false),
+        }
+    }
+
+    /// `resume_from`: the stream this emulator showed before (see [`Cmd::Subscribe`]).
+    pub(crate) fn subscribe_cmd(&self, resume_from: Option<u32>) -> Cmd {
         Cmd::Subscribe {
             stream: self.stream,
             session: self.session.clone(),
             term: self.term.clone(),
             mode: self.mode.clone(),
             state: self.state.clone(),
+            resume_from,
         }
     }
 
@@ -150,7 +180,7 @@ impl TerminalSource for RemoteTerminal {
         match self.state.load(Ordering::Acquire) {
             RUNNING => SourceState::Running,
             STALE => SourceState::Stale,
-            ENDED => SourceState::Exited(None),
+            ENDED | REFUSED => SourceState::Exited(None),
             _ => SourceState::Starting,
         }
     }

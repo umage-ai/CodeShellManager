@@ -81,10 +81,20 @@ pub struct ShellSession {
     /// alias from that file and `ssh_user` / `ssh_port` can stay blank. Not in the WPF format.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ssh_config_file: String,
+    /// A private key file for this session (`ssh -i <file>`). Blank: ssh's own choice (the
+    /// agent, the config, the default keys). Not in the WPF format.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ssh_key_file: String,
     /// A command to run on the remote host, one argv element each (`tmux new-session -A -s
     /// main`). Empty: `command` and `args` are the remote command, as before. Not in the WPF format.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ssh_remote_argv: Vec<String>,
+    /// Reconnect by itself when ssh loses the connection (exit 255, or -1 from Windows OpenSSH): the session waits and tries
+    /// again with a backoff, and at once after the machine wakes (`csm_core::reconnect`). Set by
+    /// `session_new`'s `ssh.reconnect` (add-on remotes set it for agents that keep running
+    /// remotely). Not in the WPF format.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ssh_reconnect: bool,
 
     /// WSL distro name (matches `wsl -l -q`), e.g. "Ubuntu".
     #[serde(deserialize_with = "nd")]
@@ -141,6 +151,21 @@ pub struct ShellSession {
     /// against a strict alphabet before it goes on a command line. Not in the WPF format.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub claude_session_id: Option<String>,
+
+    /// Claude Code Remote Control was on when this session's Claude last ran, and the person did
+    /// not turn it off while it ran (`csm_core::remote_control::OffWatch`). With Settings →
+    /// "Turn Remote Control back on when a session resumes", the next start of the session passes
+    /// `--remote-control`. Process exits, sleep, restart and quitting keep it. Not in the WPF
+    /// format; written only when set.
+    #[serde(default, deserialize_with = "nd", skip_serializing_if = "std::ops::Not::not")]
+    pub remote_control_was_on: bool,
+
+    /// [`Self::remote_control_was_on`] has been decided: read once from the conversation's
+    /// transcript (sessions from before the app remembered it), or seen while Claude ran. A decided
+    /// session is never read from its transcript again, so turning Remote Control off sticks. Not
+    /// in the WPF format; written only when set.
+    #[serde(default, deserialize_with = "nd", skip_serializing_if = "std::ops::Not::not")]
+    pub remote_control_seeded: bool,
 }
 
 impl Default for ShellSession {
@@ -167,7 +192,9 @@ impl Default for ShellSession {
             ssh_port: default_ssh_port(),
             ssh_remote_folder: String::new(),
             ssh_config_file: String::new(),
+            ssh_key_file: String::new(),
             ssh_remote_argv: Vec::new(),
+            ssh_reconnect: false,
             wsl_distro: String::new(),
             wsl_user: String::new(),
             wsl_working_folder: String::new(),
@@ -184,6 +211,8 @@ impl Default for ShellSession {
             profile_color_scheme_json: None,
             run_commands: Vec::new(),
             claude_session_id: None,
+            remote_control_was_on: false,
+            remote_control_seeded: false,
             resume_rerun: false,
             owner_addon: String::new(),
         }
@@ -257,8 +286,12 @@ impl ShellSession {
             SessionKind::Ssh if !is_argument_safe_name(&self.ssh_host) || !is_argument_safe_name(&self.ssh_user) => Some(
                 "This SSH session's host or user starts with '-' or contains a control character, so ssh would read it as an option. Edit the session and fix it.",
             ),
-            SessionKind::Ssh if self.ssh_config_file.chars().any(char::is_control) || self.ssh_remote_argv.iter().any(|a| a.chars().any(char::is_control)) => {
-                Some("This SSH session's config file or remote command contains a control character. Edit the session and fix it.")
+            SessionKind::Ssh
+                if self.ssh_config_file.chars().any(char::is_control)
+                    || self.ssh_key_file.chars().any(char::is_control)
+                    || self.ssh_remote_argv.iter().any(|a| a.chars().any(char::is_control)) =>
+            {
+                Some("This SSH session's config file, key file or remote command contains a control character. Edit the session and fix it.")
             }
             SessionKind::Wsl if self.wsl_distro.trim().is_empty() => Some("This WSL session has no distro. Edit the session and pick one."),
             SessionKind::Wsl if !is_argument_safe_name(&self.wsl_distro) || !is_argument_safe_name(&self.wsl_user) => Some(
@@ -507,6 +540,26 @@ mod tests {
         assert!(!plain.contains("ClaudeSessionId"), "the WPF format is unchanged for sessions without one");
         let legacy: ShellSession = serde_json::from_str(r#"{"Id":"x","Command":"claude"}"#).unwrap();
         assert_eq!(legacy.claude_session_id, None);
+    }
+
+    #[test]
+    fn remote_control_was_on_round_trips_and_old_files_read_as_off() {
+        let s = ShellSession { id: "a".into(), remote_control_was_on: true, ..Default::default() };
+        let json = s.to_json().unwrap();
+        assert!(json.contains("\"RemoteControlWasOn\":true"), "{json}");
+        let back: ShellSession = serde_json::from_str(&json).unwrap();
+        assert!(back.remote_control_was_on);
+        // Off is not written: a file without it (older versions, the WPF app) reads as off.
+        let plain = ShellSession { id: "a".into(), ..Default::default() }.to_json().unwrap();
+        assert!(!plain.contains("RemoteControlWasOn"), "{plain}");
+        let legacy: ShellSession = serde_json::from_str(r#"{"Id":"x","Command":"claude"}"#).unwrap();
+        assert!(!legacy.remote_control_was_on);
+        assert!(!legacy.remote_control_seeded, "an old file was never seeded");
+        let seeded = ShellSession { id: "a".into(), remote_control_seeded: true, ..Default::default() }.to_json().unwrap();
+        assert!(seeded.contains("\"RemoteControlSeeded\":true"), "{seeded}");
+        assert!(serde_json::from_str::<ShellSession>(&seeded).unwrap().remote_control_seeded);
+        let null: ShellSession = serde_json::from_str(r#"{"Id":"x","RemoteControlWasOn":null}"#).unwrap();
+        assert!(!null.remote_control_was_on);
     }
 
     #[test]

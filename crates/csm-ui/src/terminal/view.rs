@@ -27,6 +27,8 @@ pub struct FrameCounters {
     pub views: u32,
     pub rebuilds: u32,
     pub lock_misses: u32,
+    /// Views that took their terminal's lock (the others reused their mesh without it).
+    pub locks: u32,
     /// Time spent building meshes (ms).
     pub build_ms: f32,
 }
@@ -74,6 +76,9 @@ pub struct ViewOptions {
     /// The pane belongs to a remote window: a pasted image is not passed on (the office's clipboard
     /// is not the laptop's; [`ViewResponse::image_paste`] says so instead).
     pub remote: bool,
+    /// `OptionAsMeta` (macOS only): Option+letter sends ESC+letter, as Alt does elsewhere. Off,
+    /// Option types the character the keyboard layout gives it (`@`, `[`, `{` on many layouts).
+    pub option_as_meta: bool,
 }
 
 impl Default for ViewOptions {
@@ -89,6 +94,7 @@ impl Default for ViewOptions {
             clean_copy: false,
             shift_enter_newline: true,
             remote: false,
+            option_as_meta: false,
         }
     }
 }
@@ -110,6 +116,15 @@ pub fn modal_id() -> Id {
 }
 
 const PREVIEW_MIN_ZOOM: f32 = 0.66;
+/// How soon a view whose terminal was locked by its reader tries again: a frame and a half, so a
+/// miss does not by itself hold the window at the display rate (egui counts a delay shorter than a
+/// frame as "now"). Output that keeps coming repaints through the waker anyway.
+const LOCK_RETRY: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// A preview (Overview card, Board thumbnail) whose output keeps changing is rebuilt at most this
+/// often (5 a second): each rebuild walks the whole grid, and many previews stream at once. Its
+/// layout changing (moved, zoomed, restyled, atlas evicted) still rebuilds at once.
+const PREVIEW_REBUILD: f64 = 0.2;
 
 /// The scrollback op a key asks for, or `None` when the key goes to the program: Shift+PgUp /
 /// PgDn scroll a page (less one line, so a line of context stays), Ctrl+Shift+Home / End jump to
@@ -135,17 +150,30 @@ enum Op {
     Scroll(i32),
     ScrollTop,
     ScrollBottom,
-    SelStart { col: usize, row: usize, right_half: bool, clicks: u8 },
-    SelUpdate { col: usize, row: usize, right_half: bool },
+    SelStart {
+        col: usize,
+        row: usize,
+        right_half: bool,
+        clicks: u8,
+    },
+    SelUpdate {
+        col: usize,
+        row: usize,
+        right_half: bool,
+    },
     SelClear,
     /// Copy the selection; `raw`: as it is, never cleaned (Alt held).
-    Copy { raw: bool },
+    Copy {
+        raw: bool,
+    },
 }
 
 struct RenderCache {
     mesh: Arc<Mesh>,
     key: CacheKey,
     cursor_rect: Rect,
+    /// When it was built (egui's clock, seconds): previews rebuild at most every [`PREVIEW_REBUILD`].
+    built_at: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -203,6 +231,10 @@ pub struct PasteRequest {
 
 /// Decides what a clipboard paste becomes: `Ok(text)` is safe to send from the frame now,
 /// `Err(request)` goes up to the app.
+///
+/// Without bracketed paste a line break is Enter. One line followed only by line breaks loses
+/// them (SEC-72, Windows Terminal's trimPaste), so it waits at the prompt; more than one line
+/// asks first.
 pub fn plan_paste(mut text: String, mode: TermMode) -> Result<String, PasteRequest> {
     let truncated = text.len() > PASTE_MAX_BYTES;
     if truncated {
@@ -212,7 +244,12 @@ pub fn plan_paste(mut text: String, mode: TermMode) -> Result<String, PasteReque
         }
         text.truncate(at);
     }
-    let confirm = !mode.contains(TermMode::BRACKETED_PASTE) && text.trim_end_matches(['\r', '\n']).contains(['\r', '\n']);
+    let bracketed = mode.contains(TermMode::BRACKETED_PASTE);
+    let body_len = text.trim_end_matches(['\r', '\n']).len();
+    let confirm = !bracketed && text.get(..body_len).is_some_and(|b| b.contains(['\r', '\n']));
+    if !bracketed && !confirm {
+        text.truncate(body_len);
+    }
     if confirm || truncated || text.len() > PASTE_INLINE_BYTES { Err(PasteRequest { text, confirm, truncated }) } else { Ok(text) }
 }
 
@@ -278,6 +315,8 @@ pub struct TerminalView {
     claude: bool,
     clean_copy: bool,
     shift_enter_newline: bool,
+    /// This frame's [`alt_is_meta`] (from [`ViewOptions::option_as_meta`]).
+    alt_meta: bool,
     /// This frame's [`ViewOptions::remote`], and whether an image paste was refused this frame.
     remote: bool,
     image_paste: bool,
@@ -285,16 +324,57 @@ pub struct TerminalView {
     paste_req: Option<PasteRequest>,
     /// Ctrl+Shift+C asked for Claude's last reply this frame.
     copy_reply: bool,
+    /// The source's lock-free generation ([`TerminalSource::generation`]) when the view last held
+    /// the lock: while it stands still the mesh is reused without locking.
+    src_gen: Option<u64>,
+    /// The emulator the view last showed, held weakly: while it is held its address cannot be
+    /// taken by a new terminal (a restart or reconnect), so a pointer match is the same emulator.
+    term_seen: Option<std::sync::Weak<std::sync::Mutex<Terminal>>>,
+    /// The terminal's size then.
+    term_size: Option<GridSize>,
+    /// A synchronized update was open then: it must be flushed by its deadline, under the lock.
+    sync_open: bool,
 }
 
 fn mods(m: egui::Modifiers) -> Mods {
     Mods { shift: m.shift, alt: m.alt, ctrl: m.ctrl }
 }
 
-/// egui key → terminal key. Plain text keys return `None`: their text arrives as `Event::Text`.
-fn map_key(key: egui::Key, m: egui::Modifiers) -> Option<Key> {
+/// Whether Alt (Option on a Mac) is a Meta key in a terminal: Alt+letter sends ESC+letter and the
+/// text the key would type is dropped. Everywhere but macOS; there only with `OptionAsMeta`, since
+/// Option types `@ [ ] { } | \ ~` on German, Nordic and French layouts.
+fn alt_is_meta(mac: bool, option_as_meta: bool) -> bool {
+    !mac || option_as_meta
+}
+
+/// What a copy shortcut does with nothing selected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CopyOnNothing {
+    /// Ctrl+Shift+C (Cmd+Shift+C) in a Claude pane: Claude's last reply.
+    Reply,
+    /// Ctrl+C: ^C, as in any terminal.
+    Interrupt,
+    /// Cmd+C on a Mac: a copy of nothing. Only Ctrl+C interrupts there (it arrives as a key).
+    Nothing,
+}
+
+/// The copy shortcut (Ctrl+C, or Cmd+C on a Mac, as egui reports it) with no selection.
+fn copy_on_nothing(mac: bool, claude: bool, shift: bool) -> CopyOnNothing {
+    if claude && shift {
+        CopyOnNothing::Reply
+    } else if mac {
+        CopyOnNothing::Nothing
+    } else {
+        CopyOnNothing::Interrupt
+    }
+}
+
+/// egui key → terminal key and the modifiers to encode it with. Plain text keys return `None`:
+/// their text arrives as `Event::Text`. `meta`: [`alt_is_meta`]; when Alt is not a Meta key it
+/// does not turn a letter into ESC+letter (the letter's text is typed instead).
+fn map_key(key: egui::Key, m: egui::Modifiers, meta: bool) -> Option<(Key, Mods)> {
     use egui::Key as K;
-    Some(match key {
+    let named = Some(match key {
         K::Enter => Key::Enter,
         K::Tab => Key::Tab,
         K::Backspace => Key::Backspace,
@@ -322,8 +402,10 @@ fn map_key(key: egui::Key, m: egui::Modifiers) -> Option<Key> {
         K::F11 => Key::F(11),
         K::F12 => Key::F(12),
         _ => {
-            // Ctrl+x / Alt+x only. Ctrl+Alt is AltGr on Windows: that one types text.
-            if m.ctrl == m.alt {
+            // Ctrl+x / Alt+x only. Ctrl+Alt is AltGr on Windows: that one types text. Cmd+x on a
+            // Mac is the app's shortcut, never the terminal's.
+            let alt = m.alt && meta;
+            if m.ctrl == alt || m.mac_cmd {
                 return None;
             }
             let name = key.name();
@@ -340,13 +422,14 @@ fn map_key(key: egui::Key, m: egui::Modifiers) -> Option<Key> {
                 K::Equals => '=',
                 _ if name.len() == 1 => {
                     let c = name.chars().next()?.to_ascii_lowercase();
-                    if m.shift && m.alt { c.to_ascii_uppercase() } else { c }
+                    if m.shift && alt { c.to_ascii_uppercase() } else { c }
                 }
                 _ => return None,
             };
-            Key::Char(c)
+            return Some((Key::Char(c), Mods { shift: m.shift, alt, ctrl: m.ctrl }));
         }
-    })
+    });
+    named.map(|k| (k, mods(m)))
 }
 
 fn style_key(style: &TermStyle) -> u64 {
@@ -381,10 +464,15 @@ impl TerminalView {
             claude: false,
             clean_copy: false,
             shift_enter_newline: true,
+            alt_meta: true,
             remote: false,
             image_paste: false,
             paste_req: None,
             copy_reply: false,
+            src_gen: None,
+            term_seen: None,
+            term_size: None,
+            sync_open: false,
         }
     }
 
@@ -426,6 +514,23 @@ impl TerminalView {
         let clicked = resp.is_pointer_button_down_on() || resp.clicked();
 
         let term = source.terminal();
+        // Another emulator than the one last shown (a restarted or reconnected session): its
+        // counts start over, so nothing read from the old one stands, not even a mesh whose
+        // generation the new one happens to reach. The old one is held weakly, so the new one
+        // can never sit at its address.
+        if let Some(t) = &term
+            && self.term_seen.as_ref().is_none_or(|w| w.as_ptr() != Arc::as_ptr(t))
+        {
+            self.term_seen = Some(Arc::downgrade(t));
+            self.src_gen = None;
+            self.term_size = None;
+            self.cache = None;
+            self.hover = None;
+        }
+        // The source's lock-free generation: when it has not moved since the view last held the
+        // lock (and no synchronized update waits for its deadline), what was read then still holds.
+        let src_gen = source.generation().filter(|_| term.is_some());
+        let still = src_gen.is_some() && src_gen == self.src_gen && !self.sync_open;
         // Interactive: the grid follows the rect. Preview: the grid stays; the font shrinks.
         let (grid, zoom) = if opts.interactive {
             let m = renderer.fonts.metrics(ppp * scale);
@@ -438,7 +543,14 @@ impl TerminalView {
             }
             (Some(grid), 1.0)
         } else {
-            let size = term.as_ref().and_then(|t| t.try_lock().ok().map(|t| t.size()));
+            // A preview built less than its rebuild limit ago waits for its turn (`wait` below),
+            // the old mesh standing: meanwhile its size is the one it was built at, no lock taken.
+            let in_turn = self.ops.is_empty() && self.cache.as_ref().is_some_and(|c| ctx.input(|i| i.time) - c.built_at < PREVIEW_REBUILD);
+            let size = if (still || in_turn) && self.term_size.is_some() {
+                self.term_size
+            } else {
+                term.as_ref().and_then(|t| t.try_lock().ok().map(|t| t.size()))
+            };
             let m = renderer.fonts.metrics(ppp * scale);
             // Previews are small but readable (the mock's 8.5 px), showing the bottom of the
             // screen where the prompt is; what does not fit is clipped at the top.
@@ -477,6 +589,7 @@ impl TerminalView {
         self.claude = opts.claude;
         self.clean_copy = opts.clean_copy;
         self.shift_enter_newline = opts.shift_enter_newline;
+        self.alt_meta = alt_is_meta(cfg!(target_os = "macos"), opts.option_as_meta);
         self.copy_reply = false;
         self.remote = opts.remote;
         self.image_paste = false;
@@ -500,7 +613,43 @@ impl TerminalView {
 
         // Build or reuse the mesh.
         let now = Instant::now();
-        if let Some(term) = term {
+        // Nothing moved since the view last held the lock (no output, resize, scroll, selection,
+        // pointer cell or style change): the mesh stands, and the reader thread is not contended.
+        let reuse = still
+            && self.ops.is_empty()
+            && self.cache.as_ref().is_some_and(|c| {
+                let hover_ok = pointer_cell.is_none_or(|(col, row, _)| self.hover.as_ref().is_some_and(|h| h.key == (c.key.generation, col, row)));
+                let now_key = CacheKey {
+                    origin,
+                    ppp,
+                    focused,
+                    epoch: renderer.atlas.as_ref().map_or(u64::MAX, |a| a.epoch),
+                    px: m.px,
+                    style: style_key(&opts.style),
+                    ..c.key
+                };
+                hover_ok && now_key == c.key
+            });
+        // A preview drawn moments ago, laid out the same: only its content moved. It waits for its
+        // turn (the old mesh stands meanwhile) and asks for a frame then.
+        let wait = self
+            .cache
+            .as_ref()
+            .filter(|_| !opts.interactive && !reuse && self.ops.is_empty())
+            .filter(|c| {
+                c.key.origin == origin
+                    && c.key.ppp == ppp
+                    && c.key.focused == focused
+                    && c.key.px == m.px
+                    && c.key.style == style_key(&opts.style)
+                    && Some(c.key.epoch) == renderer.atlas.as_ref().map(|a| a.epoch)
+            })
+            .map(|c| PREVIEW_REBUILD - (ctx.input(|i| i.time) - c.built_at))
+            .filter(|w| *w > 0.0);
+        if let Some(w) = wait {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(w));
+        }
+        if let Some(term) = term.filter(|_| !reuse && wait.is_none()) {
             let guard = match term.try_lock() {
                 Ok(g) => Some(g),
                 Err(std::sync::TryLockError::Poisoned(p)) => Some(p.into_inner()),
@@ -508,6 +657,7 @@ impl TerminalView {
             };
             match guard {
                 Some(mut t) => {
+                    renderer.frame.locks += 1;
                     self.apply_ops(&mut t, &ctx);
                     t.flush_sync_if_due(now);
                     // One logical line, and only when the cell or the screen changed.
@@ -521,6 +671,9 @@ impl TerminalView {
                         ctx.request_repaint_after(deadline.saturating_duration_since(now));
                     }
                     let size = t.size();
+                    self.src_gen = src_gen;
+                    self.term_size = Some(size);
+                    self.sync_open = t.sync_deadline().is_some();
                     let atlas = renderer.atlas.get_or_insert_with(|| GlyphAtlas::new(&ctx));
                     let key = CacheKey {
                         generation: t.generation(),
@@ -553,12 +706,15 @@ impl TerminalView {
                             ctx.request_repaint_after(atlas.overflow_repaint_delay(now));
                         }
                         renderer.frame.build_ms += tb.elapsed().as_secs_f32() * 1000.0;
-                        self.cache = Some(RenderCache { mesh: Arc::new(built.mesh), key, cursor_rect: built.cursor_rect });
+                        self.cache =
+                            Some(RenderCache { mesh: Arc::new(built.mesh), key, cursor_rect: built.cursor_rect, built_at: ctx.input(|i| i.time) });
                     }
                 }
                 None => {
                     renderer.frame.lock_misses += 1;
-                    ctx.request_repaint();
+                    // The reader holds it (output streaming in): try again shortly, not at once (an
+                    // immediate repaint spins the frame loop for as long as the output lasts).
+                    ctx.request_repaint_after(LOCK_RETRY);
                 }
             }
         }
@@ -614,7 +770,16 @@ impl TerminalView {
         if false {
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "terminal"));
         }
-        ViewResponse { response: resp, grid, focused, clicked, open_link, copy_reply: std::mem::take(&mut self.copy_reply), image_paste: std::mem::take(&mut self.image_paste), paste: self.paste_req.take() }
+        ViewResponse {
+            response: resp,
+            grid,
+            focused,
+            clicked,
+            open_link,
+            copy_reply: std::mem::take(&mut self.copy_reply),
+            image_paste: std::mem::take(&mut self.image_paste),
+            paste: self.paste_req.take(),
+        }
     }
 
     /// The state text to draw over an empty view (`None` while running).
@@ -665,8 +830,9 @@ impl TerminalView {
         for ev in events {
             match ev {
                 Event::Text(text) if focused => {
+                    // Alt+x as Meta sends ESC+x from its key event; its text is not typed too.
                     let alt_only = ui.input(|i| i.modifiers.alt && !i.modifiers.ctrl);
-                    if !alt_only {
+                    if !(alt_only && self.alt_meta) {
                         source.send_key(&input::typed(&text, false).0);
                         typed = true;
                     }
@@ -676,8 +842,8 @@ impl TerminalView {
                     // its top / bottom. A full-screen program (vim, less) gets them as keys.
                     if let Some(op) = scrollback_key(key, modifiers, mode, rows) {
                         self.ops.push(op);
-                    } else if let Some(k) = map_key(key, modifiers)
-                        && let Some(bytes) = input::encode_key_with(k, mods(modifiers), mode, self.shift_enter_newline)
+                    } else if let Some((k, km)) = map_key(key, modifiers, self.alt_meta)
+                        && let Some(bytes) = input::encode_key_with(k, km, mode, self.shift_enter_newline)
                     {
                         source.send_key(&bytes.0);
                         typed = true;
@@ -689,16 +855,19 @@ impl TerminalView {
                     let m = ui.input(|i| i.modifiers);
                     if self.has_selection {
                         self.ops.push(Op::Copy { raw: m.alt });
-                    } else if self.claude && m.shift {
-                        // Ctrl+Shift+C on nothing in a Claude pane: its last reply (Ctrl+C
-                        // still interrupts).
-                        self.copy_reply = true;
                     } else {
-                        source.send_key(&[0x03]);
-                        typed = true;
+                        match copy_on_nothing(cfg!(target_os = "macos"), self.claude, m.shift) {
+                            CopyOnNothing::Reply => self.copy_reply = true,
+                            CopyOnNothing::Interrupt => {
+                                source.send_key(&[0x03]);
+                                typed = true;
+                            }
+                            CopyOnNothing::Nothing => {}
+                        }
                     }
                 }
-                Event::Cut if focused => {
+                // Cmd+X on a Mac is the app's Cut, not ^X (Ctrl+X arrives as a key).
+                Event::Cut if focused && !cfg!(target_os = "macos") => {
                     source.send_key(&[0x18]);
                     typed = true;
                 }
@@ -963,6 +1132,54 @@ mod tests {
     fn key(pressed: bool, command: bool) -> Event {
         let modifiers = if command { egui::Modifiers::COMMAND } else { egui::Modifiers::NONE };
         Event::Key { key: egui::Key::V, physical_key: None, pressed, repeat: false, modifiers }
+    }
+
+    fn mods_of(ctrl: bool, alt: bool, shift: bool) -> egui::Modifiers {
+        egui::Modifiers { alt, ctrl, shift, mac_cmd: false, command: ctrl }
+    }
+
+    #[test]
+    fn alt_is_meta_except_option_on_a_mac() {
+        assert!(alt_is_meta(false, false));
+        assert!(alt_is_meta(false, true));
+        assert!(!alt_is_meta(true, false));
+        assert!(alt_is_meta(true, true));
+    }
+
+    #[test]
+    fn option_letter_types_text_unless_option_is_meta() {
+        let alt = mods_of(false, true, false);
+        let m = |shift, alt, ctrl| Mods { shift, alt, ctrl };
+        // Alt as Meta: Alt+b is ESC b.
+        assert_eq!(map_key(egui::Key::B, alt, true), Some((Key::Char('b'), m(false, true, false))));
+        assert_eq!(map_key(egui::Key::B, mods_of(false, true, true), true), Some((Key::Char('B'), m(true, true, false))));
+        // Option as a text modifier: no key bytes; the layout's character arrives as text.
+        assert_eq!(map_key(egui::Key::L, alt, false), None);
+        // Ctrl+Option+c is still Ctrl+c, without the ESC.
+        assert_eq!(map_key(egui::Key::C, mods_of(true, true, false), false), Some((Key::Char('c'), m(false, false, true))));
+        // Ctrl+Alt is AltGr where Alt is Meta: text.
+        assert_eq!(map_key(egui::Key::Q, mods_of(true, true, false), true), None);
+        // Named keys keep Alt either way (Option+Left is Alt+Left).
+        assert_eq!(map_key(egui::Key::ArrowLeft, alt, false), Some((Key::Left, m(false, true, false))));
+        // Cmd+letter on a Mac never reaches the terminal, Option or not.
+        let cmd = egui::Modifiers { alt: true, mac_cmd: true, command: true, ..Default::default() };
+        assert_eq!(map_key(egui::Key::K, cmd, true), None);
+    }
+
+    #[test]
+    fn cmd_c_on_nothing_never_interrupts_on_a_mac() {
+        // Windows and Linux: Ctrl+C is the copy shortcut and interrupts when nothing is selected.
+        assert_eq!(copy_on_nothing(false, false, false), CopyOnNothing::Interrupt);
+        assert_eq!(copy_on_nothing(false, true, false), CopyOnNothing::Interrupt);
+        assert_eq!(copy_on_nothing(false, true, true), CopyOnNothing::Reply);
+        // macOS: Cmd+C is the copy; it never sends ^C (Ctrl+C arrives as a key and does).
+        assert_eq!(copy_on_nothing(true, false, false), CopyOnNothing::Nothing);
+        assert_eq!(copy_on_nothing(true, true, false), CopyOnNothing::Nothing);
+        assert_eq!(copy_on_nothing(true, true, true), CopyOnNothing::Reply);
+        // Ctrl+C on a Mac: a key event, encoded as ^C.
+        let ctrl = egui::Modifiers { ctrl: true, ..Default::default() };
+        let (k, m) = map_key(egui::Key::C, ctrl, false).unwrap();
+        assert_eq!(input::encode_key_with(k, m, TermMode::empty(), true).unwrap().0, vec![0x03]);
     }
 
     #[test]

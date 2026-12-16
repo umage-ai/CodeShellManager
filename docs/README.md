@@ -7,6 +7,9 @@ it, the feature tour and the keyboard shortcuts.
 
 | Document | What's in it |
 |---|---|
+| [install-linux.md](install-linux.md) | Installing on Linux: AppImage, .deb, .rpm, tarball, AUR, npm; where files live; uninstalling; Wayland, Secret Service and portal notes |
+| [install-macos.md](install-macos.md) | Installing on macOS: the disk image, Homebrew, npm; Gatekeeper; `csm` on PATH; where files live; uninstalling |
+| [upgrading.md](upgrading.md) | Moving from 0.x (the WPF app) to 2.0: what is imported, where files live, shortcuts and PATH, the beta, going back to 0.11 |
 | [keyboard.md](keyboard.md) | Keyboard control: every key, menus, lists, dialogs, F6 regions, and rebinding in Settings › Keyboard |
 | [quit.md](quit.md) | What quitting does: the bounded pool of Claude exits, the `~/.claude.json` backup and restore, force close |
 | [remote-access.md](remote-access.md) | Show an office CodeShellManager on a laptop: turning remote access on, pairing, levels, trusted devices, remote windows, `csm attach` |
@@ -14,22 +17,24 @@ it, the feature tour and the keyboard shortcuts.
 | [tools.md](tools.md) | Every tool: what the app, `csm <tool>` and `csm mcp` can do, the consent rules for MCP clients, toolsets |
 | [shell-integration.md](shell-integration.md) | OSC 9001 (accent colour, branch, title) and OSC 7501 (program status) for programs running in a session |
 | [ssh-ports.md](ssh-ports.md) | Links to localhost on an SSH session's remote host, and port forwards: what opens and why |
-| [comparison.md](comparison.md) | How CodeShellManager compares with other multi-agent tools on Windows |
-| [../CHANGELOG.md](../CHANGELOG.md) | What changed in each release, and upgrading from 0.x |
+| [comparison.md](comparison.md) | How CodeShellManager compares with other multi-agent desktop tools |
+| [../CHANGELOG.md](../CHANGELOG.md) | What changed in each release |
+| [release-notes/](release-notes/) | The notes published with each 2.x release |
 
 ## Writing add-ons
 
 | Document | What's in it |
 |---|---|
-| [addons.md](addons.md) | The `addon.toml` manifest, packs, process add-ons, screens, consent |
-| [addons/examples/](addons/examples/) and [../samples/addons/](../samples/addons/) | An example pack, and the add-ons that ship with the app |
+| [build-an-addon.md](build-an-addon.md) | A step-by-step guide: a launch profile, a theme, palette commands, a process add-on in Node.js and its screen; testing and sharing |
+| [addons.md](addons.md) | The reference: the `addon.toml` manifest, packs, process add-ons, screens, consent |
+| [addons/examples/](addons/examples/) and [../samples/addons/](../samples/addons/) | The guide's add-ons and an example pack, and the add-ons that ship with the app |
 
 ## For maintainers
 
 | Document | What's in it |
 |---|---|
-| [release.md](release.md) | How a release is built, signed and published; identities, the upgrade from 0.x, decisions |
-| [distribution.md](distribution.md) | winget, Chocolatey, the MSI and the portable zip; the macOS and Linux packages |
+| [release.md](release.md) | How a release is built, signed and published; identities, the upgrade from 0.x (the audit behind [upgrading.md](upgrading.md)), decisions |
+| [distribution.md](distribution.md) | The macOS and Linux packages and the package managers (Homebrew, AUR, npm, Scoop): what the workflows build and publish, the accounts and secrets they need, and the gaps left before a release |
 | [../.github/CONTRIBUTING.md](../.github/CONTRIBUTING.md) | Building, the checks a change must pass, the rules |
 | [../.github/SECURITY.md](../.github/SECURITY.md) | Reporting a vulnerability; the security model |
 | [third-party-notices.md](third-party-notices.md) | Third-party components and their licences |
@@ -41,7 +46,7 @@ the private `umage-ai/csm-relay` repository.
 
 ## Design history
 
-These were written before or while the features were built. Each starts with a status note that
+These were written before or while the features were built. Each except phase0-spike.md starts with a status note that
 says what is current and points to the user documents above. They explain why things are the way
 they are; they do not describe how the app works today.
 

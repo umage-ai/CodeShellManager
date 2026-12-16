@@ -120,7 +120,8 @@ struct OutputParams {
 enum ModeParam {
     /// `cmd /c` on Windows, the login shell elsewhere.
     Process,
-    /// `pwsh -EncodedCommand` (pipes, `$env:`, cmdlets).
+    /// `pwsh -EncodedCommand` (pipes, `$env:`, cmdlets). On Linux and macOS without PowerShell
+    /// installed, the login shell runs it as `process` does.
     Powershell,
 }
 

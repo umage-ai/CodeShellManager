@@ -3,11 +3,11 @@
 //! API: every read is capped, every failure shows less. The parsing is in
 //! `csm_core::subagents`. Reads the disk: worker threads only.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use csm_core::subagents::{Journal, MetaInfo, parse_journal, parse_meta};
 
@@ -46,13 +46,27 @@ fn mtime_ms(p: &Path) -> Option<i64> {
 
 /// The subagent transcripts of a main transcript, newest-first and capped at [`MAX_SCAN`].
 pub fn find(main: &Path) -> Vec<Found> {
-    let mut v: Vec<Found> = super::discover::subagent_files(main)
-        .into_iter()
-        .map(|(id, p)| Found { run: run_of(&p), mtime_ms: mtime_ms(&p), id, transcript: p })
-        .collect();
+    found_of(super::discover::subagent_files(main))
+}
+
+fn found_of(files: Vec<(String, PathBuf)>) -> Vec<Found> {
+    let mut v: Vec<Found> = files.into_iter().map(|(id, p)| Found { run: run_of(&p), mtime_ms: mtime_ms(&p), id, transcript: p }).collect();
     v.sort_by(|a, b| b.mtime_ms.cmp(&a.mtime_ms).then(a.id.cmp(&b.id)));
     v.truncate(MAX_SCAN);
     v
+}
+
+/// How recently a folder may have changed for its listing to be kept: a file added in the same
+/// clock tick as the listing would not change the folder's time again.
+const SETTLE: Duration = Duration::from_secs(2);
+
+/// A main transcript's subagent files as last listed, and the folders that listing read.
+#[derive(Debug)]
+struct Listing {
+    files: Vec<(String, PathBuf)>,
+    dirs: Vec<(PathBuf, Option<SystemTime>)>,
+    /// A folder had changed within [`Cache::settle`] of the listing: list again next time.
+    fresh: bool,
 }
 
 fn read_capped(p: &Path) -> Option<String> {
@@ -69,17 +83,47 @@ fn stamp(p: &Path) -> Option<Stamp> {
     Some((m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).and_then(|d| i64::try_from(d.as_millis()).ok()), m.len()))
 }
 
-/// Parsed meta files and journals, read again only when their size or time changed.
-#[derive(Debug, Default)]
+/// Parsed meta files and journals, read again only when their size or time changed, and each
+/// main transcript's subagent files, listed again only when one of the folders changed. What a
+/// pass did not use is dropped by [`Cache::sweep`].
+#[derive(Debug)]
 pub struct Cache {
     metas: HashMap<PathBuf, (Stamp, MetaInfo)>,
     journals: HashMap<PathBuf, (Stamp, Journal)>,
+    listings: HashMap<PathBuf, Listing>,
+    /// What was asked for since the last sweep.
+    used_metas: HashSet<PathBuf>,
+    used_journals: HashSet<PathBuf>,
+    used_mains: HashSet<PathBuf>,
+    /// Files read (opened and parsed) so far: what the cache is there to keep low.
+    reads: u64,
+    /// Subagent folders listed so far.
+    walks: u64,
+    /// See [`SETTLE`] (tests set it to zero).
+    pub settle: Duration,
+}
+
+impl Default for Cache {
+    fn default() -> Self {
+        Self {
+            metas: HashMap::new(),
+            journals: HashMap::new(),
+            listings: HashMap::new(),
+            used_metas: HashSet::new(),
+            used_journals: HashSet::new(),
+            used_mains: HashSet::new(),
+            reads: 0,
+            walks: 0,
+            settle: SETTLE,
+        }
+    }
 }
 
 impl Cache {
     /// The meta of a transcript (`agent-<id>.jsonl` → `agent-<id>.meta.json`); empty when missing.
     pub fn meta(&mut self, transcript: &Path) -> MetaInfo {
         let p = transcript.with_extension("meta.json");
+        self.used_metas.insert(p.clone());
         let Some(s) = stamp(&p) else {
             self.metas.remove(&p);
             return MetaInfo::default();
@@ -89,6 +133,7 @@ impl Cache {
         {
             return m.clone();
         }
+        self.reads += 1;
         let m = read_capped(&p).map(|t| parse_meta(&t)).unwrap_or_default();
         self.metas.insert(p, (s, m.clone()));
         m
@@ -97,6 +142,7 @@ impl Cache {
     /// The journal of a run folder; empty when missing.
     pub fn journal(&mut self, run_dir: &Path) -> Journal {
         let p = run_dir.join("journal.jsonl");
+        self.used_journals.insert(p.clone());
         let Some(s) = stamp(&p) else {
             self.journals.remove(&p);
             return Journal::default();
@@ -106,15 +152,46 @@ impl Cache {
         {
             return j.clone();
         }
+        self.reads += 1;
         let j = read_capped(&p).map(|t| parse_journal(&t)).unwrap_or_default();
         self.journals.insert(p, (s, j.clone()));
         j
     }
 
-    /// Forgets files not in `keep` (a session's subagents went away).
-    pub fn retain(&mut self, keep: &[Found]) {
-        self.metas.retain(|p, _| keep.iter().any(|f| f.transcript.with_extension("meta.json") == *p));
-        self.journals.retain(|p, _| keep.iter().any(|f| f.run.as_ref().is_some_and(|(_, d)| d.join("journal.jsonl") == *p)));
+    /// [`find`], listing the folders again only when one of them changed (each folder's own
+    /// time is checked: a file added deep down does not change its parents'). The files' own
+    /// times are read every time (they say whether an agent still runs).
+    pub fn find(&mut self, main: &Path) -> Vec<Found> {
+        self.used_mains.insert(main.to_path_buf());
+        let keep = self.listings.get(main).is_some_and(|l| !l.fresh && l.dirs.iter().all(|(d, m)| super::discover::dir_mtime(d) == *m));
+        if !keep {
+            self.walks += 1;
+            let (files, dirs) = super::discover::subagent_files_and_dirs(main);
+            let now = SystemTime::now();
+            let fresh = dirs.iter().any(|(_, m)| m.is_some_and(|m| !now.duration_since(m).is_ok_and(|age| age >= self.settle)));
+            self.listings.insert(main.to_path_buf(), Listing { files, dirs, fresh });
+        }
+        found_of(self.listings.get(main).map(|l| l.files.clone()).unwrap_or_default())
+    }
+
+    /// How many meta files and journals were read (not answered from the cache) so far.
+    pub fn reads(&self) -> u64 {
+        self.reads
+    }
+
+    /// How many times subagent folders were listed (not answered from the cache) so far.
+    pub fn walks(&self) -> u64 {
+        self.walks
+    }
+
+    /// Forgets what was not asked for since the last sweep (once per pass over every followed
+    /// session: a session's subagents, or the session, went away).
+    pub fn sweep(&mut self) {
+        let (metas, journals, mains) =
+            (std::mem::take(&mut self.used_metas), std::mem::take(&mut self.used_journals), std::mem::take(&mut self.used_mains));
+        self.metas.retain(|p, _| metas.contains(p));
+        self.journals.retain(|p, _| journals.contains(p));
+        self.listings.retain(|p, _| mains.contains(p));
     }
 }
 
@@ -167,7 +244,46 @@ mod tests {
         assert_eq!(cache.meta(&a1.transcript).finished, Some(false));
         // A folder without journal or meta is just empty.
         assert_eq!(cache.journal(d.path()), Journal::default());
-        cache.retain(&[]);
+        // Kept while used, dropped by the first sweep after they were not.
+        cache.sweep();
+        assert!(!cache.metas.is_empty() && !cache.journals.is_empty());
+        cache.sweep();
         assert!(cache.metas.is_empty() && cache.journals.is_empty());
+    }
+
+    #[test]
+    fn the_listing_is_kept_until_a_folder_changes() {
+        let d = tempfile::tempdir().unwrap();
+        let main = d.path().join("sid.jsonl");
+        fs::write(&main, "").unwrap();
+        let mut cache = Cache { settle: Duration::ZERO, ..Cache::default() };
+        // No subagents folder yet: its appearance is noticed.
+        assert!(cache.find(&main).is_empty());
+        assert!(cache.find(&main).is_empty());
+        assert_eq!(cache.walks(), 1);
+        let sub = d.path().join("sid").join("subagents");
+        let run = sub.join("workflows").join("wf_x");
+        fs::create_dir_all(&run).unwrap();
+        fs::write(sub.join("agent-a1.jsonl"), "").unwrap();
+        assert_eq!(cache.find(&main).len(), 1);
+        assert_eq!(cache.walks(), 2);
+        for _ in 0..5 {
+            assert_eq!(cache.find(&main).len(), 1);
+        }
+        assert_eq!(cache.walks(), 2, "unchanged folders are not listed again");
+        // A file added two levels down changes only its own folder's time.
+        std::thread::sleep(Duration::from_millis(20));
+        fs::write(run.join("agent-w1.jsonl"), "").unwrap();
+        let found = cache.find(&main);
+        assert_eq!(found.iter().map(|f| f.id.as_str()).collect::<HashSet<_>>(), HashSet::from(["a1", "w1"]));
+        assert_eq!(found, find(&main), "the same answer as a fresh listing");
+        // A folder that changed just now is listed again until it settles.
+        let mut eager = Cache::default();
+        eager.find(&main);
+        eager.find(&main);
+        assert_eq!(eager.walks(), 2);
+        eager.sweep();
+        eager.sweep();
+        assert!(eager.listings.is_empty());
     }
 }

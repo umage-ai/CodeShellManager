@@ -30,8 +30,11 @@ use crate::widgets::{self, ButtonKind};
 
 /// The port suggested when none is typed (the engine's own default).
 pub const DEFAULT_PORT: u16 = 47_300;
-/// How often the engine is asked while the server is on or the page is open.
+/// How often the engine is asked while the Remote page is open.
 const POLL_S: f64 = 1.0;
+/// How often while the server is on and the page is closed: the title bar's pill (a device asking
+/// to pair, a connection) follows within this.
+const POLL_CLOSED_S: f64 = 5.0;
 
 /// The toggle's label: also what the tests and screen readers find.
 pub const TOGGLE_LABEL: &str = "Let another CodeShellManager connect to this one";
@@ -291,26 +294,35 @@ pub fn opened(app: &mut CsmApp, ctx: &egui::Context) {
     }
 }
 
-/// Once a frame: while the server is on, or this page is open, asks for the status and the devices
-/// every second, so a device asking to pair, a connection and a missing address show up. Off and
-/// closed: no calls at all.
+/// Once a frame: while this page is open, asks for the status and the devices every second, so a
+/// device asking to pair, a connection and a missing address show up; while the server is on and
+/// the page closed, every 5 s (the pill). Off and closed: no calls at all.
 pub fn poll(app: &mut CsmApp, ctx: &egui::Context) {
     let r = &app.ui.remote;
-    if !r.status.available {
+    // A remote window shows no pill (see `indicator`): it has no reason to ask the office every second.
+    if !r.status.available || app.remote.is_some() {
         return;
     }
     let on_page = app.ui.settings.open && app.ui.settings.section == SettingsSection::Remote;
-    if !r.status.enabled && !on_page {
-        return;
-    }
+    let Some(every) = poll_every(r.status.enabled, on_page) else { return };
     let now = ctx.input(|i| i.time);
-    if r.polled_at.is_none_or(|t| now - t >= POLL_S) {
+    if r.polled_at.is_none_or(|t| now - t >= every) {
         app.ui.remote.polled_at = Some(now);
         app.dispatch.submit("peer_status", json!({}));
         app.dispatch.submit("peer_device_list", json!({}));
         app.dispatch.submit("peer_relay_status", json!({}));
     }
-    ctx.request_repaint_after(std::time::Duration::from_secs_f64(POLL_S));
+    ctx.request_repaint_after(std::time::Duration::from_secs_f64(every));
+}
+
+/// How often [`poll`] asks, in seconds: every second on the page, every few with only the pill to
+/// keep current, never when the server is off and the page closed.
+pub fn poll_every(enabled: bool, on_page: bool) -> Option<f64> {
+    match (enabled, on_page) {
+        (_, true) => Some(POLL_S),
+        (true, false) => Some(POLL_CLOSED_S),
+        (false, false) => None,
+    }
 }
 
 // ---- pure helpers --------------------------------------------------------------------------------
@@ -432,7 +444,15 @@ fn pill_color(t: &Tokens, k: PillKind) -> egui::Color32 {
 /// The indicator in the title bar, between `left` and `right` (x), centred on `cy`. Draws nothing
 /// while remote access is off. The text shrinks to its short form and then to the dot when there
 /// is no room; the accessible name is always the whole text. A click opens the Remote access page.
+///
+/// Never in a remote window: the pill says who is connected to the machine whose title bar it is
+/// in. A remote window's state is the office's, so the office's pill ("<this laptop> connected")
+/// would be mirrored onto the laptop as if it were the laptop's own. The window's strip ("Connected
+/// to <office> · <address>") is what it shows instead.
 pub fn indicator(ui: &Ui, app: &CsmApp, left: f32, right: f32, cy: f32, actions: &mut Vec<Action>) {
+    if app.remote.is_some() {
+        return;
+    }
     let Some(p) = pill(&app.ui.remote.status, &app.ui.remote.devices) else { return };
     let t = Tokens::get(ui.ctx());
     let color = pill_color(&t, p.kind);
@@ -1064,6 +1084,14 @@ fn devices_card(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_status_is_asked_every_second_on_the_page_and_every_few_for_the_pill() {
+        assert_eq!(poll_every(true, true), Some(1.0));
+        assert_eq!(poll_every(false, true), Some(1.0));
+        assert_eq!(poll_every(true, false), Some(5.0), "the page closed: only the pill to keep current");
+        assert_eq!(poll_every(false, false), None);
+    }
 
     fn status(enabled: bool) -> StatusView {
         StatusView { available: true, enabled, listening: enabled.then(|| "10.8.0.2:47300".to_owned()), ..StatusView::default() }

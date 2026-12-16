@@ -12,3 +12,8 @@ When filing a bug, the most useful things to include are:
   prints a fix for anything wrong; add `--json` for the full detail).
 - The **Diagnostics** section of Settings → About (version, platform, which ConPTY is in use).
 - Whether it still happens with `codeshell --clean` (no saved sessions, nothing saved).
+- After a crash: the newest `crash-*.log` from `%AppData%\CodeShellManager2\logs\` (the beta:
+  `CodeShellManager2-Beta\logs\`), which `csm doctor` names, and if it helps the end of
+  `codeshell.log` in the same folder. Read it first: it can contain folder names and commands.
+
+Upgrading from 0.x and something is missing? See [docs/upgrading.md](../docs/upgrading.md) first.

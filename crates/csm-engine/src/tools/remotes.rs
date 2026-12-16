@@ -57,7 +57,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         ToolSpec {
             id: "session_annotate",
             title: "Set a session's status note",
-            summary: "For an add-on only (through csm/call): set a status override and a short note (for example \"running remotely\") on a session that add-on opened. Both clear when the add-on stops or is disabled. Other callers are refused.",
+            summary: "For an add-on only (through csm/call): set a status override and a short note (for example \"running remotely\") on a session that add-on opened, and hold or release its automatic reconnect (`reconnect`: `hold` or `go`). All of them clear when the add-on stops or is disabled. Other callers are refused.",
             toolset: Toolset::Addons,
             effects: Effects::CHANGES_UI_STATE,
             input_schema: schema_of::<AnnotateParams>,
@@ -172,12 +172,25 @@ struct AnnotateParams {
     /// to keep it as it is.
     #[serde(default)]
     annotation: Option<String>,
+    /// `hold` stops the session's automatic reconnect (`ssh.reconnect`) from dialling, for example
+    /// while the agent behind it is stopped or its host is unreachable; `go` lets it try again (at
+    /// once if an attempt was due). Leave out to keep it as it is. The hold also ends when the
+    /// add-on stops. The person's Reconnect now still runs.
+    #[serde(default)]
+    reconnect: Option<ReconnectHold>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum ReconnectHold {
+    Hold,
+    Go,
 }
 
 /// The statuses a process add-on may set. Not `starting`, `asleep` or `exited`: those are facts
 /// about the process the app itself runs.
 fn settable(s: &str) -> Option<Status> {
-    Status::from_id(s).filter(|st| !matches!(st, Status::Starting | Status::Asleep | Status::Exited))
+    Status::from_id(s).filter(|st| !matches!(st, Status::Starting | Status::Asleep | Status::Exited | Status::Reconnecting))
 }
 
 fn session_annotate(ctx: &mut Ctx<'_>, params: Value) -> Reply {
@@ -197,7 +210,7 @@ fn session_annotate(ctx: &mut Ctx<'_>, params: Value) -> Reply {
         .plugin_marks
         .get(&p.session_id)
         .cloned()
-        .unwrap_or(PluginMark { addon: addon.clone(), generation: 0, status: None, annotation: None });
+        .unwrap_or(PluginMark { addon: addon.clone(), generation: 0, status: None, annotation: None, reconnect_hold: false });
     mark.addon.clone_from(&addon);
     mark.generation = ctx.engine.plugin_tool_gen(&addon).unwrap_or(0);
     if let Some(s) = &p.status {
@@ -211,7 +224,10 @@ fn session_annotate(ctx: &mut Ctx<'_>, params: Value) -> Reply {
         let a = csm_core::addons::manifest::clean_text(a, MAX_ANNOTATION);
         mark.annotation = Some(a).filter(|a| !a.is_empty());
     }
-    let cleared = mark.status.is_none() && mark.annotation.is_none();
+    if let Some(h) = p.reconnect {
+        mark.reconnect_hold = h == ReconnectHold::Hold;
+    }
+    let cleared = mark.status.is_none() && mark.annotation.is_none() && !mark.reconnect_hold;
     if cleared {
         ctx.state.rt.plugin_marks.remove(&p.session_id);
     } else {

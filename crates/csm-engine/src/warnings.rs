@@ -2,11 +2,13 @@
 //! UI as a strip under the title bar (`Snapshot::warnings`). They are derived from the state on
 //! every snapshot, so none can be forgotten when its cause goes away:
 //!
-//! - `state_save_failed` / `tasks_save_failed`: the saver could not write the file (a full disk, a
-//!   locked folder). It keeps retrying with a growing pause; the warning goes with the first save
-//!   that works, and a toast says so.
+//! - `state_save_failed` / `tasks_save_failed`: the saver could not write the file. The text names
+//!   the file and the cause from the error (access denied, disk full, another program holds it:
+//!   `persist::SaveError`). It keeps retrying with a growing pause; the warning goes with the first
+//!   save that works, and a toast says so.
 //! - `state_read_only`: `state.json` exists but could not be read at start-up, so this run starts
-//!   empty and saves nothing (the real file is never replaced).
+//!   empty (or from the `.bak`, when that could be read: the text says which) and saves nothing
+//!   (the real file is never replaced).
 //! - `state_newer`: `state.json` was written by a newer app (its `CsmRsVersion` is above what this
 //!   build understands): the same read-only start, with its own text.
 //! - `tasks_unreadable`: the same for the Board's `tasks.json`.
@@ -50,22 +52,25 @@ pub(crate) fn current(state: &State) -> Vec<Warning> {
             format!("Your saved sessions were written by a newer CodeShellManager (file version {v}; this one understands {}), so this one started empty and will not save anything this time. The file is untouched: install the newer version again to use it.", crate::persist::STATE_FILE_VERSION),
         ));
     } else if let Some(why) = &state.options.read_only {
-        out.push(warn(
-            "state_read_only",
-            format!("Your saved sessions could not be read ({why}), so CodeShellManager started empty and will not save anything this time. Close what is using the file and restart; the file itself is untouched."),
-        ));
+        let text = if state.options.read_only_restored {
+            format!("Your saved sessions could not be read ({why}), so CodeShellManager restored them from the backup copy (state.json.bak, which may be a little older) and will not save anything this time: changes you make now are lost when you quit. Close what is using the file and restart; the file itself is untouched.")
+        } else {
+            format!("Your saved sessions could not be read ({why}), so CodeShellManager started empty and will not save anything this time. Close what is using the file and restart; the file itself is untouched.")
+        };
+        out.push(warn("state_read_only", text));
     }
     if state.rt.tasks_unreadable {
         out.push(warn("tasks_unreadable", "The Board's tasks.json could not be read, so the Board is empty and will not be saved this time. The file is untouched.".into()));
     }
+    // The text names the file that failed and the cause (access denied, disk full, …): `persist::SaveError`.
     if let Some(why) = state.rt.saver.as_ref().and_then(|s| s.health().failing()) {
         out.push(warn(
             "state_save_failed",
-            format!("Your sessions are NOT being saved ({why}). Free some disk space; CodeShellManager keeps retrying and this goes away when a save works."),
+            format!("Your sessions are NOT being saved: {why}. CodeShellManager keeps retrying, and this goes away when a save works."),
         ));
     }
     if let Some(why) = state.rt.tasks_saver.as_ref().and_then(|s| s.health().failing()) {
-        out.push(warn("tasks_save_failed", format!("The Board is NOT being saved ({why}). CodeShellManager keeps retrying.")));
+        out.push(warn("tasks_save_failed", format!("The Board is NOT being saved: {why}. CodeShellManager keeps retrying.")));
     }
     if state.rt.beta_offer.is_some() {
         out.push(Warning {
@@ -79,7 +84,8 @@ pub(crate) fn current(state: &State) -> Vec<Warning> {
 }
 
 /// On every engine wake-up: a saver's failure or recovery marks the snapshot stale (the warning
-/// appears or goes) and a recovery says so in a toast.
+/// appears or goes) and a recovery says so in a toast. A quit held open by its failed last save
+/// ends here once the savers are healthy again.
 pub(crate) fn tick(ctx: &mut crate::engine::Ctx<'_>) {
     let healths = [ctx.state.rt.saver.as_ref().map(|s| ("state", s.health())), ctx.state.rt.tasks_saver.as_ref().map(|s| ("tasks", s.health()))];
     for (what, h) in healths.into_iter().flatten() {
@@ -95,5 +101,9 @@ pub(crate) fn tick(ctx: &mut crate::engine::Ctx<'_>) {
             }
             None => {}
         }
+    }
+    // A quit that was waiting on a failed (or slow) last save ends once no saver is failing.
+    if ctx.state.rt.quit_save_failed.is_some() {
+        crate::lifecycle::quit_save_recovered(ctx);
     }
 }

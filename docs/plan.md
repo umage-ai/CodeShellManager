@@ -15,7 +15,7 @@
 > | Inspector tabs | Notes, Docs, Runs, Git, Session, Usage. |
 > | Crates marked "adopt" (section 1) | Only `craft-mcp-server`, `craft-ipc` (vendored, with one macOS fix) and `craft-dialogs` are dependencies. Settings, the keymap, menus, title bar, update check and widgets were written in this repository (`csm-core`, `csm-services`, `csm-ui`); `craft-ui`, `craft-settings`, `craft-keymap`, `craft-menu`, `craft-window`, `craft-quit`, `craft-update`, `craft-platform` and `craft-i18n` are not used. |
 > | Dev tooling (section 7) | Built: `cargo xtask` with `layers`, `policy`, `tools`, `secrets`, `mcp-size` and `ci`; the pre-commit hook; CI with `-D warnings`; `deny.toml` and `about.toml`. `rustfmt.toml` sets `max_width = 150` (not 160) and is not applied workspace-wide. `mcp-size` replaces `mcp-probe.py`. Not done: a `disallowed-types` rule for `std::sync::Mutex`. The crate-root deny of `unwrap_used` and friends is a workspace `warn` lint, not a `deny`. |
-> | Patterns to copy (section 7) | A run marker and a file log exist (`csm-engine` `diag`). The graphics start-up fallback chain (DX12, WARP, Vulkan, GL) was not built. Other items: see the code, not this plan. |
+> | Patterns to copy (section 7) | A run marker and a file log exist (`csm-engine` `diag`). On Windows the app asks wgpu for DX12 (WARP without a GPU), then GL, and never Vulkan, whose AMD driver stalled about 2 s on every resize (`native_options` in `apps/codeshell`, #200); `WGPU_BACKEND` overrides. The rest of the graphics start-up fallback was not built: no crash mark around the first frames, and no saved choice of renderer per app version. Other items: see the code, not this plan. |
 > | Crate list (section 3) | Out of date. The table in section 3 is the current list. |
 >
 > The WPF app's `CLAUDE.md`, which this plan calls the record of hard-won behaviour, now lives in
@@ -220,7 +220,10 @@ tested as in craft's `theme.rs`):
 - **Layouts (decided 2026-11-19):** a layout belongs to a **group**, not to the whole app; each
   group remembers its own. Five modes, with the intent modes as the default:
   - *Focus*: one pane; the sidebar is the switcher. Intent mode.
-  - *Side by side*: the sessions you pin, auto-tiled. Intent mode, and the default.
+  - *Side by side*: up to four sessions, auto-tiled, in the session list's order. Intent mode, and the
+    default. (Pins were dropped on 2026-12-06: one order, the list's, for every layout; a pane
+    dragged onto another or Move left / right swaps them in it, and a hidden session clicked in the
+    sidebar takes the focused pane only.)
   - *Overview*: every live session as an auto-fitting grid of live mini-terminals; click one to
     focus it. Intent mode.
   - *Grid*: the fixed presets users already rely on (1, 2, 2×2, 3×2, 3×3, custom N×M; built as 8 presets, up to 8×8). **Kept.** (A sixth mode, *Board*, was added later.)
@@ -321,14 +324,16 @@ the stack holds.
    already hardened. A **Container** transport (`docker`/`podman exec` into a running container
    or devcontainer, on every OS) follows after 1.0. It is added as one implementation, with no
    `match` arms spread across the code, which is what made WSL expensive in the C# version.
-4. **`unsafe`: forbidden everywhere except one place.** The workspace sets
-   `unsafe_code = "deny"`; every crate root except one adds `#![forbid(unsafe_code)]`. The
-   exception is `csm-pty`'s Windows module, the ConPTY binding (full-path `LoadLibraryExW`,
+4. **`unsafe`: forbidden everywhere except in `csm-pty`'s Windows FFI.** The workspace sets
+   `unsafe_code = "deny"`; every crate root except `csm-pty` adds `#![forbid(unsafe_code)]`. The
+   main exception is `csm-pty`'s Windows module, the ConPTY binding (full-path `LoadLibraryExW`,
    `CreatePseudoConsole`, `ResizePseudoConsole`, `ClosePseudoConsole`, process attributes). That is
    unavoidable FFI, and portable-pty cannot be used for it (bare-name DLL load). Every unsafe
    block carries a `// SAFETY:` comment, and the module is kept small enough to review in one
-   sitting. Rationale: one auditable FFI surface instead of forking portable-pty, while Craft's
-   safe-only rule holds everywhere else.
+   sitting. A second, one-call exception sits beside it: `app_id.rs`, which sets the process's
+   AppUserModelID so the running window joins its taskbar pin (no safe API exists). Rationale:
+   one auditable FFI surface instead of forking portable-pty, while Craft's safe-only rule holds
+   everywhere else.
 5. **Redesign review:** The maintainers go through the mock-ups before Phase 3. Mock-ups are
    published as a private page.
 

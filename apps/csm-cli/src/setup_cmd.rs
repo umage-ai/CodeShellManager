@@ -127,7 +127,7 @@ pub(crate) fn run_doctor(m: &ArgMatches, env: &Env) -> i32 {
         .then(|| exe.as_ref().map(|e| vec![e.to_string_lossy().into_owned(), "mcp".into(), "--in-process".into()]))
         .flatten();
     let req = DoctorRequest {
-        remote: RemoteOptions { runtime, app_path: env.app.clone(), ..Default::default() },
+        remote: RemoteOptions { runtime, app_path: env.app.clone(), instance: env.instance.clone(), ..Default::default() },
         self_test,
         app_dir: env.app.as_ref().and_then(|a| a.parent().map(PathBuf::from)),
         check_signing: !m.get_flag("skip_signature"),

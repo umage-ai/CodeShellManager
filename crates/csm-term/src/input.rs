@@ -158,11 +158,17 @@ pub fn typed(text: &str, alt: bool) -> AppAuthored {
 /// controls other than tab/CR and every ESC / C1 control are removed (so pasted text cannot
 /// carry its own escape sequences, including a fake end-of-paste), and the result is wrapped in
 /// `ESC[200~ … ESC[201~` when the program enabled bracketed paste.
+///
+/// Without bracketed paste the text lands straight on a command line, so the invisible
+/// characters that can make it read differently from what runs ([`is_hidden_format_char`]:
+/// bidi overrides and isolates, zero-width characters, the BOM) are removed too (SEC-72). A
+/// program that asked for bracketed paste gets them: it shows the paste as text.
 pub fn paste(text: Untrusted<'_>, mode: TermMode) -> Vec<u8> {
-    let normalized = text.0.replace("\r\n", "\r").replace('\n', "\r");
-    let cleaned: String = normalized.chars().filter(|&c| c == '\t' || c == '\r' || !(c.is_control())).collect();
-    let mut out = Vec::with_capacity(cleaned.len() + 12);
     let bracketed = mode.contains(TermMode::BRACKETED_PASTE);
+    let normalized = text.0.replace("\r\n", "\r").replace('\n', "\r");
+    let cleaned: String =
+        normalized.chars().filter(|&c| (c == '\t' || c == '\r' || !c.is_control()) && (bracketed || !is_hidden_format_char(c))).collect();
+    let mut out = Vec::with_capacity(cleaned.len() + 12);
     if bracketed {
         out.extend_from_slice(b"\x1b[200~");
     }
@@ -171,6 +177,14 @@ pub fn paste(text: Untrusted<'_>, mode: TermMode) -> Vec<u8> {
         out.extend_from_slice(b"\x1b[201~");
     }
     out
+}
+
+/// The Unicode format characters a paste without bracketed paste drops: bidi embeddings and
+/// overrides (U+202A to U+202E), bidi isolates (U+2066 to U+2069), zero-width space, joiners and
+/// direction marks (U+200B to U+200F) and the BOM (U+FEFF).
+#[must_use]
+pub fn is_hidden_format_char(c: char) -> bool {
+    matches!(u32::from(c), 0x200B..=0x200F | 0x202A..=0x202E | 0x2066..=0x2069 | 0xFEFF)
 }
 
 /// Focus in/out report, when the program asked for them (`CSI ? 1004 h`).
@@ -336,6 +350,18 @@ mod tests {
         // Without bracketed paste mode: same cleaning, no markers.
         let plain = paste(Untrusted("a\nb"), TermMode::empty());
         assert_eq!(plain, b"a\rb");
+    }
+
+    #[test]
+    fn an_unbracketed_paste_drops_invisible_format_characters() {
+        // SEC-72: `ls \u{202E}txt.exe` would read reversed at a prompt; a zero-width space hides
+        // in a word. Without bracketed paste they go; with it the program shows them.
+        let text = "ls\u{200B} a\u{202E}gpj.exe\u{2066}x\u{2069}\u{FEFF}\u{200D}";
+        assert_eq!(paste(Untrusted(text), TermMode::empty()), b"ls agpj.exex");
+        let kept = String::from_utf8(paste(Untrusted(text), TermMode::BRACKETED_PASTE)).unwrap();
+        assert!(kept.contains('\u{202E}') && kept.contains('\u{200B}'));
+        // Other non-ASCII text is untouched.
+        assert_eq!(paste(Untrusted("é ü 日本"), TermMode::empty()), "é ü 日本".as_bytes());
     }
 
     #[test]

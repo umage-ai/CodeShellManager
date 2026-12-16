@@ -21,7 +21,8 @@ csm-pty = { path = "../../crates/csm-pty" }
 csm-remote = { path = "../../crates/csm-remote" }
 csm-services = { path = "../../crates/csm-services" }
 csm-setup = { path = "../../crates/csm-setup" }
-eframe = { version = "0.36", default-features = false, features = ["default_fonts", "wgpu", "accesskit"] }
+# `wayland` and `x11`: both Linux backends, and the Wayland app id (`with_wayland_app_id`). No-ops elsewhere.
+eframe = { version = "0.36", default-features = false, features = ["default_fonts", "wgpu", "accesskit", "wayland", "x11"] }
 # Native folder dialogs that never block the event loop (the quick-open's Browse…). egui-free,
 # at the one craft-libs pin (docs/plan.md section 7).
 craft-dialogs = { git = "https://github.com/storytold/craft-libs", rev = "692a7fe5c95947e11850eeefc4e071623d4bbf47" }

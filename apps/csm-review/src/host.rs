@@ -600,9 +600,20 @@ impl Host {
 
     fn tool_open(&mut self, who: &Who, args: &Value) -> ToolResult {
         let id = text_of(args, "thread_id").map(str::to_owned);
-        let (project, _) = self.scope(who, args, id.as_deref())?;
-        let mut ctx = json!({"project": project});
-        let sid = who.session_id.clone().filter(|_| who.is_agent()).or_else(|| text_of(args, "session_id").map(str::to_owned));
+        let given_sid = text_of(args, "session_id").filter(|s| !s.is_empty()).map(str::to_owned);
+        let sid = who.session_id.clone().filter(|_| who.is_agent()).or(given_sid);
+        // The palette's "Open the review" gives the person's active session and no project. CSM
+        // knows that session's project, so the screen opens on it (CSM refuses a session it does
+        // not have). With neither, say what to do instead of a bare "give `project`".
+        let named = text_of(args, "project").is_some_and(|p| !p.is_empty()) || id.is_some() || who.is_agent();
+        let mut ctx = if named {
+            let (project, _) = self.scope(who, args, id.as_deref())?;
+            json!({"project": project})
+        } else if sid.is_some() {
+            json!({})
+        } else {
+            return fail("pick a session first: the review opens on a session's repository (or give `project` or `session_id`)");
+        };
         if let Some(s) = sid {
             ctx["session_id"] = json!(s);
         }

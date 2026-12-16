@@ -69,7 +69,7 @@ pub(crate) fn dialog_answered(app: &mut CsmApp, request: &DialogRequest, path: O
             app.ui.settings.import = Some(ImportReview { path: path.clone(), ..ImportReview::default() });
             app.dispatch.submit("state_import", json!({"path": path, "dry_run": true}));
         }
-        DialogRequest::Folder { .. } => {}
+        DialogRequest::Folder { .. } | DialogRequest::SshKey { .. } => {}
     }
 }
 

@@ -60,7 +60,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         ToolSpec {
             id: "session_focus",
             title: "Focus session",
-            summary: "Bring a session to the front (switches the rail tab to its group, wakes it when asleep) and mark its results seen.",
+            summary: "Bring a session to the front (switches the rail tab to its group, wakes it when asleep) and mark its results seen. From a paired device: wakes it and marks it seen only; the office's own view does not change.",
             toolset: Toolset::Core,
             effects: Effects::UI.union(Effects::LAUNCHES_PROCESS),
             input_schema: schema_of::<IdParams>,
@@ -352,11 +352,13 @@ fn session_get(ctx: &mut Ctx<'_>, params: Value) -> Reply {
         "config": {
             "command": s.command, "args": s.args, "folder": s.working_folder,
             "kind": view.as_ref().map(|v| v.kind),
-            "ssh": {"user": s.ssh_user, "host": s.ssh_host, "port": s.ssh_port, "remote_folder": s.ssh_remote_folder, "config_file": s.ssh_config_file, "remote_argv": s.ssh_remote_argv},
+            "ssh": {"user": s.ssh_user, "host": s.ssh_host, "port": s.ssh_port, "remote_folder": s.ssh_remote_folder, "config_file": s.ssh_config_file, "key_file": s.ssh_key_file, "remote_argv": s.ssh_remote_argv, "reconnect": s.ssh_reconnect},
             "wsl": {"distro": s.wsl_distro, "user": s.wsl_user, "folder": s.wsl_working_folder},
             "color_override": s.color_override,
             "look": csm_core::look::Look::from_session(s),
             "created_at": s.created_at.as_str(),
+            "remote_control_was_on": s.remote_control_was_on,
+            "remote_control_seeded": s.remote_control_seeded,
         },
         "program_status": program,
         "busy": busy,
@@ -396,10 +398,20 @@ struct SshParams {
     /// An ssh config file (`ssh -F <file>`). `host` may then be an alias defined in it.
     #[serde(default)]
     config_file: Option<String>,
+    /// A private key file (`ssh -i <file>`). Blank: ssh's own choice (agent, config, default
+    /// keys). Port forwards and run commands use it too.
+    #[serde(default)]
+    key_file: Option<String>,
     /// The command to run on the remote host, one argv element each (for example
     /// `["tmux","new-session","-A","-s","main"]`). Empty: `command` and `args` run there.
     #[serde(default)]
     remote_argv: Option<Vec<String>>,
+    /// Reconnect by itself when ssh loses the connection (exit 255, or -1 from Windows OpenSSH): the session shows
+    /// "reconnecting" and tries again after 1, 2, 4, 8, 16, 30 and 60 seconds, then every 60 s,
+    /// and at once after the machine wakes. For a remote command that reattaches (`tmux
+    /// new-session -A`). Default false; leave out to keep it as it is (`session_edit`).
+    #[serde(default)]
+    reconnect: Option<bool>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema, Clone)]
@@ -505,14 +517,22 @@ fn apply_connection(
                 let cf = x.config_file.unwrap_or_default();
                 no_controls("ssh.config_file", &cf)?;
                 s.ssh_config_file = cf.trim().to_owned();
+                let kf = x.key_file.unwrap_or_default();
+                no_controls("ssh.key_file", &kf)?;
+                s.ssh_key_file = kf.trim().to_owned();
                 let argv = x.remote_argv.unwrap_or_default();
                 if argv.len() > MAX_REMOTE_ARGV || argv.iter().any(|a| a.len() > MAX_REMOTE_ARG) {
-                    return Err(ToolError::InvalidParams(format!("`ssh.remote_argv` has more than {MAX_REMOTE_ARGV} elements or one over {MAX_REMOTE_ARG} bytes")));
+                    return Err(ToolError::InvalidParams(format!(
+                        "`ssh.remote_argv` has more than {MAX_REMOTE_ARGV} elements or one over {MAX_REMOTE_ARG} bytes"
+                    )));
                 }
                 for a in &argv {
                     no_controls("ssh.remote_argv", a)?;
                 }
                 s.ssh_remote_argv = argv;
+                if let Some(r) = x.reconnect {
+                    s.ssh_reconnect = r;
+                }
                 s.working_folder.clear();
             }
             if s.ssh_host.trim().is_empty() {
@@ -590,7 +610,10 @@ pub(crate) fn session_new_owned(ctx: &mut Ctx<'_>, params: Value, owner: Option<
     let settings = &ctx.state.app.settings;
     let (command, args) = match &chosen {
         Some((_, program, rest)) => (program.clone(), rest.clone()),
-        None => (p.command.clone().filter(|c| !c.trim().is_empty()).unwrap_or_else(|| settings.default_command.clone()), p.args.clone().unwrap_or_default()),
+        None => (
+            p.command.clone().filter(|c| !c.trim().is_empty()).unwrap_or_else(|| settings.default_command.clone()),
+            p.args.clone().unwrap_or_default(),
+        ),
     };
     no_controls("command", &command)?;
     no_controls("args", &args)?;
@@ -657,13 +680,29 @@ pub(crate) fn session_new_owned(ctx: &mut Ctx<'_>, params: Value, owner: Option<
         lifecycle::focus(ctx, &id)?;
     }
     ctx.state.persist();
-    let view = snapshot::session_view(ctx.state, ctx.state.app.sessions.iter().find(|x| x.id == id).ok_or_else(|| ToolError::Failed("lost".into()))?);
-    Ok(ToolOutput::new(format!("Starting {} in {}.", view.command, view.name), json!(view)))
+    let made = ctx.state.app.sessions.iter().find(|x| x.id == id).ok_or_else(|| ToolError::Failed("lost".into()))?;
+    let view = snapshot::session_view(ctx.state, made);
+    Ok(ToolOutput::new(starting_message(made, &view.name), json!(view)))
+}
+
+/// What `session_new` says it started. An SSH session with a remote command runs that, not its
+/// `command` (which stays at its default), so the message names the remote command.
+fn starting_message(s: &ShellSession, name: &str) -> String {
+    if s.kind == SessionKind::Ssh && !s.ssh_remote_argv.is_empty() {
+        format!("Starting `{}` on {name}.", s.ssh_remote_argv.join(" "))
+    } else {
+        format!("Starting {} in {name}.", s.command)
+    }
 }
 
 fn session_focus(ctx: &mut Ctx<'_>, params: Value) -> Reply {
     let p: IdParams = parse_params(params)?;
     find(ctx.state, &p.session_id)?;
+    // A paired device keeps its own view (focus, rail tab, layouts): its focus only wakes the
+    // session, marks its results seen and stamps "last used", and leaves the office's window as it is.
+    if matches!(ctx.caller, Caller::Peer { .. }) {
+        return lifecycle::peer_focus(ctx, &p.session_id);
+    }
     lifecycle::focus(ctx, &p.session_id)
 }
 
@@ -679,14 +718,8 @@ fn pane_focus_prev(ctx: &mut Ctx<'_>, _params: Value) -> Reply {
 /// in sidebar order. With no focused one in that list, forward takes the first and back the last.
 fn pane_focus_step(ctx: &mut Ctx<'_>, forward: bool) -> Reply {
     let tab = ctx.state.app.ui.rail_tab.clone();
-    let shown: Vec<String> = ctx
-        .state
-        .app
-        .sessions
-        .iter()
-        .filter(|s| !s.is_dormant && tab.as_deref().is_none_or(|t| s.group_id == t))
-        .map(|s| s.id.clone())
-        .collect();
+    let shown: Vec<String> =
+        ctx.state.app.sessions.iter().filter(|s| !s.is_dormant && tab.as_deref().is_none_or(|t| s.group_id == t)).map(|s| s.id.clone()).collect();
     let n = shown.len();
     let at = ctx.state.rt.focused.as_deref().and_then(|f| shown.iter().position(|x| x == f));
     let to = match (at, forward) {
@@ -730,6 +763,15 @@ fn nav_order(state: &crate::state::State, order: Option<Vec<String>>) -> Vec<Str
         .collect()
 }
 
+/// A paired device steps through its own view (`view_overlay`) and sends `session_focus` for where it
+/// lands; the step itself would move the office's focus.
+fn office_only(ctx: &Ctx<'_>) -> Result<(), ToolError> {
+    if matches!(ctx.caller, Caller::Peer { .. }) {
+        return Err(ToolError::Refused("a paired device cannot move the focus in this app's window; use `session_focus`".into()));
+    }
+    Ok(())
+}
+
 fn nothing(message: &str) -> Reply {
     Ok(ToolOutput::new(message, json!({"session_id": null})))
 }
@@ -745,6 +787,7 @@ fn session_focus_prev(ctx: &mut Ctx<'_>, params: Value) -> Reply {
 /// Focuses the awake session after (or before) the focused one in the navigation order. With no
 /// focused one in the order, forward takes the first and back the last. No wrap.
 fn session_focus_step(ctx: &mut Ctx<'_>, params: Value, forward: bool) -> Reply {
+    office_only(ctx)?;
     let p: OrderParams = parse_params(params)?;
     let order = nav_order(ctx.state, p.order);
     let at = ctx.state.rt.focused.as_deref().and_then(|f| order.iter().position(|x| x == f));
@@ -777,6 +820,7 @@ fn group_focus_prev(ctx: &mut Ctx<'_>, params: Value) -> Reply {
 /// an awake session: the one last focused there when it is awake, else its first in the order.
 /// With nothing focused, forward takes the first such group and back the last. No wrap.
 fn group_focus_step(ctx: &mut Ctx<'_>, params: Value, forward: bool) -> Reply {
+    office_only(ctx)?;
     let p: OrderParams = parse_params(params)?;
     let order = nav_order(ctx.state, p.order);
     let state = &*ctx.state;
@@ -812,6 +856,7 @@ fn session_forward(ctx: &mut Ctx<'_>, _params: Value) -> Reply {
 /// One step back (or forward) through the focus history: the newest entry that still exists and
 /// is awake; the ones passed over are dropped. The session left goes on the other list.
 fn history_step(ctx: &mut Ctx<'_>, back: bool) -> Reply {
+    office_only(ctx)?;
     loop {
         let rt = &mut ctx.state.rt;
         let popped = if back { rt.focus_back.pop() } else { rt.focus_forward.pop() };
@@ -882,7 +927,7 @@ fn launch_fields(s: &ShellSession) -> (SessionKind, String, String, String, Stri
         s.kind,
         s.command.clone(),
         s.args.clone(),
-        s.working_folder.trim_end_matches(['/', '\\']).to_lowercase(),
+        csm_core::folder_key::folder_key(&s.working_folder),
         s.ssh_user.clone(),
         s.ssh_host.clone(),
         s.ssh_port,
@@ -926,13 +971,19 @@ fn session_edit(ctx: &mut Ctx<'_>, params: Value) -> Reply {
             s.name = n;
         }
     }
-    let relaunch = launch_fields(&old) != launch_fields(&s) || old.ssh_config_file != s.ssh_config_file || old.ssh_remote_argv != s.ssh_remote_argv;
+    let relaunch = launch_fields(&old) != launch_fields(&s)
+        || old.ssh_config_file != s.ssh_config_file
+        || old.ssh_key_file != s.ssh_key_file
+        || old.ssh_remote_argv != s.ssh_remote_argv;
     // Another folder, kind or program: the stored Claude conversation is not this session's any
     // more (`claude --resume` looks conversations up by folder).
-    if (s.kind, s.command.to_lowercase(), s.working_folder.trim_end_matches(['/', '\\']).to_lowercase())
-        != (old.kind, old.command.to_lowercase(), old.working_folder.trim_end_matches(['/', '\\']).to_lowercase())
+    // Folders compare as the file system does: case-insensitive on Windows only.
+    if (s.kind, s.command.to_lowercase(), csm_core::folder_key::folder_key(&s.working_folder))
+        != (old.kind, old.command.to_lowercase(), csm_core::folder_key::folder_key(&old.working_folder))
     {
         s.claude_session_id = None;
+        s.remote_control_was_on = false;
+        s.remote_control_seeded = false;
     }
     let any = s != old;
     let name = s.name.clone();
@@ -1045,6 +1096,11 @@ pub(super) fn session_reopen_closed(ctx: &mut Ctx<'_>, params: Value) -> Reply {
         ssh_host: e.ssh_host.clone(),
         ssh_port: e.ssh_port,
         ssh_remote_folder: e.ssh_remote_folder.clone(),
+        ssh_config_file: e.ssh_config_file.clone(),
+        ssh_key_file: e.ssh_key_file.clone(),
+        ssh_remote_argv: e.ssh_remote_argv.clone(),
+        ssh_reconnect: e.ssh_reconnect,
+        resume_rerun: e.resume_rerun,
         wsl_distro: e.wsl_distro.clone(),
         wsl_user: e.wsl_user.clone(),
         wsl_working_folder: e.wsl_working_folder.clone(),
@@ -1138,7 +1194,10 @@ fn session_drop_paths(ctx: &mut Ctx<'_>, params: Value) -> Reply {
     let paths: Vec<String> = if kind == SessionKind::Wsl {
         p.paths
             .iter()
-            .map(|path| wsl_path(path).ok_or_else(|| ToolError::Refused(format!("{path} is not a Windows drive path or a WSL path, so the WSL session cannot read it"))))
+            .map(|path| {
+                wsl_path(path)
+                    .ok_or_else(|| ToolError::Refused(format!("{path} is not a Windows drive path or a WSL path, so the WSL session cannot read it")))
+            })
             .collect::<Result<_, _>>()?
     } else {
         p.paths.clone()
@@ -1193,8 +1252,22 @@ pub(super) fn wsl_path(path: &str) -> Option<String> {
     if out.is_empty() { None } else { Some(out) }
 }
 
+/// Text sent with `submit: false` into a program that has not turned on bracketed paste
+/// (SEC-72). There a line break is Enter, so "do not submit" would still run each line: a single
+/// line loses its trailing line breaks, and text with a line break inside is refused.
+pub(super) fn one_line_unsubmitted(text: &str) -> Result<&str, ToolError> {
+    let body = text.trim_end_matches(['\r', '\n']);
+    if body.contains(['\r', '\n']) {
+        return Err(ToolError::Refused(
+            "this session's program has not turned on bracketed paste, so line breaks would run as Enter; send one line, or set submit".into(),
+        ));
+    }
+    Ok(body)
+}
+
 /// Pastes `text` into one live session (bracketed paste; `submit` presses Enter after it, as its
-/// own write) and returns the session's name. Refuses an asleep, starting or exited session, and
+/// own write) and returns the session's name. Without bracketed paste and without `submit`, text
+/// must be one line ([`one_line_unsubmitted`]). Refuses an asleep, starting or exited session, and
 /// one that is mid-turn unless `force`. The caller checks the size and the self rule.
 pub(super) fn paste_into(ctx: &mut Ctx<'_>, session_id: &str, text: &str, submit: bool, force: bool) -> Result<String, ToolError> {
     let i = find(ctx.state, session_id)?;
@@ -1218,7 +1291,10 @@ pub(super) fn paste_into(ctx: &mut Ctx<'_>, session_id: &str, text: &str, submit
         )));
     }
     let io = rt.io.clone();
-    let bytes = input::paste(Untrusted(text), io.mode());
+    let mode = io.mode();
+    let text =
+        if submit || mode.contains(csm_term::alacritty_terminal::term::TermMode::BRACKETED_PASTE) { text } else { one_line_unsubmitted(text)? };
+    let bytes = input::paste(Untrusted(text), mode);
     if !io.write(&bytes) {
         return Err(ToolError::Failed("the session is not accepting input".into()));
     }
@@ -1403,5 +1479,23 @@ mod drop_tests {
         assert!(matches!(drop_quoting(SessionKind::Wsl), Quoting::Posix));
         assert!(matches!(drop_quoting(SessionKind::Ssh), Quoting::Posix));
         assert_eq!(matches!(drop_quoting(SessionKind::Local), Quoting::Windows), cfg!(windows));
+    }
+}
+
+#[cfg(test)]
+mod unbracketed_tests {
+    use super::*;
+
+    #[test]
+    fn unsubmitted_text_without_bracketed_paste_is_one_line() {
+        // SEC-72: a line break would be Enter, so "do not submit" would still run the line.
+        assert_eq!(one_line_unsubmitted("git status").unwrap(), "git status");
+        for t in ["git status\n", "git status\r\n", "git status\r", "git status\n\n"] {
+            assert_eq!(one_line_unsubmitted(t).unwrap(), "git status", "{t:?}");
+        }
+        for t in ["rm -rf a\nrm -rf b", "a\r\nb\n", "a\rb", "\nb"] {
+            let e = one_line_unsubmitted(t).unwrap_err();
+            assert!(matches!(&e, ToolError::Refused(m) if m.contains("bracketed paste")), "{t:?}: {e:?}");
+        }
     }
 }

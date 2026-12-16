@@ -56,6 +56,14 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             session_move_to_group,
         ),
         t(
+            "session_swap",
+            "Swap places",
+            "Swap two sessions' places in the session list. The list order is the pane order in every layout (Side by side, Grid, Overview), so their panes swap too; groups are unchanged.",
+            Effects::MUTATES_STATE,
+            schema_of::<SwapParams>,
+            session_swap,
+        ),
+        t(
             "group_restart_all",
             "Restart all in group…",
             "Restart every live session of a group, one after another. Needs force: true when it is more than one session (it takes a while).",
@@ -271,6 +279,27 @@ fn session_move_to_group(ctx: &mut Ctx<'_>, params: Value) -> Reply {
     ctx.state.persist();
     let gname = ctx.state.app.groups.iter().find(|g| g.id == group).map_or("Ungrouped".to_owned(), |g| g.name.clone());
     Ok(ToolOutput::new(format!("Moved to {gname}."), json!({"session_id": p.session_id, "group_id": group})))
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SwapParams {
+    session_id: String,
+    /// The session it trades places with.
+    with: String,
+}
+
+fn session_swap(ctx: &mut Ctx<'_>, params: Value) -> Reply {
+    let p: SwapParams = parse_params(params)?;
+    let a = find(ctx.state, &p.session_id)?;
+    let b = find(ctx.state, &p.with)?;
+    if a == b {
+        return Ok(ToolOutput::new("Nothing to swap: that is the same session.", json!({"session_id": p.session_id, "with": p.with})));
+    }
+    ctx.state.app.sessions.swap(a, b);
+    ctx.state.persist();
+    let name = |i: usize| ctx.state.app.sessions.get(i).map(|s| s.name.clone()).unwrap_or_default();
+    Ok(ToolOutput::new(format!("Swapped {} and {}.", name(b), name(a)), json!({"session_id": p.session_id, "with": p.with})))
 }
 
 fn live_in_group(ctx: &Ctx<'_>, group: &str) -> Vec<String> {

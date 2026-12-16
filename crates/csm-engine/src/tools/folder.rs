@@ -18,7 +18,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         id: "folder_probe",
         title: "Check a folder",
         // Read-only: it only looks (metadata), nothing is created or changed.
-        summary: "Whether a local folder (an absolute path) exists, and when it doesn't, whether `session_new` with `create_folder` could make it: the nearest existing folder above it and the missing levels. Never creates anything.",
+        summary: "Whether a local folder (an absolute path) exists, and when it doesn't, whether `session_new` with `create_folder` could make it: the nearest existing folder above it and the missing levels. Never creates anything. A network path (`\\\\host\\share`) is refused for MCP clients and paired devices.",
         toolset: Toolset::Core,
         effects: Effects::READ_ONLY,
         input_schema: schema_of::<ProbeParams>,

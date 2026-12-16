@@ -61,6 +61,8 @@ pub struct HostInfo {
     pub address: String,
     /// Unix seconds.
     pub paired_at: u64,
+    /// Unix seconds: when this app last opened a remote window onto the host (the most recently
+    /// used host comes first in the quick picker).
     pub last_connected: Option<u64>,
 }
 
@@ -71,8 +73,10 @@ pub trait PeerClientHost: Send + Sync {
     fn status(&self) -> ClientPairStatus;
     /// Parses `link` (a `csm://pair#...` offer), then pairs on a background thread and returns at
     /// once with the state `Connecting`. Only `peer_client_pair` calls this, and only for
-    /// `Caller::Ui`. `name` is what the host lists this app as (defaults to the address).
-    fn pair_start(&self, link: &str, name: Option<&str>) -> Result<ClientPairStatus, ToolError>;
+    /// `Caller::Ui`. `name` is what this app calls the host (defaults to the name the host reports
+    /// about itself, else its address). `device_name` is what the host lists this app as (defaults
+    /// to this computer's name); it travels in the pairing hello.
+    fn pair_start(&self, link: &str, name: Option<&str>, device_name: Option<&str>) -> Result<ClientPairStatus, ToolError>;
     /// Stops a pairing that waits for the host. Safe for every caller; returns the status now (the
     /// pairing reports `Cancelled` once its thread has let go).
     fn pair_cancel(&self) -> ClientPairStatus;
@@ -80,6 +84,15 @@ pub trait PeerClientHost: Send + Sync {
     fn hosts(&self) -> Result<Vec<HostInfo>, ToolError>;
     /// Removes a host and the host key pinned for it. `Ok(false)` when no such host is stored.
     fn forget(&self, host_id: &str) -> Result<bool, ToolError>;
+    /// Changes what this app calls a paired host. Nothing else changes (the key, the address, the
+    /// pairing), and nothing is sent to the host. `Ok(false)` when no such host is stored.
+    fn rename(&self, _host_id: &str, _name: &str) -> Result<bool, ToolError> {
+        Err(ToolError::Failed("renaming a paired host isn't available here (this run has no peer client)".into()))
+    }
+    /// A remote window onto the host was opened: noted as its last use (`HostInfo::last_connected`).
+    fn note_opened(&self, _host_id: &str) -> Result<(), ToolError> {
+        Ok(())
+    }
     /// The app is closing: cancel any pairing in progress.
     fn shutdown(&self) {}
 }
@@ -96,7 +109,7 @@ impl PeerClientHost for NoPeerClient {
     fn status(&self) -> ClientPairStatus {
         ClientPairStatus::default()
     }
-    fn pair_start(&self, _: &str, _: Option<&str>) -> Result<ClientPairStatus, ToolError> {
+    fn pair_start(&self, _: &str, _: Option<&str>, _: Option<&str>) -> Result<ClientPairStatus, ToolError> {
         Err(unavailable())
     }
     fn pair_cancel(&self) -> ClientPairStatus {

@@ -140,7 +140,8 @@ impl ScreenUi {
         if self.sent.len() >= SENT_MAX {
             self.sent.remove(0);
         }
-        self.sent.push((instance.to_owned(), e.clone()));
+        // What was sent is kept for tests and diagnostics; a secret's value never.
+        self.sent.push((instance.to_owned(), e.redacted()));
         self.awaiting.insert(instance.to_owned(), Await { rev, at: now });
     }
 }
@@ -172,9 +173,12 @@ pub fn shown<'a>(infos: &'a [ScreenInfo], ui: &ScreenUi) -> Option<&'a ScreenInf
 
 /// Once per frame: fetches the open screens and drops state of the ones that are gone.
 pub fn tick(app: &mut CsmApp) {
-    app.ui.screen_infos = app.backend.screens();
-    let infos = app.ui.screen_infos.clone();
-    lock(&app.ui.screens).sync(&infos);
+    let infos = app.backend.screens();
+    // Unchanged (most frames): the list stays as it is, not copied again.
+    if infos != app.ui.screen_infos {
+        app.ui.screen_infos = infos;
+    }
+    lock(&app.ui.screens).sync(&app.ui.screen_infos);
 }
 
 fn tab_title(i: &ScreenInfo) -> String {

@@ -7,6 +7,7 @@ use egui::{Align2, CornerRadius, Id, Key, Modifiers, Order, Rect, Sense, Stroke,
 use serde_json::json;
 
 use csm_core::keymap::Keymap;
+use csm_core::models::Os;
 
 use crate::app::{Action, CsmApp, Menu, Overlay, ProfilePick, PromptKind, QuickOpenState, RemoteKind};
 use crate::backend::{ToolInfo, ToolPort};
@@ -15,7 +16,7 @@ use crate::git_model::{WorktreeRow, folder_key};
 use crate::icons;
 use crate::model::{SessionView, Status, UiModel, fuzzy};
 use crate::theme::{self, Tokens, icon, radius, size, space, text};
-use crate::widgets::{self, ButtonKind};
+use crate::widgets::{self, ButtonKind, middle_fit};
 
 /// The quick-open's folder-dialog button.
 const BROWSE: &str = "Browse…";
@@ -56,6 +57,15 @@ pub enum PalRow {
         title: String,
         addon_name: String,
         icon: String,
+        idx: Vec<usize>,
+    },
+    /// A paired computer: "Open remote window: <name>" (`remote_window_open`). Only in the app's own
+    /// window; the remote-window picker lists these alone.
+    PairedHost {
+        host_id: String,
+        name: String,
+        address: String,
+        title: String,
         idx: Vec<usize>,
     },
     /// A Claude slash command for the active Claude session (`session_send_command`).
@@ -102,7 +112,9 @@ const LAYOUT_ROWS: [(&str, &str); 6] = [
 /// `hidden` drops tools that are offered but should not be listed now (the Claude usage tools
 /// while that add-on is off).
 fn tool_rows(port: &dyn ToolPort, query: &str, commands_only: bool, keymap: &Keymap, hidden: &dyn Fn(&str) -> bool) -> Vec<PalRow> {
-    let tools: Vec<ToolInfo> = port.tools().iter().filter(|t| !hidden(&t.id)).cloned().collect();
+    // By reference: the list (with every input schema) is shared, never copied per frame.
+    let all = port.tools();
+    let tools: Vec<&ToolInfo> = all.iter().filter(|t| !hidden(&t.id)).collect();
     let row = |t: &ToolInfo, idx: Vec<usize>| PalRow::Tool {
         id: t.id.clone(),
         title: t.title.clone(),
@@ -142,10 +154,39 @@ fn tool_rows(port: &dyn ToolPort, query: &str, commands_only: bool, keymap: &Key
 }
 
 /// The palette's rows for a query: sessions, then output search, then tools.
+/// The title of a paired computer's palette row.
+pub fn paired_title(name: &str) -> String {
+    format!("Open remote window: {name}")
+}
+
+/// The paired computers' rows, most recently used first: all of them with no query (or in the
+/// picker), the matching ones when typing. None in a remote window.
+fn paired_rows(app: &CsmApp, q: &str, all: bool) -> Vec<PalRow> {
+    if app.remote.is_some() {
+        return Vec::new();
+    }
+    crate::remote_window::by_recent(&app.ui.paired)
+        .into_iter()
+        .filter_map(|h| {
+            let title = if app.ui.palette.remote_only { h.name.clone() } else { paired_title(&h.name) };
+            let idx = if q.is_empty() {
+                all.then(Vec::new)?
+            } else {
+                fuzzy(q, &title).map(|(_, idx)| idx).or_else(|| fuzzy(q, &h.address).map(|_| Vec::new()))?
+            };
+            Some(PalRow::PairedHost { host_id: h.host_id, name: h.name, address: h.address, title, idx })
+        })
+        .collect()
+}
+
 pub fn rows(app: &CsmApp, query: &str) -> Vec<PalRow> {
     let model = &app.model;
     let commands_only = query.starts_with('>');
     let q = query.trim_start_matches('>').trim();
+    // The remote-window picker: the paired computers alone.
+    if app.ui.palette.remote_only {
+        return paired_rows(app, q, true);
+    }
     let mut out = Vec::new();
     if !commands_only {
         let mut ss: Vec<(f32, &SessionView, Vec<usize>)> = model
@@ -174,6 +215,20 @@ pub fn rows(app: &CsmApp, query: &str) -> Vec<PalRow> {
                 out.push(PalRow::Slash { command: c.command, description: c.description, idx });
             }
         }
+    }
+    // Add-on screens: all of them after ">", the matching ones when typing. A typed match comes
+    // before the tools: "Open Review" is the screen itself, and tools whose titles also match
+    // (the add-on's own "Open the review") must not push it down, out of sight.
+    let mut screen_rows = Vec::new();
+    for d in app.backend.screen_declared() {
+        let title = format!("Open {}", d.title);
+        let hit = if q.is_empty() { commands_only.then(Vec::new) } else { fuzzy(q, &title).map(|(_, idx)| idx) };
+        if let Some(idx) = hit {
+            screen_rows.push(PalRow::Screen { id: d.id, title, addon_name: d.addon_name, icon: d.icon, idx });
+        }
+    }
+    if !q.is_empty() {
+        out.append(&mut screen_rows);
     }
     let port = app.dispatch.as_ref();
     out.extend(tool_rows(port, q, commands_only, &app.prefs.keymap, &|id| tool_hidden(app, id)));
@@ -209,14 +264,9 @@ pub fn rows(app: &CsmApp, query: &str) -> Vec<PalRow> {
             out.push(PalRow::Addon { title: c.title.clone(), tool: tool.clone(), params: c.params.clone(), idx });
         }
     }
-    // Add-on screens: all of them after ">", the matching ones when typing.
-    for d in app.backend.screen_declared() {
-        let title = format!("Open {}", d.title);
-        let hit = if q.is_empty() { commands_only.then(Vec::new) } else { fuzzy(q, &title).map(|(_, idx)| idx) };
-        if let Some(idx) = hit {
-            out.push(PalRow::Screen { id: d.id, title, addon_name: d.addon_name, icon: d.icon, idx });
-        }
-    }
+    out.append(&mut screen_rows);
+    // Paired computers' remote windows: all of them after ">", the matching ones when typing.
+    out.extend(paired_rows(app, q, commands_only));
     // Process add-ons' remotes: all of them after ">", the matching ones when typing.
     for r in &app.model.remotes {
         let title = remote_title(r);
@@ -333,7 +383,9 @@ pub const USAGE_ADDON_TOOLS: [&str; 3] = ["usage_report", "usage_session", "usag
 fn palette(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) {
     scrim(ctx, "palette-scrim", actions);
     // Keys first (the text field must not see arrows/enter).
-    let n = rows(app, &app.ui.palette.query).len();
+    // Once a frame: the keys below change the selection, not the rows.
+    let list = rows(app, &app.ui.palette.query);
+    let n = list.len();
     let (down, up, enter) = ctx.input_mut(|i| {
         (i.consume_key(Modifiers::NONE, Key::ArrowDown), i.consume_key(Modifiers::NONE, Key::ArrowUp), i.consume_key(Modifiers::NONE, Key::Enter))
     });
@@ -347,7 +399,6 @@ fn palette(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) {
             app.ui.palette.scroll_to_sel = true;
         }
     }
-    let list = rows(app, &app.ui.palette.query);
     if enter && let Some(r) = list.get(app.ui.palette.sel.min(list.len().saturating_sub(1))) {
         actions.extend(activate(app, r));
         return;
@@ -361,7 +412,8 @@ fn palette(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) {
     let mut changed = false;
     card(ctx, "palette", size::PALETTE_W, |ui| {
         let t = Tokens::get(ui.ctx());
-        let resp = input_row(ui, "search", &mut query, "Search sessions and commands", &mut focus, "palette-input");
+        let hint = if app.ui.palette.remote_only { "Open a remote window onto…" } else { "Search sessions and commands" };
+        let resp = input_row(ui, "search", &mut query, hint, &mut focus, "palette-input");
         changed = resp.changed();
         egui::ScrollArea::vertical().max_height(size::PALETTE_LIST_H).auto_shrink([false, true]).show(ui, |ui| {
             ui.add_space(space::XS);
@@ -379,6 +431,7 @@ fn palette(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) {
                     PalRow::Tool { .. } => "Commands",
                     PalRow::Addon { .. } => "Add-on commands",
                     PalRow::Remote { .. } => "Remote",
+                    PalRow::PairedHost { .. } => "Remote windows",
                     PalRow::Screen { .. } => "Add-on screens",
                     PalRow::Slash { .. } => "Claude commands",
                 };
@@ -468,6 +521,24 @@ fn palette(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) {
                             pos2(x + gw + space::ROW_X, cy),
                             Align2::LEFT_CENTER,
                             addon_name,
+                            theme::regular(text::CAPTION),
+                            t.faint,
+                            (rect.max.x - x - gw - space::LG).max(0.0),
+                        );
+                        title.clone()
+                    }
+                    PalRow::PairedHost { title, address, idx, .. } => {
+                        icons::paint(ui, Rect::from_min_size(pos2(x, cy - icon::LG / 2.0), Vec2::splat(icon::LG)), "server", icon::LG, t.muted);
+                        x += icon::LG + space::ROW_X;
+                        let job = highlighted(ui, title, idx, t.fg);
+                        let g = ui.ctx().fonts_mut(|f| f.layout_job(job));
+                        let gw = g.size().x;
+                        ui.painter().galley(pos2(x, cy - g.size().y / 2.0), g, t.fg);
+                        widgets::paint_text(
+                            ui,
+                            pos2(x + gw + space::ROW_X, cy),
+                            Align2::LEFT_CENTER,
+                            address,
                             theme::regular(text::CAPTION),
                             t.faint,
                             (rect.max.x - x - gw - space::LG).max(0.0),
@@ -620,6 +691,7 @@ fn activate(app: &CsmApp, row: &PalRow) -> Vec<Action> {
         PalRow::Search(q) => out.push(Action::OpenSearch(q.clone())),
         PalRow::Addon { tool, params, .. } => out.push(Action::ToolNamed(tool.clone(), params.clone())),
         PalRow::Remote { addon, remote_id, .. } => out.push(Action::Tool("remote_open", json!({"addon": addon, "remote_id": remote_id}))),
+        PalRow::PairedHost { host_id, name, .. } => out.push(Action::ConnectRemoteOpen { host_id: host_id.clone(), name: name.clone() }),
         PalRow::Screen { id, .. } => {
             let context = app.model.active.as_ref().map_or_else(|| json!({}), |a| json!({"session_id": a}));
             out.push(Action::Tool("screen_open", json!({"screen": id, "context": context})));
@@ -680,14 +752,38 @@ pub fn quick_commands(app: &CsmApp) -> Vec<String> {
     v
 }
 
-/// `ssh` params from the fields: `user@host`, an optional port, the remote folder.
+/// The command row's "Other…" choice: one past the listed commands.
+pub fn typed_command_index(app: &CsmApp) -> usize {
+    quick_commands(app).len()
+}
+
+/// The command the dialog would start: the picked one, or the typed one for "Other…" (`None`
+/// when that is blank: the engine's default command, or, editing, the session's own).
+pub fn chosen_command(app: &CsmApp) -> Option<String> {
+    let q = &app.ui.quick;
+    let cmds = quick_commands(app);
+    if q.cmd >= cmds.len() {
+        let typed = q.typed_cmd.trim();
+        return (!typed.is_empty() && !typed.chars().any(char::is_control)).then(|| typed.to_string());
+    }
+    cmds.get(q.cmd).cloned()
+}
+
+/// `ssh` params from the fields: `user@host`, an optional port, the remote folder, the key
+/// file; and, editing, the config file and remote command the dialog doesn't show (kept as
+/// they were, or `session_edit` would clear them).
 fn ssh_params(q: &crate::app::QuickOpenState) -> serde_json::Value {
     let (user, host) = match q.host.trim().split_once('@') {
         Some((u, h)) => (Some(u.to_string()), h.to_string()),
         None => (None, q.host.trim().to_string()),
     };
     let port = q.ssh_port.trim().parse::<i32>().ok();
-    json!({"user": user, "host": host, "port": port, "remote_folder": q.remote_folder.trim()})
+    let mut p = json!({"user": user, "host": host, "port": port, "remote_folder": q.remote_folder.trim(), "key_file": q.ssh_key_file.trim()});
+    if q.edit.is_some() {
+        p["config_file"] = json!(q.ssh_config_file);
+        p["remote_argv"] = json!(q.ssh_remote_argv);
+    }
+    p
 }
 
 fn wsl_params(q: &crate::app::QuickOpenState) -> serde_json::Value {
@@ -738,16 +834,33 @@ fn track_probe(ctx: &egui::Context, app: &mut CsmApp) {
 
 fn start_quick(app: &CsmApp, keep_open: bool) -> Vec<Action> {
     let q = &app.ui.quick;
-    let cmds = quick_commands(app);
-    let cmd = cmds.get(q.cmd).cloned().unwrap_or_else(|| "claude".into());
+    let chosen = chosen_command(app);
+    let cmd = chosen.clone().unwrap_or_default();
     let mut out = Vec::new();
     if !keep_open || q.edit.is_some() {
         out.push(Action::CloseOverlays);
     }
+    // A typed command, offered as a launch command too when the box is ticked (Settings ›
+    // Launch commands; `settings_set`). Otherwise it is this session's only.
+    let typed = q.cmd >= quick_commands(app).len();
+    if typed
+        && q.save_cmd
+        && let Some(c) = &chosen
+        && !app.model.launch_commands.iter().any(|l| l.trim() == c)
+    {
+        let mut list = app.model.launch_commands.clone();
+        list.push(c.clone());
+        out.push(Action::Tool("settings_set", json!({"key": "LaunchCommands", "value": list})));
+    }
     if let Some(id) = &q.edit {
         // Edit: every field as the panel shows it; the engine decides whether it needs a restart.
-        let (program, args) = split_command(&cmd);
-        let mut p = json!({"session_id": id, "command": program, "args": args.unwrap_or_default()});
+        // A blank typed command keeps the session's own.
+        let mut p = json!({"session_id": id});
+        if chosen.is_some() {
+            let (program, args) = split_command(&cmd);
+            p["command"] = json!(program);
+            p["args"] = json!(args.unwrap_or_default());
+        }
         if !q.name.trim().is_empty() {
             p["name"] = json!(q.name.trim());
         }
@@ -786,7 +899,9 @@ fn start_quick(app: &CsmApp, keep_open: bool) -> Vec<Action> {
         let mut params = match q.rkind {
             RemoteKind::Ssh => {
                 let (program, args) = split_command(&cmd);
-                let program = if program == "claude" { "bash".to_string() } else { program };
+                // A listed `claude` (the usual default) means a shell over SSH; a typed command
+                // runs as typed.
+                let program = if program.is_empty() || (program == "claude" && !typed) { "bash".to_string() } else { program };
                 json!({"command": program, "args": args, "kind": "ssh", "group": q.group, "ssh": ssh_params(q)})
             }
             RemoteKind::Wsl => {
@@ -928,7 +1043,7 @@ fn checked_siblings(app: &CsmApp, folder: &str) -> Vec<String> {
 }
 
 /// "Also start in sibling worktrees": one checkbox per other worktree of the chosen folder's
-/// repository (`name  ⎇ branch`, and how many sessions are already there).
+/// repository (`name · branch`, and how many sessions are already there).
 fn siblings_list(ui: &mut Ui, sibs: &[WorktreeRow], checked: &mut Vec<String>) {
     let t = Tokens::get(ui.ctx());
     let inset = 0.0;
@@ -943,7 +1058,7 @@ fn siblings_list(ui: &mut Ui, sibs: &[WorktreeRow], checked: &mut Vec<String>) {
             ui.add_space(inset);
             let mut on = checked.contains(&w.path);
             let shown = match &w.branch {
-                Some(b) => format!("{}  ⎇ {b}", w.name),
+                Some(b) => format!("{} · {b}", w.name),
                 None => w.name.clone(),
             };
             let r = ui.checkbox(&mut on, egui::RichText::new(shown).font(theme::regular(text::BODY)).color(t.fg));
@@ -1097,33 +1212,6 @@ fn tab(ui: &mut Ui, icon_name: &str, label: &str, on: bool, max_w: f32, tip: &st
     }
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     if tip.is_empty() { resp } else { resp.on_hover_text(tip) }
-}
-
-/// `s` cut in the middle with `…` until `fits` accepts it: the start (a drive, a root) and the end
-/// (the folder itself) are what tell paths apart. Pure over `fits`, so it tests without a UI.
-fn middle_fit(s: &str, fits: impl Fn(&str) -> bool) -> String {
-    if fits(s) {
-        return s.to_string();
-    }
-    let chars: Vec<char> = s.chars().collect();
-    let n = chars.len();
-    let build = |keep: usize| -> String {
-        let head = keep / 3;
-        let tail = keep - head;
-        let h: String = chars.iter().take(head).collect();
-        let t: String = chars.iter().skip(n.saturating_sub(tail)).collect();
-        format!("{h}…{t}")
-    };
-    let (mut lo, mut hi) = (0usize, n);
-    while lo < hi {
-        let mid = (lo + hi).div_ceil(2);
-        if fits(&build(mid)) {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    build(lo)
 }
 
 /// A labelled single-line field of the connection form, `w` wide.
@@ -1424,7 +1512,15 @@ fn place_of(q: &QuickOpenState) -> usize {
     }
 }
 
-fn set_place(q: &mut QuickOpenState, place: usize) {
+/// How many places the dialog offers: this PC and SSH, plus WSL where it exists.
+fn place_count(os: Os) -> usize {
+    if os.has_wsl() { 3 } else { 2 }
+}
+
+fn set_place(q: &mut QuickOpenState, place: usize, os: Os) {
+    if place >= place_count(os) {
+        return;
+    }
     q.remote = place != 0;
     match place {
         1 => q.rkind = RemoteKind::Ssh,
@@ -1646,6 +1742,19 @@ fn qfocus(ctx: &egui::Context, resp: &egui::Response, mine: Slot) {
     }
 }
 
+/// Whether Enter is still held back for a command someone else filled in (`now`: `ctx` time).
+pub(crate) fn prefill_held(q: &QuickOpenState, now: f64) -> bool {
+    q.prefill_by.as_ref().is_some_and(|(_, at)| now - at < crate::app::PREFILL_ENTER_HOLD)
+}
+
+/// "Filled in by ...", for a command someone other than the person filled in. The name is shown
+/// without control or format characters, so it cannot reorder the line.
+pub(crate) fn prefill_note(q: &QuickOpenState) -> Option<String> {
+    let (by, _) = q.prefill_by.as_ref()?;
+    let by: String = by.chars().filter(|c| !c.is_control() && !csm_core::program_status_payload::is_format_char(*c)).take(80).collect();
+    Some(format!("Filled in by {by}. Read the command before you start it."))
+}
+
 fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) {
     scrim(ctx, "quick-scrim", actions);
     let editing = app.ui.quick.edit.clone();
@@ -1678,13 +1787,17 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
             i.consume_key(Modifiers::ALT, Key::R),
         )
     });
-    let enter = enter || stop_starts;
+    // A command someone else filled in is not started by an Enter the person meant for whatever
+    // had the focus before the window came forward (SEC-75); a click on Start still works.
+    let held = prefill_held(&app.ui.quick, ctx.input(|i| i.time));
+    let enter = (enter || stop_starts) && !held;
+    let ctrl_enter = ctrl_enter && !held;
     if let Some(i) = alt_tab {
         select_tab(&mut app.ui.quick, &new_forms, i, actions);
     }
     if alt_run {
-        let next = (place_of(&app.ui.quick) + 1) % 3;
-        set_place(&mut app.ui.quick, next);
+        let next = (place_of(&app.ui.quick) + 1) % place_count(Os::current());
+        set_place(&mut app.ui.quick, next, Os::current());
     }
     if n > 0 && down {
         // The first arrow from a typed path lands on the first row, not the second.
@@ -1737,6 +1850,7 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
     let mut place_pick = None;
     let mut ask_distros = false;
     let mut browse = false;
+    let mut key_browse = false;
     // The Profile picker: when profile import is on, or to clear the look an edited session has.
     let import_on = app.ui.settings.bool("ImportWindowsTerminalProfiles") == Some(true);
     let has_look = q.edit.as_deref().and_then(|id| model.session(id)).is_some_and(|s| s.look.is_some());
@@ -1811,8 +1925,8 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
                     let max = size::NEW_SESSION_CHIP_MAX_W;
                     ui.spacing_mut().item_spacing.x = space::XS + space::XXS;
                     // Drawn right to left; Tab reads left to right (This PC, SSH, WSL).
-                    let first = quick_reserve(ui.ctx(), 3, false, "where");
-                    for (i, l, tip) in [(2, "WSL", "A Linux distribution under WSL (Alt+R cycles)"), (1, "SSH", "A host over SSH (Alt+R cycles)"), (0, "This PC", "A local folder (Alt+R cycles)")] {
+                    let first = quick_reserve(ui.ctx(), place_count(Os::current()), false, "where");
+                    for (i, l, tip) in [(2, "WSL", "A Linux distribution under WSL (Alt+R cycles)"), (1, "SSH", "A host over SSH (Alt+R cycles)"), (0, "This PC", "A local folder (Alt+R cycles)")].into_iter().filter(|(i, ..)| *i < place_count(Os::current())) {
                         let r = chip(ui, l, false, cur == i, max, tip);
                         let label = format!("Run on: {l}");
                         r.widget_info(move || egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, cur == i, label.clone()));
@@ -1957,7 +2071,7 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
                             ui.painter().text(pos2(nx, rect.max.y - space::SM + space::XXS), Align2::LEFT_BOTTOM, shown, mono, t.muted);
                             r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Folder: {}", f.name)));
                             let tip = match &f.branch {
-                                Some(b) => format!("{}\n⎇ {b}", f.path),
+                                Some(b) => format!("{}\nBranch {b}", f.path),
                                 None => f.path.clone(),
                             };
                             let r = r.on_hover_text(tip);
@@ -1986,12 +2100,22 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
                                     conn_field(ui, "Host", &mut q.host, "user@host", size::NEW_SESSION_FIELD_W);
                                     conn_field(ui, "Port", &mut q.ssh_port, "22", size::GRID_TILE_W);
                                     conn_field(ui, "Remote folder", &mut q.remote_folder, "/srv/app", size::NEW_SESSION_FIELD_W);
+                                    // The private key (`ssh -i`), typed or picked; blank: ssh's own.
+                                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Max), |ui| {
+                                        ui.spacing_mut().item_spacing.x = space::SM;
+                                        conn_field(ui, "Key file", &mut q.ssh_key_file, "blank: ssh-agent / ~/.ssh", size::NEW_SESSION_FIELD_W);
+                                        let b = widgets::button(ui, ButtonKind::Secondary, None, "Browse…", None)
+                                            .on_hover_text("Pick the private key this session logs in with (ssh -i). Port forwards and run commands use it too.");
+                                        if qstop(ui, &b, false, "key-browse") {
+                                            key_browse = true;
+                                        }
+                                    });
                                 }
                                 RemoteKind::Wsl => {
                                     if q.distros.is_none() {
                                         // Asked once, off the engine thread (`wsl.exe` can boot a VM).
                                         q.distros = Some(Vec::new());
-                                        ask_distros = true;
+                                        ask_distros = Os::current().has_wsl();
                                     }
                                     conn_field(ui, "Distro", &mut q.distro, "Ubuntu", size::NEW_SESSION_FIELD_W);
                                     conn_field(ui, "User", &mut q.wsl_user, "default", size::GRID_TILE_W);
@@ -2041,18 +2165,47 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
                                 dialog_keys::set(ui.ctx(), quick_id(), Some(Slot::Button(cmd_stop)));
                             }
                         }
+                        // A command for this session only, typed below.
+                        let other = commands.len();
+                        let on = q.cmd >= other;
+                        let r = chip(ui, "Other…", false, on, max, "Type a command for this session only");
+                        r.widget_info(move || egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, on, "Command: other"));
+                        if r.clicked() {
+                            q.cmd = other;
+                            dialog_keys::set(ui.ctx(), quick_id(), Some(Slot::Button(cmd_stop)));
+                        }
                     });
                     // The row is one Tab stop: with the focus on it Left and Right cycle the command
                     // (Enter starts the session).
                     if quick_on(ui.ctx(), cmd_stop) {
                         widgets::focus_ring(ui, row.response.rect.expand(space::XXS), radius::md());
                         let (left, right) = ui.input_mut(|i| (i.consume_key(Modifiers::NONE, Key::ArrowLeft), i.consume_key(Modifiers::NONE, Key::ArrowRight)));
-                        let len = commands.len().max(1);
+                        // The listed commands, then "Other…".
+                        let len = commands.len() + 1;
+                        let cur = q.cmd.min(len - 1);
                         if right {
-                            q.cmd = (q.cmd + 1) % len;
+                            q.cmd = (cur + 1) % len;
                         }
                         if left {
-                            q.cmd = (q.cmd + len - 1) % len;
+                            q.cmd = (cur + len - 1) % len;
+                        }
+                    }
+                    if let Some(note) = prefill_note(&q) {
+                        ui.label(egui::RichText::new(note).font(theme::regular(text::CAPTION)).color(t.yellow));
+                    }
+                    if q.cmd >= commands.len() {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(space::MD, space::SM);
+                            let hint = if q.edit.is_some() { "blank: keep the session's command" } else { "blank: the default command" };
+                            conn_field(ui, "Command for this session", &mut q.typed_cmd, hint, size::NEW_SESSION_FIELD_W * 1.5);
+                        });
+                        if q.edit.is_none() {
+                            let r = ui
+                                .checkbox(&mut q.save_cmd, egui::RichText::new("Also save it as a launch command").font(theme::regular(text::CAPTION)))
+                                .on_hover_text("Adds it to Settings › Launch commands, so it is a choice here next time");
+                            if qstop(ui, &r, false, "save-cmd") && !r.clicked() {
+                                q.save_cmd = !q.save_cmd;
+                            }
                         }
                     }
                 },
@@ -2080,7 +2233,11 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
             }
         });
         // Footer: the keys, and the buttons that do the same.
-        let cmd = commands.get(q.cmd).cloned().unwrap_or_default();
+        let cmd = match commands.get(q.cmd) {
+            Some(c) => c.clone(),
+            None if q.typed_cmd.trim().is_empty() => "the default command".to_string(),
+            None => q.typed_cmd.trim().to_string(),
+        };
         let hints = footer_hints(&q, form.is_some(), &cmd);
         let edit = q.edit.is_some();
         let nsib = q.siblings.len();
@@ -2112,7 +2269,10 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
             }
             if !edit {
                 let keep = ui
-                    .add_enabled_ui(can_start, |ui| widgets::button(ui, ButtonKind::Secondary, None, keep_label, None).on_hover_text("Start it and keep this dialog open for the next one (Ctrl+Enter)"))
+                    .add_enabled_ui(can_start, |ui| {
+                        widgets::button(ui, ButtonKind::Secondary, None, keep_label, None)
+                            .on_hover_text(crate::keys::os_label("Start it and keep this dialog open for the next one (Ctrl+Enter)").into_owned())
+                    })
                     .inner;
                 if qstop_at(ui, &keep, keep_first) && can_start {
                     keep_clicked = true;
@@ -2184,9 +2344,14 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
             .unwrap_or_default();
         app.ui.dialog_request = Some(crate::app::DialogRequest::Folder { start });
     }
+    if key_browse {
+        // Start beside the key already typed (a path split, no disk read), else the system's choice.
+        let start = std::path::Path::new(q.ssh_key_file.trim()).parent().map(|p| p.display().to_string()).unwrap_or_default();
+        app.ui.dialog_request = Some(crate::app::DialogRequest::SshKey { start });
+    }
     actions.extend(form_actions);
     if let Some(i) = place_pick {
-        set_place(&mut q, i);
+        set_place(&mut q, i, Os::current());
     }
     if let Some((addon, remote_id)) = picked_remote {
         app.ui.quick = q;
@@ -2317,6 +2482,16 @@ mod tests {
 
     use super::*;
     use crate::backend::Call;
+
+    #[test]
+    fn a_command_filled_in_by_someone_else_is_named_and_enter_waits_a_moment() {
+        let mut q = QuickOpenState::default();
+        assert!(!prefill_held(&q, 0.0) && prefill_note(&q).is_none(), "the person's own dialog: no hold, no note");
+        q.prefill_by = Some(("add-on NEXUS\u{202E}evil".into(), 10.0));
+        assert!(prefill_held(&q, 10.0) && prefill_held(&q, 10.9));
+        assert!(!prefill_held(&q, 11.0), "after a second a bare Enter starts it");
+        assert_eq!(prefill_note(&q).unwrap(), "Filled in by add-on NEXUSevil. Read the command before you start it.");
+    }
 
     #[test]
     fn a_picked_add_on_profile_replaces_the_command_and_args() {
@@ -2506,8 +2681,28 @@ mod new_session_layout_tests {
     fn the_place_selector_round_trips() {
         let mut q = QuickOpenState::default();
         for p in [0, 1, 2, 0] {
-            set_place(&mut q, p);
+            set_place(&mut q, p, Os::Windows);
             assert_eq!(place_of(&q), p);
+        }
+    }
+
+    #[test]
+    fn wsl_is_not_a_place_off_windows() {
+        assert_eq!((place_count(Os::Windows), place_count(Os::Linux), place_count(Os::MacOs)), (3, 2, 2));
+        for os in [Os::Linux, Os::MacOs] {
+            let mut q = QuickOpenState::default();
+            set_place(&mut q, 2, os);
+            assert_eq!(place_of(&q), 0, "WSL is refused");
+            set_place(&mut q, 1, os);
+            assert_eq!(place_of(&q), 1);
+            // Alt+R cycles through the two places only.
+            let mut seen = Vec::new();
+            for _ in 0..4 {
+                let next = (place_of(&q) + 1) % place_count(os);
+                set_place(&mut q, next, os);
+                seen.push(place_of(&q));
+            }
+            assert_eq!(seen, [0, 1, 0, 1]);
         }
     }
 }

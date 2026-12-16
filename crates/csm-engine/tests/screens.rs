@@ -147,7 +147,7 @@ fn opening_the_same_screen_twice_focuses_it_and_the_context_comes_from_the_sessi
     assert_eq!(focus, 2);
     // A project screen needs a project; a session gives it one, with its folder.
     let err = h.ui("screen_open", json!({"screen": "echo-test.proj"})).unwrap_err();
-    assert!(err.to_string().contains("project screen"), "{err}");
+    assert!(err.to_string().contains("pick a session first"), "the person is told what to do: {err}");
     let s = h.session("claude");
     let out = h.ok("screen_open", json!({"screen": "echo-test.proj", "context": {"session_id": s, "args": {"a": 1}}, "theme": "dark"}));
     let p = out.data["instance"].as_str().unwrap().to_owned();
@@ -183,6 +183,28 @@ fn an_event_round_trips_and_a_rev_is_attached() {
     assert_eq!(evs[1]["value"], "Ada");
     // An unknown instance is refused, and so is an event for a screen whose add-on is gone.
     assert!(h.engine.screen_event("nope", ScreenEvent::new("btn", EventKind::Click, Value::Null)).is_err());
+    h.engine.shutdown();
+}
+
+#[test]
+fn a_secret_submit_reaches_its_add_on_and_nothing_else_keeps_it() {
+    const TYPED: &str = "sk-ant-oat01-ENGINE-SECRET";
+    let (h, _dir) = started("ok");
+    let i = open(&h);
+    wait_status(&h, &i, "opened");
+    let event = ScreenEvent::secret_submit("token", TYPED.to_owned());
+    assert!(!format!("{event:?}").contains(TYPED), "a log line of the event shows no value");
+    h.engine.screen_event(&i, event).unwrap();
+    wait_status(&h, &i, &format!("token received ({} characters)", TYPED.len()));
+    // The add-on that owns the screen got the value, in its `screen/event`…
+    let st = plugin_state(&h);
+    let ev = st["log"].as_array().unwrap().iter().find(|l| l["event"] == "token").cloned().unwrap();
+    assert_eq!((ev["kind"].as_str(), ev["value"]["value"].as_str()), (Some("submit"), Some(TYPED)));
+    // …and nothing CSM keeps or shows has it: the screen tree, the screen list, the snapshot.
+    let tree = h.engine.screens().tree(&i).unwrap();
+    assert!(!format!("{tree:?}").contains(TYPED));
+    assert!(!h.ok("screen_list", json!({})).data.to_string().contains(TYPED));
+    assert!(!format!("{:?}", h.engine.view()).contains(TYPED));
     h.engine.shutdown();
 }
 

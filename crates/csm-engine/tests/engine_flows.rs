@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use common::{H, osc7501, test_app};
 use csm_core::models::{AppState, SessionGroup, ShellSession};
 use csm_engine::{Caller, Event, GridSize, State, Status, ToolError};
-use serde_json::json;
+use serde_json::{Value, json};
 
 fn ext(session: Option<&str>) -> Caller {
     Caller::External { client: "test-mcp".into(), session_id: session.map(str::to_owned) }
@@ -158,6 +158,25 @@ fn send_text_pastes_bracketed_submits_separately_and_refuses_mid_turn() {
     }
     let w = pty.written_text();
     assert!(w.contains("\x1b[200~hello[201~evil\x1b[201~\r"), "{w:?}");
+}
+
+#[test]
+fn unsubmitted_text_into_a_program_without_bracketed_paste_never_carries_an_enter() {
+    // SEC-72: without bracketed paste a line break is Enter, so `submit: false` must not run.
+    let h = H::new();
+    let id = h.session("pwsh");
+    let pty = h.pty(0);
+    let r = h.ui("session_send_text", json!({"session_id": id, "text": "rm -rf a\nrm -rf b", "force": true}));
+    assert!(matches!(&r, Err(ToolError::Refused(m)) if m.contains("bracketed paste")), "{r:?}");
+    assert!(!pty.written_text().contains("rm -rf"), "nothing was written");
+    // One line with a trailing newline goes in without it.
+    h.ok("session_send_text", json!({"session_id": id, "text": "echo hi\r\n", "force": true}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !pty.written_text().contains("echo hi") && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let w = pty.written_text();
+    assert!(w.contains("echo hi") && !w.contains(['\r', '\n']), "{w:?}");
 }
 
 #[test]
@@ -634,9 +653,15 @@ fn layout_view_and_settings_tools() {
     let id = h.session("pwsh");
     h.ok("view_set", json!({"view": "rail", "rail_tab": g}));
     h.ok("layout_set", json!({"mode": "side"}));
-    h.ok("layout_pin", json!({"session_id": id}));
+    // Swapping two sessions swaps their places in the one list order (the panes follow it).
+    let other = h.session("pwsh");
+    let order = |h: &H| h.engine.view().sessions.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
+    assert_eq!(order(&h), vec![id.clone(), other.clone()]);
+    h.ok("session_swap", json!({"session_id": other, "with": id}));
+    assert_eq!(order(&h), vec![other.clone(), id.clone()]);
+    assert!(h.ui("session_swap", json!({"session_id": id, "with": "nope"})).is_err());
     let l = h.ok("layout_get", json!({"group": g}));
-    assert_eq!(l.data["layout"]["Pinned"][0], id);
+    assert_eq!(l.data["layout"]["Mode"], "side");
     // Focusing a session in another group switches the rail tab.
     h.ok("session_focus", json!({"session_id": id}));
     assert_eq!(h.engine.view().rail_tab, None);
@@ -701,8 +726,7 @@ fn every_tool_has_an_object_schema_and_the_catalogue_is_complete() {
         "view_set",
         "layout_get",
         "layout_set",
-        "layout_pin",
-        "layout_unpin",
+        "session_swap",
         "inspector_show",
         "inbox_panel_set",
         "window_placement_set",
@@ -797,7 +821,7 @@ fn grants_persist_and_can_be_revoked() {
     h.ok("consent_answer", json!({"request_id": request["request_id"], "answer": "allow_always"}));
     rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
     let list = h.ok("grant_list", json!({}));
-    assert_eq!(list.data, json!([{"client": "test-mcp", "tool": "session_read_screen"}]));
+    assert_eq!(list.data, json!([{"client": "test-mcp", "tool": "session_read_screen", "scope": "none"}]));
     // Granted: runs without a card. The grant is part of the persisted state.
     assert!(h.engine.call(ext(None), "session_read_screen", json!({"session_id": id})).is_ok());
     let saved = h.ok("settings_get", json!({}));
@@ -810,10 +834,95 @@ fn grants_persist_and_can_be_revoked() {
     assert!(r.try_recv().is_err(), "revoked: asks again");
     // Round trip through state.json.
     let mut app = AppState::default();
-    app.mcp_grants.push(csm_core::models::McpGrant { client: "c".into(), tool: "t".into() });
+    app.mcp_grants.push(csm_core::models::McpGrant { client: "c".into(), tool: "t".into(), scope: "none".into() });
     let back: AppState = serde_json::from_str(&app.to_json().unwrap()).unwrap();
     assert_eq!(back.mcp_grants, app.mcp_grants);
     assert!(!AppState::default().to_json().unwrap().contains("McpGrants"), "absent when empty (WPF files stay clean)");
+}
+
+/// The next consent card on `events`.
+fn card(events: &std::sync::mpsc::Receiver<Event>) -> Value {
+    loop {
+        match events.recv_timeout(Duration::from_secs(5)) {
+            Ok(Event::ConsentRequested { request }) => return request,
+            Ok(_) => continue,
+            other => panic!("expected a consent request, got {other:?}"),
+        }
+    }
+}
+
+/// A session started in a folder of its own under the harness's folder.
+fn session_in(h: &H, sub: &str) -> String {
+    let folder = h.dir.path().join(sub);
+    std::fs::create_dir_all(&folder).unwrap();
+    let out = h.ok("session_new", json!({"folder": folder.to_string_lossy(), "command": "pwsh"}));
+    let id = out.data["id"].as_str().unwrap().to_owned();
+    h.wait_status(&id, csm_engine::Status::Idle);
+    id
+}
+
+#[test]
+fn an_always_grant_holds_only_in_the_project_it_was_given_in() {
+    let h = H::new();
+    let a = session_in(&h, "alpha");
+    let a2 = session_in(&h, "alpha");
+    let b = session_in(&h, "beta");
+    let events = h.engine.subscribe();
+    let rx = h.engine.submit(ext(Some(&a)), "session_read_screen", json!({"session_id": b}));
+    let request = card(&events);
+    // The card names where "always" holds, and shows the sessions as they are now (SEC-79).
+    assert_eq!(request["always"]["label"], "alpha");
+    assert_eq!(request["sessions"]["from"]["kind"], "local");
+    assert_eq!(request["sessions"]["from"]["short_id"], a.chars().take(8).collect::<String>());
+    assert!(request["sessions"]["from"]["folder"].as_str().unwrap().ends_with("alpha"));
+    assert_eq!(request["sessions"]["targets"][0]["id"], b);
+    assert!(request["sessions"]["targets"][0]["folder"].as_str().unwrap().ends_with("beta"));
+    h.ok("consent_answer", json!({"request_id": request["request_id"], "answer": "allow_always"}));
+    rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+    let scope = csm_core::folder_key::folder_key(&h.dir.path().join("alpha").to_string_lossy());
+    assert_eq!(h.ok("grant_list", json!({})).data, json!([{"client": "test-mcp", "tool": "session_read_screen", "scope": scope}]));
+    // Another session in the same folder: granted.
+    assert!(h.engine.call(ext(Some(&a2)), "session_read_screen", json!({"session_id": b})).is_ok());
+    // Another project, or no session at all: asked again.
+    for caller in [ext(Some(&b)), ext(None)] {
+        let rx = h.engine.submit(caller.clone(), "session_read_screen", json!({"session_id": a}));
+        let request = card(&events);
+        h.ok("consent_answer", json!({"request_id": request["request_id"], "answer": "deny"}));
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), Err(ToolError::Declined(_))), "{caller:?}");
+    }
+    // A client naming a session that is not ours is never offered "always".
+    let rx = h.engine.submit(ext(Some("not-ours")), "session_read_screen", json!({"session_id": a}));
+    let request = card(&events);
+    assert!(request["always"].is_null());
+    assert_eq!(request["sessions"]["from"]["unknown"], true);
+    h.ok("consent_answer", json!({"request_id": request["request_id"], "answer": "allow_always"}));
+    rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+    assert_eq!(h.ok("grant_list", json!({})).data.as_array().unwrap().len(), 1, "always was once there");
+    // Revoking by scope takes only that one.
+    let out = h.ok("grant_revoke", json!({"client": "test-mcp", "scope": "elsewhere"}));
+    assert_eq!(out.data["removed"], 0);
+    let out = h.ok("grant_revoke", json!({"client": "test-mcp", "scope": scope}));
+    assert_eq!(out.data["removed"], 1);
+}
+
+#[test]
+fn always_is_never_kept_for_a_tool_that_turns_on_an_extension() {
+    let mut app = test_app();
+    app.mcp_grants.push(csm_core::models::McpGrant { client: "test-mcp".into(), tool: "addon_enable".into(), scope: "none".into() });
+    app.mcp_grants.push(csm_core::models::McpGrant { client: "test-mcp".into(), tool: "session_read_screen".into(), scope: "none".into() });
+    let h = H::start(app, |_| {});
+    // An older grant for it is dropped when the engine starts; the others stay.
+    assert_eq!(h.ok("grant_list", json!({})).data, json!([{"client": "test-mcp", "tool": "session_read_screen", "scope": "none"}]));
+    let events = h.engine.subscribe();
+    for _ in 0..2 {
+        let rx = h.engine.submit(ext(None), "addon_enable", json!({"id": "nope", "version": "1", "digest": "x"}));
+        let request = card(&events);
+        assert!(request["always"].is_null(), "no \"always\" button");
+        // Answered "always" anyway (an old window): treated as once, nothing kept.
+        h.ok("consent_answer", json!({"request_id": request["request_id"], "answer": "allow_always"}));
+        let _ = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(h.ok("grant_list", json!({})).data.as_array().unwrap().len(), 1);
+    }
 }
 
 #[test]
@@ -963,9 +1072,40 @@ fn an_ssh_config_alias_session_runs_ssh_with_the_file_and_the_remote_command_as_
 }
 
 #[test]
+fn an_ssh_key_file_is_one_argument_kept_by_edit_reopen_and_duplicate() {
+    let h = H::new();
+    let out =
+        h.ok("session_new", json!({"kind": "ssh", "name": "box", "focus": false, "ssh": {"host": "h", "key_file": "  C:\\my keys\\id \"w\"  "}}));
+    let id = out.data["id"].as_str().unwrap().to_owned();
+    let argv = h.pty(0).argv.clone();
+    assert_eq!(argv[..3], ["ssh", "-i", "C:\\my keys\\id \"w\""], "{argv:?}");
+    let cfg = h.ok("session_get", json!({"session_id": id})).data["config"]["ssh"].clone();
+    assert_eq!(cfg["key_file"], "C:\\my keys\\id \"w\"");
+    // A changed key needs a new process.
+    let edit = h.ok("session_edit", json!({"session_id": id, "ssh": {"host": "h", "key_file": "/k2"}}));
+    assert_eq!(edit.data["requires_restart"], json!(true));
+    let dup = h.ok("session_duplicate", json!({"session_id": id, "focus": false}));
+    let dup_id = dup.data["session_id"].as_str().unwrap().to_owned();
+    assert_eq!(h.ok("session_get", json!({"session_id": dup_id})).data["config"]["ssh"]["key_file"], "/k2");
+    h.ok("session_close", json!({"session_id": id, "force": true}));
+    let reopened = h.ok("session_reopen_closed", json!({}));
+    let rid = reopened.data["id"].as_str().or_else(|| reopened.data["session_id"].as_str()).unwrap().to_owned();
+    assert_eq!(h.ok("session_get", json!({"session_id": rid})).data["config"]["ssh"]["key_file"], "/k2");
+    let e = h.ui("session_new", json!({"kind": "ssh", "ssh": {"host": "h", "key_file": "a\u{7}b"}})).unwrap_err();
+    assert!(matches!(e, ToolError::InvalidParams(_)), "{e}");
+}
+
+#[test]
 fn a_rerun_session_comes_back_without_a_claude_resume_flag() {
     let mut app = test_app();
-    let mut s = ShellSession { id: "r".into(), command: "claude".into(), args: "--model x".into(), resume_rerun: true, claude_session_id: Some("11111111-2222-3333-4444-555555555555".into()), ..Default::default() };
+    let mut s = ShellSession {
+        id: "r".into(),
+        command: "claude".into(),
+        args: "--model x".into(),
+        resume_rerun: true,
+        claude_session_id: Some("11111111-2222-3333-4444-555555555555".into()),
+        ..Default::default()
+    };
     s.working_folder = std::env::temp_dir().to_string_lossy().into_owned();
     app.sessions.push(s);
     let h = H::start(app, |_| {});
@@ -1143,6 +1283,25 @@ fn quit_claude_concurrency_is_a_setting_with_a_default_and_a_range() {
 }
 
 #[test]
+fn terminal_scrollback_is_a_setting_new_sessions_start_with() {
+    use csm_term::alacritty_terminal::grid::Dimensions;
+    let h = H::new();
+    assert_eq!(h.ok("settings_get", json!({"key": "TerminalScrollbackLines"})).data["value"], json!(10000));
+    for bad in [json!(0), json!(499), json!(100_001), json!("lots")] {
+        assert!(matches!(h.ui("settings_set", json!({"key": "TerminalScrollbackLines", "value": bad})), Err(ToolError::InvalidParams(_))), "{bad}");
+    }
+    h.ok("settings_set", json!({"key": "TerminalScrollbackLines", "value": 600}));
+    let folder = h.dir.path().to_string_lossy().into_owned();
+    let id = h.ok("session_new", json!({"folder": folder, "command": "pwsh"})).data["id"].as_str().unwrap().to_owned();
+    let handle = h.wait_until("a terminal handle", |v| v.terminal(&id).is_some()).terminal(&id).cloned().unwrap();
+    let mut t = handle.terminal().lock().unwrap();
+    for i in 0..2000 {
+        t.advance(format!("line {i}\r\n").as_bytes());
+    }
+    assert_eq!(t.term().grid().history_size(), 600, "the session keeps the scrollback the setting says");
+}
+
+#[test]
 fn quit_closes_claude_sessions_in_a_bounded_pool_and_the_board_gets_the_slot_count() {
     // Five wedged Claudes, two slots, 300 ms each: never more than two closing at once, all five
     // forced after their own wait, and the budget is three waves of waits, not five.
@@ -1281,6 +1440,31 @@ fn a_session_whose_process_ended_is_exited_not_working_and_never_counts_as_busy(
 }
 
 #[test]
+fn an_ssh_session_that_fails_at_once_says_why() {
+    use csm_core::exit_explain::Cause;
+    let h = H::new();
+    let out = h.ok("session_new", json!({"kind": "ssh", "focus": false, "ssh": {"host": "h", "remote_folder": "/srv/nope"}}));
+    let id = out.data["id"].as_str().unwrap().to_owned();
+    h.pty(0).emit(b"bash: line 1: cd: /srv/nope: No such file or directory\r\n");
+    h.pty(0).exit(Some(1));
+    let v = h.wait_until("the explanation", |v| v.session(&id).is_some_and(|s| s.exit_explanation.is_some()));
+    let e = v.session(&id).unwrap().exit_explanation.clone().unwrap();
+    assert_eq!(e.cause, Cause::RemoteFolderMissing);
+    assert_eq!(e.code, 1);
+    assert!(e.hint.unwrap().contains("Remote folder"));
+    // session_get carries it for the CLI and MCP.
+    let got = h.ok("session_get", json!({"session_id": id}));
+    assert_eq!(got.data["session"]["exit_explanation"]["cause"], json!("remote_folder_missing"));
+
+    // A clean exit is not explained.
+    let ok = h.ok("session_new", json!({"kind": "ssh", "focus": false, "ssh": {"host": "h"}}));
+    let ok_id = ok.data["id"].as_str().unwrap().to_owned();
+    h.pty(1).exit(Some(0));
+    let v = h.wait_status(&ok_id, Status::Exited);
+    assert!(v.session(&ok_id).unwrap().exit_explanation.is_none());
+}
+
+#[test]
 fn a_stale_heuristic_needs_you_and_a_sleeping_session_are_not_busy() {
     let h = H::new();
     let id = h.session("claude");
@@ -1358,4 +1542,226 @@ fn consent_list_shows_a_client_only_its_own_requests() {
     assert!(!mine[0].to_string().contains("secret-a"), "another client's parameters are not shown");
     let cli = h.engine.call(Caller::Cli, "consent_list", json!({})).unwrap().data;
     assert!(cli.as_array().unwrap().is_empty(), "the CLI, which a bridge can arrive as, sees none");
+}
+
+#[test]
+fn a_restore_shows_when_each_waiting_claude_starts_and_counts_only_started_ones() {
+    // ~60 Claude sessions take ~2 minutes at the 2 s stagger: the ones waiting for their slot say
+    // when they start, and "Restoring X of Y" counts processes that started, until the last.
+    let mut app = test_app();
+    app.settings.claude_launch_stagger_ms = 400;
+    for id in ["a", "b", "c"] {
+        app.sessions.push(ShellSession { id: id.into(), command: "claude".into(), working_folder: ".".into(), ..Default::default() });
+    }
+    let h = H::start(app, |_| {});
+    let v = h.wait_until("two waiting for their slots", |v| v.sessions.iter().filter(|s| s.starts_at_ms.is_some()).count() == 2);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let mut at: Vec<i64> = v.sessions.iter().filter_map(|s| s.starts_at_ms).collect();
+    at.sort_unstable();
+    assert!(at[0] > now - 50 && at[0] <= now + 450, "the next slot is one stagger away: {at:?} at {now}");
+    assert!(at[1] - at[0] >= 350, "slots are a stagger apart: {at:?}");
+    for s in v.sessions.iter().filter(|s| s.starts_at_ms.is_some()) {
+        assert_eq!(s.status, Status::Starting);
+    }
+    // The count is of started processes, and the restore stays until the last one started.
+    let r = v.restore.unwrap();
+    assert_eq!(r.total, 3);
+    assert!(r.done <= h.pty_count(), "{} counted, {} started", r.done, h.pty_count());
+    let mut seen_partial = false;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let v = h.engine.view();
+        let started = h.pty_count();
+        match v.restore {
+            Some(r) => {
+                assert!(r.done <= started, "{} counted, {started} started", r.done);
+                seen_partial |= r.done > 0 && r.done < r.total;
+            }
+            None => {
+                assert_eq!(started, 3, "the restore ended before the last session started");
+                break;
+            }
+        }
+        assert!(Instant::now() < deadline, "the restore never ended");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(seen_partial, "the count moves as each one starts");
+    let v = h.wait_until("all started", |v| v.sessions.iter().all(|s| s.live && s.starts_at_ms.is_none()));
+    assert!(v.sessions.iter().all(|s| s.status != Status::Starting || s.starts_at_ms.is_none()));
+}
+
+/// Restored sessions nobody looks at all reach their fallback start in the same tick: at most a few
+/// start their process at once (`SPAWNS_AT_ONCE`), and every one still starts.
+#[test]
+fn sessions_started_together_spawn_a_few_at_a_time() {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+    let (busy, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (b, m) = (busy.clone(), most.clone());
+    let mut app = test_app();
+    let folder = std::env::temp_dir().to_string_lossy().into_owned();
+    for i in 0..16 {
+        app.sessions.push(ShellSession { id: format!("s{i}"), command: "pwsh".into(), working_folder: folder.clone(), ..Default::default() });
+    }
+    let h = H::start(app, move |o| {
+        let inner = o.pty.clone();
+        o.first_size_timeout = Duration::from_millis(100);
+        o.pty = Arc::new(move |opts| {
+            let now = b.fetch_add(1, Ordering::SeqCst) + 1;
+            m.fetch_max(now, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(40));
+            b.fetch_sub(1, Ordering::SeqCst);
+            inner(opts)
+        });
+    });
+    let ids: Vec<String> = (0..16).map(|i| format!("s{i}")).collect();
+    for id in &ids {
+        h.wait_status(id, Status::Idle);
+    }
+    assert_eq!(h.pty_count(), 16);
+    let most = most.load(Ordering::SeqCst);
+    eprintln!("16 sessions: at most {most} process starts at once");
+    assert!((1..=4).contains(&most), "{most}");
+}
+
+/// A start-up restore fills the spawn gate with sessions nobody looks at; a session the person
+/// starts meanwhile does not queue behind them.
+#[test]
+fn a_session_the_person_starts_jumps_the_restore_queue() {
+    use std::sync::{Arc, Mutex};
+    let started: Arc<Mutex<Vec<(String, Instant)>>> = Arc::default();
+    let log = started.clone();
+    let mut app = test_app();
+    let folder = std::env::temp_dir().to_string_lossy().into_owned();
+    for i in 0..12 {
+        app.sessions.push(ShellSession { id: format!("r{i}"), command: "pwsh".into(), working_folder: folder.clone(), ..Default::default() });
+    }
+    let h = H::start(app, move |o| {
+        let inner = o.pty.clone();
+        o.first_size_timeout = Duration::from_millis(50);
+        o.pty = Arc::new(move |opts| {
+            let id = opts.env.iter().find(|(k, _)| k == "CSM_SESSION_ID").and_then(|(_, v)| v.clone()).unwrap_or_default();
+            log.lock().unwrap().push((id.to_string_lossy().into_owned(), Instant::now()));
+            // Each start takes a while: 12 restored sessions, 4 at a time, take about two seconds, so a
+            // start that queued behind even one of them would wait well over the bound below.
+            std::thread::sleep(Duration::from_millis(600));
+            inner(opts)
+        });
+    });
+    h.wait_until("the restore fills the gate", |_| started.lock().unwrap().len() >= 4);
+    let asked = Instant::now();
+    let new = h.ok("session_new", json!({"folder": folder, "command": "pwsh"})).data["id"].as_str().unwrap().to_owned();
+    h.wait_status(&new, Status::Idle);
+    let log = started.lock().unwrap().clone();
+    let at = log.iter().find(|(id, _)| *id == new).map(|(_, t)| *t).unwrap();
+    let restored_before = log.iter().filter(|(id, t)| *id != new && *t < at).count();
+    assert!(
+        at.saturating_duration_since(asked) < Duration::from_millis(450),
+        "the new session started {:?} after it was asked for, behind {restored_before} restored ones",
+        at.saturating_duration_since(asked)
+    );
+    assert!(restored_before < 12, "it did not wait for the whole restore");
+    for i in 0..12 {
+        h.wait_status(&format!("r{i}"), Status::Idle);
+    }
+}
+
+/// A restored session already waiting in the spawn gate is promoted when the person focuses it,
+/// or when a pane shows it (its size is reported), even though the gate never frees a place.
+#[test]
+fn a_restored_session_waiting_its_turn_jumps_the_queue_when_focused_or_shown() {
+    use std::sync::{Arc, Condvar, Mutex};
+    let started: Arc<Mutex<Vec<String>>> = Arc::default();
+    let release: Arc<(Mutex<bool>, Condvar)> = Arc::default();
+    let (log, hold) = (started.clone(), release.clone());
+    let mut app = test_app();
+    let folder = std::env::temp_dir().to_string_lossy().into_owned();
+    for i in 0..10 {
+        app.sessions.push(ShellSession { id: format!("r{i}"), command: "pwsh".into(), working_folder: folder.clone(), ..Default::default() });
+    }
+    let h = H::start(app, move |o| {
+        let inner = o.pty.clone();
+        o.first_size_timeout = Duration::from_millis(50);
+        o.pty = Arc::new(move |opts| {
+            let id = opts.env.iter().find(|(k, _)| k == "CSM_SESSION_ID").and_then(|(_, v)| v.clone()).unwrap_or_default();
+            log.lock().unwrap().push(id.to_string_lossy().into_owned());
+            // Every start holds its place until the test lets go: nothing ever frees one.
+            let (lock, cv) = &*hold;
+            let mut go = lock.lock().unwrap();
+            while !*go {
+                go = cv.wait(go).unwrap();
+            }
+            drop(go);
+            inner(opts)
+        });
+    });
+    h.wait_until("the restore fills the gate", |_| started.lock().unwrap().len() >= 4);
+    // The rest reach their fallback start and wait in the gate (a late one only makes this pass
+    // without proving anything; it can never make it fail).
+    std::thread::sleep(Duration::from_millis(300));
+    let waiting: Vec<String> = {
+        let s = started.lock().unwrap();
+        assert_eq!(s.len(), 4, "the gate let more than its limit through: {s:?}");
+        (0..10).map(|i| format!("r{i}")).filter(|id| !s.contains(id)).collect()
+    };
+    let (focused, shown) = (waiting[0].clone(), waiting[1].clone());
+    h.ok("session_focus", json!({"session_id": focused}));
+    h.wait_until("the focused session starts", |_| started.lock().unwrap().contains(&focused));
+    h.engine.terminal(&shown).unwrap().resize(GridSize::new(100, 30));
+    h.wait_until("the shown session starts", |_| started.lock().unwrap().contains(&shown));
+    let s = started.lock().unwrap().clone();
+    assert_eq!(s.len(), 6, "only the two the person asked for jumped the queue: {s:?}");
+    {
+        let (lock, cv) = &*release;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    for i in 0..10 {
+        h.wait_status(&format!("r{i}"), Status::Idle);
+    }
+}
+
+/// Claude launches the spawn gate held back past their slots keep a stagger between them; the one
+/// that waits that extra stagger says when it now starts, never a time that has already passed.
+#[test]
+fn a_claude_launch_waiting_an_extra_stagger_says_when_it_now_starts() {
+    use std::sync::{Arc, Condvar, Mutex};
+    let started: Arc<Mutex<Vec<String>>> = Arc::default();
+    let release: Arc<(Mutex<bool>, Condvar)> = Arc::default();
+    let (log, hold) = (started.clone(), release.clone());
+    let mut app = test_app();
+    app.settings.claude_launch_stagger_ms = 600;
+    for i in 0..6 {
+        app.sessions.push(ShellSession { id: format!("c{i}"), command: "claude".into(), working_folder: ".".into(), ..Default::default() });
+    }
+    let h = H::start(app, move |o| {
+        let inner = o.pty.clone();
+        o.first_size_timeout = Duration::from_millis(50);
+        o.pty = Arc::new(move |opts| {
+            let id = opts.env.iter().find(|(k, _)| k == "CSM_SESSION_ID").and_then(|(_, v)| v.clone()).unwrap_or_default();
+            log.lock().unwrap().push(id.to_string_lossy().into_owned());
+            let (lock, cv) = &*hold;
+            let mut go = lock.lock().unwrap();
+            while !*go {
+                go = cv.wait(go).unwrap();
+            }
+            drop(go);
+            inner(opts)
+        });
+    });
+    // Four launches fill the gate and hold it; the last two pass their slots waiting in it.
+    h.wait_until("four launches hold the gate", |_| started.lock().unwrap().len() >= 4);
+    std::thread::sleep(Duration::from_millis(1500));
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let released = now();
+    {
+        let (lock, cv) = &*release;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    // Both go through the gate together: one starts, the other waits a stagger and says so.
+    h.wait_until("the second of them says when it now starts", |v| v.sessions.iter().any(|s| s.starts_at_ms.is_some_and(|at| at > released)));
+    for i in 0..6 {
+        h.wait_status(&format!("c{i}"), Status::Idle);
+    }
 }

@@ -8,9 +8,9 @@
 //! device was revoked, or the two versions do not speak the same protocol) ends the worker with
 //! [`LinkState::Refused`] and the reason: retrying cannot help.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -21,22 +21,32 @@ use csm_peer_proto::Snapshot as WireSnapshot;
 use csm_peer_proto::addr::PeerAddr;
 use csm_peer_proto::codec::{Frame, Input};
 use csm_peer_proto::ids::KEY_LEN;
-use csm_peer_proto::msg::{ByeReason, ErrorKind, Level, Msg, Outcome};
+use csm_peer_proto::msg::{ByeReason, ErrorKind, Level, Msg, Outcome, TermClosedReason};
 use csm_term::{GridSize, ReplySink, TermConfig, Terminal};
 use csm_ui::UploadEvent;
 use csm_ui::backend::ToolInfo;
+use csm_ui::terminal::Repaint;
 use serde_json::{Value, json};
 
 use crate::map;
-use crate::terminal::{ENDED, RUNNING, STALE, lock};
+use crate::terminal::{ENDED, REFUSED, RUNNING, STALE, lock};
 use crate::upload::{self, Pumped, Uploads, Wire};
 
 /// The call key the worker uses for its own `tool_list` at connect. The UI's keys start at 1.
 const TOOLS_KEY: u64 = 0;
 
 /// Office notifications (toasts and the like) a window shows per second. The rest are dropped, and
-/// one note says so. Consent cards and their answers are never limited: they wait for a person.
+/// one note says so.
 const NOTICES_PER_SEC: u32 = 10;
+
+/// Office consent cards one link may have open in the window at once (SEC-85). A card the office
+/// sends past this, or again with an id already open, is dropped (the office's card times out as
+/// unanswered), and so is one past [`NOTICES_PER_SEC`] new cards in a second.
+pub const MAX_OPEN_CONSENTS: usize = 32;
+
+/// Messages the worker may queue for the window (SEC-85). Past this, office events are dropped;
+/// replies and state changes wait for the window to take some.
+pub const UP_QUEUE: usize = 1024;
 
 /// All mirror emulators of one link together, in cells (SEC-62): one 2000x2000 grid, or many
 /// ordinary ones. An office cannot make this laptop allocate 64 maximum-size screens.
@@ -62,7 +72,9 @@ pub enum Cmd {
     /// A tool call; its outcome comes back as [`Up::Reply`] under `key`.
     Call { key: u64, tool: String, params: Value },
     /// Show a session's terminal on `stream`. The worker feeds `term`, and sets `mode` and `state`.
-    Subscribe { stream: u32, session: String, term: Arc<Mutex<Terminal>>, mode: Arc<AtomicU32>, state: Arc<AtomicU8> },
+    /// `resume_from`: the stream this same emulator showed before it was hidden; the worker resumes
+    /// from where that one stopped when it still remembers it (else a whole attach).
+    Subscribe { stream: u32, session: String, term: Arc<Mutex<Terminal>>, mode: Arc<AtomicU32>, state: Arc<AtomicU8>, resume_from: Option<u32> },
     Unsubscribe { stream: u32 },
     /// The pane's size. `driver` says this client is the one typing.
     Resize { stream: u32, cols: u16, rows: u16, driver: bool },
@@ -114,6 +126,68 @@ impl Latest {
     }
 }
 
+/// The shortest time between two wakes of the window: about a frame. Output that arrives faster is
+/// drawn by the next wake, which the worker owes until it has paid it.
+pub(crate) const WAKE_EVERY: Duration = Duration::from_millis(16);
+
+/// Wakes the window's UI thread when something it shows changed: a snapshot, a reply, an event,
+/// the link's state, an upload's progress or terminal output. eframe runs no frame for a window
+/// nobody touches, so without a wake an unfocused remote window would show what it had at the last
+/// mouse move (the local window's waker thread does the same for the engine, `csm_ui::engine_backend`).
+///
+/// Coalesced: a change only marks a wake as owed ([`Wake::note`]); the worker pays it at most once
+/// per [`WAKE_EVERY`] ([`Wake::flush`], each turn of its loop, which runs at least every 10 to 20 ms),
+/// so a chatty office costs about one repaint a frame, never one per frame of bytes. Nothing is
+/// polled: with nothing owed, nothing is called.
+#[derive(Default)]
+pub struct Wake {
+    repaint: Mutex<Option<Repaint>>,
+    owed: AtomicBool,
+    last: Mutex<Option<Instant>>,
+}
+
+impl Wake {
+    /// The window's repaint request. Set once the window exists; a wake owed before it is paid at
+    /// the next flush.
+    pub fn set(&self, repaint: Repaint) {
+        *self.repaint.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(repaint);
+        self.note();
+    }
+
+    /// Something the window shows changed: a wake is owed.
+    pub fn note(&self) {
+        self.owed.store(true, Ordering::Release);
+    }
+
+    /// Pays an owed wake, unless the last one was less than [`WAKE_EVERY`] before `now` (then the
+    /// next flush pays it). `true` when the window was woken.
+    pub fn flush(&self, now: Instant) -> bool {
+        if !self.owed.load(Ordering::Acquire) {
+            return false;
+        }
+        let repaint = {
+            let mut last = self.last.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if last.is_some_and(|l| now.saturating_duration_since(l) < WAKE_EVERY) {
+                return false;
+            }
+            let Some(r) = self.repaint.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone() else { return false };
+            self.owed.store(false, Ordering::Release);
+            *last = Some(now);
+            r
+        };
+        repaint();
+        true
+    }
+
+    /// Wakes the window at once, whatever the last wake (the worker is ending, or a thread that has
+    /// no loop to pay it later).
+    pub fn now(&self) {
+        self.note();
+        *self.last.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.flush(Instant::now());
+    }
+}
+
 /// Admits office notifications at a fixed rate per second.
 struct Limiter {
     start: Instant,
@@ -151,6 +225,38 @@ impl Limiter {
     }
 }
 
+/// The office consent cards this link has open in the window.
+struct Consents {
+    open: HashSet<u64>,
+    rate: Limiter,
+}
+
+impl Consents {
+    fn new(now: Instant) -> Self {
+        Self { open: HashSet::new(), rate: Limiter::new(now) }
+    }
+
+    /// Whether a new card goes to the window: it has an id, is not open already, and is within
+    /// [`MAX_OPEN_CONSENTS`] and the rate.
+    fn admit(&mut self, request: &Value, now: Instant) -> bool {
+        let Some(id) = request["request_id"].as_u64() else { return false };
+        if self.open.contains(&id) {
+            return false;
+        }
+        if self.open.len() >= MAX_OPEN_CONSENTS || self.rate.admit(now) != Verdict::Pass {
+            log::warn!("remote window: the office sent more approval cards than this window shows at once; card {id} dropped");
+            return false;
+        }
+        self.open.insert(id);
+        true
+    }
+
+    /// Whether a card the office resolved was open here (only then is the window told).
+    fn resolved(&mut self, id: u64) -> bool {
+        self.open.remove(&id)
+    }
+}
+
 /// What the worker needs to connect.
 pub struct Params {
     pub addr: PeerAddr,
@@ -161,10 +267,11 @@ pub struct Params {
     pub cfg: ClientConfig,
 }
 
-/// Starts the worker. The returned sender is the only way to reach it.
-pub fn spawn(params: Params, up: Sender<Up>, latest: Arc<Latest>) -> std::io::Result<Sender<Cmd>> {
+/// Starts the worker. The returned sender is the only way to reach it. `wake` is how the worker
+/// wakes the window when it has news.
+pub fn spawn(params: Params, up: SyncSender<Up>, latest: Arc<Latest>, wake: Arc<Wake>) -> std::io::Result<Sender<Cmd>> {
     let (tx, rx) = mpsc::channel();
-    std::thread::Builder::new().name("csm-remote-link".into()).spawn(move || Worker::new(up, latest).run(params, &rx))?;
+    std::thread::Builder::new().name("csm-remote-link".into()).spawn(move || Worker::new(up, latest, wake).run(params, &rx))?;
     Ok(tx)
 }
 
@@ -188,6 +295,9 @@ fn feed(t: &mut Terminal, bytes: &[u8]) {
 }
 
 /// One terminal stream: the session, its follower and the emulator the pane draws.
+/// Hidden panes' streams the worker remembers, to resume them when they are shown again.
+pub(crate) const PARKED_STREAMS: usize = 16;
+
 struct Stream {
     session: String,
     follower: TermFollower,
@@ -205,13 +315,20 @@ enum End {
 }
 
 struct Worker {
-    up: Sender<Up>,
+    up: SyncSender<Up>,
     latest: Arc<Latest>,
+    wake: Arc<Wake>,
     mirror: Option<WireSnapshot>,
     /// A delta did not apply: the office was asked for a fresh snapshot, and deltas wait for it.
     resyncing: bool,
     notices: Limiter,
+    consents: Consents,
+    /// An office event was dropped because the window is not taking them (logged once).
+    told_full: std::cell::Cell<bool>,
     streams: HashMap<u32, Stream>,
+    /// Streams of hidden panes, oldest first (at most [`PARKED_STREAMS`]): what their emulator
+    /// holds, so a pane shown again resumes instead of taking a whole attach.
+    parked: std::collections::VecDeque<(u32, Stream)>,
     pending: HashMap<u64, mpsc::Receiver<Outcome>>,
     uploads: Uploads,
 }
@@ -230,14 +347,18 @@ impl Wire for Live<'_> {
 }
 
 impl Worker {
-    fn new(up: Sender<Up>, latest: Arc<Latest>) -> Self {
+    fn new(up: SyncSender<Up>, latest: Arc<Latest>, wake: Arc<Wake>) -> Self {
         Self {
             up,
             latest,
+            wake,
             mirror: None,
             resyncing: false,
             notices: Limiter::new(Instant::now()),
+            consents: Consents::new(Instant::now()),
+            told_full: std::cell::Cell::new(false),
             streams: HashMap::new(),
+            parked: std::collections::VecDeque::new(),
             pending: HashMap::new(),
             uploads: Uploads::new(),
         }
@@ -263,8 +384,24 @@ impl Worker {
     }
 
     fn send(&self, u: Up) {
-        // The window is gone when the receiver is: nothing left to tell.
-        let _ = self.up.send(u);
+        // An office event is dropped when the window's queue is full (it is not taking them);
+        // anything else waits for room. The window is gone when the receiver is: nothing to tell.
+        let sent = match u {
+            Up::Event(_) => match self.up.try_send(u) {
+                Ok(()) => true,
+                Err(TrySendError::Full(_)) => {
+                    if !self.told_full.replace(true) {
+                        log::warn!("remote window: the window is not taking office events; dropping them");
+                    }
+                    false
+                }
+                Err(TrySendError::Disconnected(_)) => false,
+            },
+            u => self.up.send(u).is_ok(),
+        };
+        if sent {
+            self.wake.note();
+        }
     }
 
     fn run(mut self, p: Params, cmds: &Receiver<Cmd>) {
@@ -317,7 +454,9 @@ impl Worker {
     /// Moves every stream in state `from` to `to` (the terminals' stale mark follows the link).
     fn mark_streams(&self, from: u8, to: u8) {
         for s in self.streams.values() {
-            let _ = s.state.compare_exchange(from, to, Ordering::AcqRel, Ordering::Acquire);
+            if s.state.compare_exchange(from, to, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                self.wake.note();
+            }
         }
     }
 
@@ -327,6 +466,8 @@ impl Worker {
             self.send(Up::Reply { key, outcome: lost_outcome() });
         }
         self.send(Up::State(state));
+        // The worker ends here: nobody is left to pay a wake later.
+        self.wake.now();
     }
 
     fn refuse(&mut self, reason: String) {
@@ -349,10 +490,34 @@ impl Worker {
                 }
             }
             let now = Instant::now();
+            self.wake.flush(now);
             if now >= until {
                 return false;
             }
             std::thread::sleep(Duration::from_millis(20).min(until - now));
+        }
+    }
+
+    /// A hidden pane's stream: kept (the newest [`PARKED_STREAMS`]) so the pane can resume.
+    fn park(&mut self, stream: u32) {
+        if let Some(s) = self.streams.remove(&stream) {
+            self.parked.push_back((stream, s));
+            while self.parked.len() > PARKED_STREAMS {
+                self.parked.pop_front();
+            }
+        }
+    }
+
+    /// The follower for a new `stream`: one that continues the parked `resume_from` when that showed
+    /// this same session in this same emulator and knows where it stopped (true), else a fresh one
+    /// that takes a whole attach.
+    fn unpark(&mut self, stream: u32, resume_from: Option<u32>, session: &str, term: &Arc<Mutex<Terminal>>) -> (TermFollower, bool) {
+        let same = |(s, p): &(u32, Stream)| Some(*s) == resume_from && p.session == session && Arc::ptr_eq(&p.term, term);
+        let found = self.parked.iter().position(same);
+        let point = found.and_then(|i| self.parked.remove(i)).and_then(|(_, p)| p.follower.resume_point());
+        match point {
+            Some((instance, offset)) => (TermFollower::resuming(stream, instance, offset), true),
+            None => (TermFollower::new(stream), false),
         }
     }
 
@@ -361,12 +526,15 @@ impl Worker {
     fn offline(&mut self, cmd: Cmd) -> bool {
         match cmd {
             Cmd::Call { key, .. } => self.send(Up::Reply { key, outcome: Outcome::Err { kind: ErrorKind::Failed, message: "not connected to the office right now".into() } }),
-            Cmd::Subscribe { stream, session, term, mode, state } => {
-                self.streams.insert(stream, Stream { session, follower: TermFollower::new(stream), term, mode, state });
+            Cmd::Subscribe { stream, session, term, mode, state, resume_from } => {
+                let (follower, resumed) = self.unpark(stream, resume_from, &session, &term);
+                if resumed {
+                    // The last screen this laptop had, veiled until the link is back.
+                    let _ = state.compare_exchange(RUNNING, STALE, Ordering::AcqRel, Ordering::Acquire);
+                }
+                self.streams.insert(stream, Stream { session, follower, term, mode, state });
             }
-            Cmd::Unsubscribe { stream } => {
-                self.streams.remove(&stream);
-            }
+            Cmd::Unsubscribe { stream } => self.park(stream),
             Cmd::Resize { .. } | Cmd::Input { .. } => {}
             Cmd::Upload(req) => {
                 let drop = req.drop;
@@ -437,6 +605,7 @@ impl Worker {
                 None => {}
             }
             self.poll_pending();
+            self.wake.flush(Instant::now());
             if conn.is_closed() {
                 break 'serve End::Lost { bye: None, why: "the connection closed".into() };
             }
@@ -457,14 +626,15 @@ impl Worker {
                 }
                 Err(_) => self.send(Up::Reply { key, outcome: lost_outcome() }),
             },
-            Cmd::Subscribe { stream, session, term, mode, state } => {
-                if conn.subscribe(stream, &session, None).is_err() {
+            Cmd::Subscribe { stream, session, term, mode, state, resume_from } => {
+                let (follower, _) = self.unpark(stream, resume_from, &session, &term);
+                if conn.subscribe(stream, &session, follower.resume_point()).is_err() {
                     return Some(End::Lost { bye: None, why: "the connection closed".into() });
                 }
-                self.streams.insert(stream, Stream { session, follower: TermFollower::new(stream), term, mode, state });
+                self.streams.insert(stream, Stream { session, follower, term, mode, state });
             }
             Cmd::Unsubscribe { stream } => {
-                self.streams.remove(&stream);
+                self.park(stream);
                 let _ = conn.unsubscribe(stream);
             }
             Cmd::Resize { stream, cols, rows, driver } => {
@@ -490,6 +660,13 @@ impl Worker {
             Cmd::Stop => return Some(End::Stop),
         }
         None
+    }
+
+    /// An office consent card: to the window when [`Consents::admit`] lets it.
+    fn consent(&mut self, request: &Value) {
+        if self.consents.admit(request, Instant::now()) {
+            self.send(Up::Event(WireEvent::ConsentRequested { request: request.clone() }));
+        }
     }
 
     /// One frame from the host. `Some` ends the connection (the mirror can no longer be followed).
@@ -523,10 +700,15 @@ impl Worker {
                 }
             }
             Frame::Control(Msg::Event { event: Some(e) }) => match e {
-                WireEvent::ConsentRequested { .. } | WireEvent::ConsentResolved { .. } => self.send(Up::Event(e.clone())),
+                WireEvent::ConsentRequested { request } => self.consent(request),
+                WireEvent::ConsentResolved { request_id } => {
+                    if self.consents.resolved(*request_id) {
+                        self.send(Up::Event(e.clone()));
+                    }
+                }
                 _ => self.notice(e.clone()),
             },
-            Frame::Control(Msg::ConsentCard { request }) => self.send(Up::Event(WireEvent::ConsentRequested { request: request.clone() })),
+            Frame::Control(Msg::ConsentCard { request }) => self.consent(request),
             Frame::TermAttach { .. } | Frame::TermData { .. } | Frame::Control(Msg::TermResized { .. } | Msg::TermClosed { .. }) => {
                 self.term_frame(conn, frame);
             }
@@ -541,6 +723,50 @@ impl Worker {
         None
     }
 
+    /// The cells of every mirror emulator this link holds but `stream`'s (which an attach is about
+    /// to replace): live and parked, each emulator once.
+    fn mirror_cells(&self, stream: u32) -> u64 {
+        let replaced = self.streams.get(&stream).map(|s| Arc::as_ptr(&s.term));
+        let mut seen: Vec<*const Mutex<Terminal>> = Vec::new();
+        let mut cells = 0u64;
+        let terms = self.streams.iter().filter(|(k, _)| **k != stream).map(|(_, s)| &s.term).chain(self.parked.iter().map(|(_, p)| &p.term));
+        for t in terms {
+            let p = Arc::as_ptr(t);
+            if Some(p) == replaced || seen.contains(&p) {
+                continue;
+            }
+            seen.push(p);
+            let z = lock(t).size();
+            cells += u64::from(z.cols) * u64::from(z.rows);
+        }
+        cells
+    }
+
+    /// Whether `stream` may attach at `cols` x `rows` within [`MAX_MIRROR_CELLS`]. Parked emulators
+    /// count (a resumed stream takes no attach, so they are counted while parked); past the cap the
+    /// oldest parked ones go first, and only a live screen too large for what is left is refused.
+    fn admit_attach(&mut self, stream: u32, cols: u16, rows: u16) -> bool {
+        let want = u64::from(cols) * u64::from(rows);
+        while self.mirror_cells(stream) + want > MAX_MIRROR_CELLS {
+            if !self.evict_parked() {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Drops the oldest parked stream and frees its emulator now: the window's copy of that
+    /// terminal is marked ended, so the pane takes a whole attach when it is shown again.
+    fn evict_parked(&mut self) -> bool {
+        let Some((_, p)) = self.parked.pop_front() else { return false };
+        let live = self.streams.values().any(|s| Arc::ptr_eq(&s.term, &p.term));
+        if !live {
+            *lock(&p.term) = new_terminal(1, 1);
+            p.state.store(ENDED, Ordering::Release);
+        }
+        true
+    }
+
     /// A terminal frame: the follower checks the order, the emulator takes the bytes.
     fn term_frame(&mut self, conn: &Connection, frame: &Frame) {
         let stream = match frame {
@@ -548,25 +774,19 @@ impl Worker {
             Frame::Control(Msg::TermResized { stream, .. } | Msg::TermClosed { stream, .. }) => *stream,
             _ => return,
         };
-        if let Frame::TermAttach { cols, rows, .. } = frame {
-            let others: u64 = self
-                .streams
-                .iter()
-                .filter(|(k, _)| **k != stream)
-                .map(|(_, o)| {
-                    let z = lock(&o.term).size();
-                    u64::from(z.cols) * u64::from(z.rows)
-                })
-                .sum();
-            if others + u64::from(*cols) * u64::from(*rows) > MAX_MIRROR_CELLS {
-                log::warn!("remote terminal {stream}: {cols}x{rows} would exceed the mirror size limit; stream ended");
-                if let Some(s) = self.streams.get(&stream) {
-                    s.state.store(ENDED, Ordering::Release);
-                }
-                return;
+        if let Frame::TermAttach { cols, rows, .. } = frame
+            && !self.admit_attach(stream, *cols, *rows)
+        {
+            log::warn!("remote terminal {stream}: {cols}x{rows} would exceed the mirror size limit; stream ended");
+            if let Some(s) = self.streams.get(&stream) {
+                s.state.store(REFUSED, Ordering::Release);
+                self.wake.note();
             }
+            return;
         }
         let Some(s) = self.streams.get_mut(&stream) else { return };
+        // The pane may show something new (bytes, a size, an end): the window owes a repaint.
+        self.wake.note();
         match s.follower.on_frame(frame) {
             Ok(TermUpdate::Attached(a)) => {
                 let mut t = lock(&s.term);
@@ -585,7 +805,15 @@ impl Worker {
                 let cur = t.size();
                 t.resize(GridSize { cols, rows, cell_width: cur.cell_width, cell_height: cur.cell_height });
             }
-            Ok(TermUpdate::Closed(_)) => s.state.store(ENDED, Ordering::Release),
+            // A process that ended may start again (restart, wake): the window asks anew then.
+            // A refusal is final for this window.
+            Ok(TermUpdate::Closed(reason)) => {
+                let to = match reason {
+                    TermClosedReason::NotRunning | TermClosedReason::SessionGone | TermClosedReason::Unsubscribed => ENDED,
+                    TermClosedReason::Forbidden | TermClosedReason::UnknownSession => REFUSED,
+                };
+                s.state.store(to, Ordering::Release);
+            }
             Ok(TermUpdate::Gap) => {
                 let _ = conn.resync(stream);
             }
@@ -769,9 +997,120 @@ mod tests {
     }
 
     #[test]
+    fn office_consent_cards_are_deduplicated_capped_and_rate_limited() {
+        let t0 = Instant::now();
+        let mut c = Consents::new(t0);
+        let card = |id: u64| json!({"request_id": id});
+        assert!(c.admit(&card(1), t0));
+        assert!(!c.admit(&card(1), t0), "the same id again is not a second card");
+        assert!(!c.admit(&json!({"no_id": true}), t0), "a card without an id could never be resolved");
+        // The rate: NOTICES_PER_SEC new cards a second.
+        let admitted = (2..40).filter(|id| c.admit(&card(*id), t0)).count();
+        assert_eq!(admitted, NOTICES_PER_SEC as usize - 1);
+        // The cap on open cards, whatever the rate.
+        let mut t = t0;
+        let mut id = 100;
+        while c.open.len() < MAX_OPEN_CONSENTS {
+            t += Duration::from_secs(1);
+            for _ in 0..NOTICES_PER_SEC {
+                c.admit(&card(id), t);
+                id += 1;
+            }
+        }
+        assert_eq!(c.open.len(), MAX_OPEN_CONSENTS);
+        assert!(!c.admit(&card(9999), t + Duration::from_secs(5)), "no room");
+        // A resolved card makes room; an unknown resolve tells the window nothing.
+        assert!(c.resolved(1));
+        assert!(!c.resolved(1));
+        assert!(!c.resolved(424_242));
+        assert!(c.admit(&card(9999), t + Duration::from_secs(6)));
+    }
+
+    fn counting_wake() -> (Arc<Wake>, Arc<std::sync::atomic::AtomicUsize>) {
+        let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let wake = Arc::new(Wake::default());
+        let c = n.clone();
+        wake.set(Arc::new(move || {
+            c.fetch_add(1, Ordering::SeqCst);
+        }));
+        (wake, n)
+    }
+
+    #[test]
+    fn wakes_are_owed_by_changes_and_paid_at_most_once_a_frame() {
+        let (wake, n) = counting_wake();
+        let t0 = Instant::now();
+        assert!(wake.flush(t0), "the wake owed since the window was set is paid");
+        assert!(!wake.flush(t0 + WAKE_EVERY * 2), "nothing changed: nothing is called");
+        let t1 = t0 + WAKE_EVERY * 3;
+        for _ in 0..1000 {
+            wake.note();
+        }
+        assert!(wake.flush(t1), "a burst is one wake");
+        wake.note();
+        assert!(!wake.flush(t1 + WAKE_EVERY / 2), "too soon after the last wake");
+        assert!(wake.flush(t1 + WAKE_EVERY), "the owed wake is paid on the next turn");
+        assert_eq!(n.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn a_wake_before_the_window_exists_is_paid_once_it_does() {
+        let wake = Wake::default();
+        wake.note();
+        assert!(!wake.flush(Instant::now()), "no window yet");
+        let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let c = n.clone();
+        wake.set(Arc::new(move || {
+            c.fetch_add(1, Ordering::SeqCst);
+        }));
+        assert!(wake.flush(Instant::now()));
+        assert_eq!(n.load(Ordering::SeqCst), 1);
+        wake.now();
+        assert_eq!(n.load(Ordering::SeqCst), 2, "an immediate wake skips the frame limit");
+    }
+
+    #[test]
     fn a_lost_call_says_it_may_have_run() {
         let Outcome::Err { kind, message } = lost_outcome() else { panic!("an error") };
         assert_eq!(kind, ErrorKind::Failed);
         assert!(message.contains("may have run"));
+    }
+
+    fn mirror_stream(session: &str, cols: u16, rows: u16) -> Stream {
+        Stream {
+            session: session.to_owned(),
+            follower: TermFollower::new(1),
+            term: Arc::new(Mutex::new(new_terminal(cols, rows))),
+            mode: Arc::new(AtomicU32::new(0)),
+            state: Arc::new(AtomicU8::new(RUNNING)),
+        }
+    }
+
+    /// Parked emulators count toward the cap (a resumed stream takes no attach to be checked at):
+    /// an attach past it frees the oldest parked ones first, and is refused only when the live
+    /// screens alone leave no room.
+    #[test]
+    fn parked_mirrors_count_and_the_oldest_go_first() {
+        let (up, _rx) = mpsc::sync_channel(UP_QUEUE);
+        let mut w = Worker::new(up, Arc::new(Latest::default()), Arc::new(Wake::default()));
+        // Two hidden panes of 2000x1000 each: the whole cap.
+        w.parked.push_back((1, mirror_stream("a", 2000, 1000)));
+        w.parked.push_back((2, mirror_stream("b", 2000, 1000)));
+        let (oldest_term, oldest_state) = (w.parked[0].1.term.clone(), w.parked[0].1.state.clone());
+        w.streams.insert(3, mirror_stream("c", 80, 24));
+        assert!(w.admit_attach(3, 2000, 1000), "room is made");
+        assert_eq!(w.parked.len(), 1, "by dropping the oldest parked mirror");
+        assert_eq!(w.parked[0].0, 2);
+        let z = lock(&oldest_term).size();
+        assert!(u32::from(z.cols) * u32::from(z.rows) <= 4, "its emulator is freed now: {}x{}", z.cols, z.rows);
+        assert_eq!(oldest_state.load(Ordering::Acquire), ENDED, "and its pane attaches anew when shown");
+        // The live one now holds 2000x1000: another of that size fits only without any parked.
+        *lock(&w.streams[&3].term) = new_terminal(2000, 1000);
+        w.streams.insert(4, mirror_stream("d", 80, 24));
+        assert!(w.admit_attach(4, 2000, 1000));
+        assert!(w.parked.is_empty());
+        *lock(&w.streams[&4].term) = new_terminal(2000, 1000);
+        w.streams.insert(5, mirror_stream("e", 80, 24));
+        assert!(!w.admit_attach(5, 10, 10), "live screens are never dropped for a new one");
     }
 }

@@ -124,7 +124,7 @@ fn check_folder(folder: &str) -> Result<PathBuf, DocError> {
     }
     // A network path would make Windows send credentials to a host the caller picked. WSL's own
     // shares are on this machine.
-    if is_unc(f) && !crate::git::run::is_wsl_folder(f) {
+    if is_network_path(f) {
         return Err(DocError::BadFolder("network folders are not read for project docs".into()));
     }
     if !p.is_dir() {
@@ -178,9 +178,20 @@ fn is_link(m: &fs::Metadata) -> bool {
     false
 }
 
-/// `\\host\share`, `//host/share`, `\\?\` and `\\.\` paths.
+/// `\\host\share`, `//host/share`, `\\?\` and `\\.\` paths, in any mix of slashes (Windows reads
+/// `/\host` as a share too).
 fn is_unc(p: &str) -> bool {
-    p.starts_with(r"\\") || p.starts_with("//")
+    let mut c = p.trim_start().chars();
+    matches!((c.next(), c.next()), (Some('\\' | '/'), Some('\\' | '/')))
+}
+
+/// A path that makes Windows reach another machine to look at it: a UNC path (`\\host\share`,
+/// `//host/share`, `\\host@SSL@443\dav`, `\\?\UNC\...`), but not WSL's own shares (`\\wsl$\`,
+/// `\\wsl.localhost\`), which are on this machine. Even reading such a path's metadata resolves the
+/// host and may send the person's credentials to it, so tools refuse it from agents and paired
+/// devices before they touch the file system.
+pub fn is_network_path(p: &str) -> bool {
+    is_unc(p) && !crate::git::run::is_wsl_folder(p.trim())
 }
 
 /// `to` relative to `from` (both absolute, lexically), with `/`.
@@ -359,6 +370,17 @@ mod link_tests {
             assert!(matches!(list(bad), Err(DocError::BadFolder(_))), "{bad}");
         }
         assert!(is_unc(r"\\wsl$\Ubuntu\home") && crate::git::run::is_wsl_folder(r"\\wsl$\Ubuntu\home"));
+    }
+
+    #[test]
+    fn network_paths_are_told_from_local_and_wsl_ones() {
+        for net in [r"\\evil\share", "//evil/share", r"/\evil\share", r"\\evil@SSL@443\dav", r"\\?\UNC\evil\share", r" \\evil\x", r"\\wsl$@SSL@443\x"]
+        {
+            assert!(is_network_path(net), "{net}");
+        }
+        for local in [r"C:\proj", "/home/me", r"\\wsl$\Ubuntu\home", r"\\wsl.localhost\Debian\srv", "relative", ""] {
+            assert!(!is_network_path(local), "{local}");
+        }
     }
 
     #[test]

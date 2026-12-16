@@ -16,6 +16,8 @@ pub const ICONS: &[(&str, &str)] = &[
     ("folder", r#"<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9l-.8-1.2A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z"/>"#),
     ("terminal", r#"<path d="m4 17 6-6-6-6M12 19h8"/>"#),
     ("moon", r#"<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9z"/>"#),
+    // Theme (Lucide contrast): the title bar's theme switch. Not the moon, which is Sleep.
+    ("contrast", r#"<circle cx="12" cy="12" r="9"/><path d="M12 17a5 5 0 0 0 0-10z"/>"#),
     ("restart", r#"<path d="M21 12a9 9 0 1 1-9-9c2.5 0 4.9 1 6.7 2.7L21 8"/><path d="M21 3v5h-5"/>"#),
     ("sliders", r#"<path d="M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4"/>"#),
     ("gauge", r#"<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>"#),
@@ -39,6 +41,7 @@ pub const ICONS: &[(&str, &str)] = &[
     ("check", r#"<path d="M20 6 9 17l-5-5"/>"#),
     ("chevD", r#"<path d="m6 9 6 6 6-6"/>"#),
     ("chevR", r#"<path d="m9 18 6-6-6-6"/>"#),
+    ("chevL", r#"<path d="m15 18-6-6 6-6"/>"#),
     (
         "inbox",
         r#"<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5.1 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.5-6.9A2 2 0 0 0 16.8 4H7.2a2 2 0 0 0-1.7 1.1z"/>"#,

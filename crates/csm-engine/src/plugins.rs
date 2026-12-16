@@ -489,6 +489,9 @@ pub(crate) struct PluginMark {
     pub generation: u64,
     pub status: Option<crate::status::Status>,
     pub annotation: Option<String>,
+    /// The add-on holds the session's automatic reconnect (`reconnect: "hold"`): no attempt starts
+    /// until it lets go (`"go"`) or stops. The person's Reconnect now still runs.
+    pub reconnect_hold: bool,
 }
 
 /// One entry under "Remote…", as the snapshot (and so quick-open and the palette) shows it.
@@ -821,6 +824,11 @@ fn supervise(spec: PluginSpec, ctl: Receiver<Ctl>, env: Env) {
         env.report(&mut rt);
         let started = Instant::now();
         let exit = run_once(&spec, &ctl, &env, &mut rt);
+        match &exit {
+            Exit::Stopped => log::info!("add-on {}: stopped", env.addon),
+            Exit::Restart => log::info!("add-on {}: restarting", env.addon),
+            Exit::Failed(msg) => log::warn!("add-on {}: {msg}", env.addon),
+        }
         rt.pid = None;
         // The indicator text lives only while the process does: a stopped add-on shows nothing.
         rt.status = None;
@@ -896,6 +904,7 @@ fn run_once(spec: &PluginSpec, ctl: &Receiver<Ctl>, env: &Env, rt: &mut PluginRu
         Err(e) => return Exit::Failed(format!("could not start `{program}`: {e}")),
     };
     rt.pid = Some(child.id());
+    log::info!("add-on {}: started `{program}` (pid {}, run {})", env.addon, child.id(), env.generation);
     let (Some(stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {
         stop_child(&mut child);
         return Exit::Failed("could not open the add-on's pipes".into());
@@ -973,7 +982,7 @@ fn drive(
     let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
     // The data folder is made when the process starts (on demand, never for an add-on that did
     // not declare `stores_data`). If it cannot be made the plugin is told there is none.
-    let data_dir = spec.data_dir.as_ref().and_then(|d| match std::fs::create_dir_all(d) {
+    let data_dir = spec.data_dir.as_ref().and_then(|d| match crate::private_fs::create_private_dir(d) {
         Ok(()) => Some(d.display().to_string()),
         Err(e) => {
             log::warn!("add-on {}: could not create its data folder {}: {e}", env.addon, d.display());
@@ -1036,6 +1045,11 @@ fn drive(
                         rt.tools = hs.tools.iter().map(|t| t.id.clone()).collect();
                         rt.problems = hs.problems;
                         rt.subscriptions = hs.subscriptions.iter().map(|s| (*s).to_owned()).collect();
+                        let screen_ids: Vec<&str> = hs.screens.iter().map(|s| s.id.as_str()).collect();
+                        log::info!("add-on {}: running, {} tool(s), screens [{}]", env.addon, rt.tools.len(), screen_ids.join(", "));
+                        for p in &rt.problems {
+                            log::info!("add-on {}: handshake problem: {p}", env.addon);
+                        }
                         env.apply_tools(dynamic_tools(&hs.tools));
                         screens_ready(env, link.as_ref(), rt.name.clone(), hs.screens);
                         env.report(rt);

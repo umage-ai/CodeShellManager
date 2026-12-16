@@ -57,10 +57,13 @@ fn specs() -> Vec<ToolSpec> {
 
 fn csm(args: &[&str], runtime: Option<&std::path::Path>) -> Output {
     let mut c = Command::new(env!("CARGO_BIN_EXE_csm"));
-    c.args(args).env_remove("CSM_APP");
+    // CSM_INSTANCE is set inside a CodeShellManager session: a test must not reach that app.
+    c.args(args).env_remove("CSM_APP").env_remove("CSM_INSTANCE").env_remove("CSM_CONFIG_DIR");
     match runtime {
-        Some(p) => c.env("CSM_RUNTIME_DIR", p),
-        None => c.env_remove("CSM_RUNTIME_DIR"),
+        // The bridge keeps `state.json` beside the runtime dir: a bare csm with this as its default
+        // state file (as CSM_CONFIG_DIR would make it) reaches it.
+        Some(p) => c.env("CSM_RUNTIME_DIR", p).env("CSM_STATE_PATH", p.with_file_name("state.json")),
+        None => c.env_remove("CSM_RUNTIME_DIR").env_remove("CSM_STATE_PATH"),
     };
     c.output().unwrap()
 }
@@ -79,7 +82,9 @@ static TURN: Mutex<()> = Mutex::new(());
 fn bridge(rt: &std::path::Path) -> (Engine, csm_mcp::Handle, MutexGuard<'static, ()>) {
     let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let engine = Engine::start(State::default(), specs()).unwrap();
-    let handle = serve_ipc_with(engine.clone(), IpcOptions { runtime: Some(RuntimeDir::at(rt).unwrap()), ..IpcOptions::default() }).unwrap();
+    let options =
+        IpcOptions { runtime: Some(RuntimeDir::at(rt).unwrap()), state_path: Some(rt.with_file_name("state.json")), ..IpcOptions::default() };
+    let handle = serve_ipc_with(engine.clone(), options).unwrap();
     (engine, handle, turn)
 }
 
@@ -127,6 +132,23 @@ fn against_the_running_app() {
     let o = csm(&["fake-send", "--text", "x"], Some(&rt));
     assert_eq!((o.status.code(), out(&o).trim()), (Some(0), "sent"));
 
+    // A csm whose default data folder is another one (the installed app's) does not take this
+    // instance for it: it says what runs and how to name it. Named, or through CSM_INSTANCE, it works.
+    let elsewhere = |extra: &[(&str, String)]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_csm"));
+        c.args(["fake-echo", "--text", "hi"]).env("CSM_RUNTIME_DIR", &rt).env("CSM_STATE_PATH", dir.path().join("usual").join("state.json"));
+        c.env_remove("CSM_APP").env_remove("CSM_INSTANCE").env_remove("CSM_CONFIG_DIR");
+        for (k, v) in extra {
+            c.env(k, v);
+        }
+        c.output().unwrap()
+    };
+    let o = elsewhere(&[]);
+    assert_eq!(o.status.code(), Some(3), "{}", out(&o));
+    assert!(err(&o).contains("another data folder") && err(&o).contains("--instance"), "{}", err(&o));
+    let o = elsewhere(&[("CSM_INSTANCE", std::process::id().to_string())]);
+    assert_eq!((o.status.code(), out(&o).trim()), (Some(0), "said hi"), "{}", err(&o));
+
     handle.shutdown().unwrap();
     engine.shutdown();
 }
@@ -158,6 +180,14 @@ fn in_process_runs_an_engine_of_its_own() {
     assert!(v["data"].as_array().unwrap().iter().any(|t| t["id"] == "tool_list"));
     let o = csm(&["--in-process", "tool-list", "--toolset", "bogus"], None);
     assert_eq!(o.status.code(), Some(1));
+    // A setting can be set back to null (its default) both ways.
+    for args in [
+        &["--in-process", "settings-set", "--key", "TerminalSlashedZero", "--value", "null"][..],
+        &["--in-process", "settings-set", "--json", r#"{"key":"TerminalSlashedZero","value":null}"#][..],
+    ] {
+        let o = csm(args, None);
+        assert_eq!(o.status.code(), Some(0), "{args:?}: {}", err(&o));
+    }
 }
 
 #[test]
@@ -207,6 +237,8 @@ fn events_stream_from_the_app() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_csm"))
         .arg("events")
         .env("CSM_RUNTIME_DIR", &rt)
+        .env("CSM_STATE_PATH", rt.with_file_name("state.json"))
+        .env_remove("CSM_INSTANCE")
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .spawn()

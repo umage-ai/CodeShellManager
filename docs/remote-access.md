@@ -5,8 +5,9 @@ One CodeShellManager (the **office**, always on at work) can show its sessions o
 their consent cards. The office does the work: its sessions, files, git and add-ons stay on the
 office, and the laptop only shows the screen and sends what you type.
 
-This works over a private network such as WireGuard or Tailscale. The laptop must be able to reach
-the office at the office's address on that network.
+This works over a private network such as WireGuard or Tailscale, where the laptop must be able to
+reach the office at the office's address on that network, or, with no VPN, through a relay that
+both machines connect out to (see [Through a relay](#through-a-relay-no-vpn)).
 
 > **Off by default.** Nothing on the office listens, and nothing on the laptop dials out, until you
 > turn it on in the app. No agent, MCP client, `csm` command or paired device can turn it on or pair
@@ -41,14 +42,23 @@ offline until it wakes.
 
 1. In the laptop's CodeShellManager, open the command palette (`Ctrl+K`) or the main menu (`F10`) and choose **Connect to another
    CodeShellManager…**.
-2. Paste the link from the office (or its text). Give the office a name if you like; it defaults to
-   the address.
+2. Paste the link from the office (or its text). Two names are optional, one for each side:
+   - **What to call the other computer**: the office's name on this laptop (the list, the menus,
+     the remote window's strip and title). Left empty, it is the name the office reports about
+     itself, its computer name (read by one short connection right after the office allows the
+     pairing; if that fails, the address).
+   - **This computer's name, as the other one shows it**: the laptop's name in the office's device
+     list, its Allow card and its title-bar pill. Left empty, it is this computer's name.
+
+   (Earlier builds had one field, "This laptop's name", which was stored as the office's name on the
+   laptop and never reached the office. Offices paired that way keep their old name: use **Rename**.)
 3. Both screens show the same four-digit **check code**. Compare them, choose what the device may do
    (**Full**, **Operator** or **Viewer**; see *Levels* below) and click **Allow** on the office.
    (**Deny** on the office refuses the pairing; a wrong code is refused too.)
 4. The laptop lists the office under **Paired offices**. **Connect** opens a remote window for it;
-   **Forget** removes it from this laptop, with the office's pinned key. This laptop's own device key stays,
-   because other offices may know it.
+   **Rename** changes what the laptop calls it, in place, without pairing again (`peer_host_rename`;
+   nothing is sent to the office); **Forget** removes it from this laptop, with the office's pinned
+   key. This laptop's own device key stays, because other offices may know it.
 
 Pairing is started only from the app's own windows, on either side. It is not possible from the
 command line, from an agent or from another paired device.
@@ -62,17 +72,31 @@ app's own window only).
 - **Trusted** devices act without prompts: typing into a session, starting a session or a program,
   and everything else the Full level allows run at once. Use it for a laptop you sit at.
 - **Untrusted** devices still read, browse and use the remote window, but a call that types into a
-  session (`session_send_text`...) or starts a process (`session_new`, run commands...) waits for
-  you: a card on the **office's** screen says "Paired device *name* wants to ...", and nothing runs
-  until you allow it on the office. An untrusted device cannot see or answer cards, and "always allow" does not
-  exist for it.
+  session (`session_send_text`...), starts a process (`session_new`, run commands...), writes files
+  (`addon_install_samples`, `state_export`...), may discard data (closing a session...) or turns on an
+  extension (`addon_enable`) waits for you: a card on the **office's** screen says "Paired device
+  *name* wants to ...", and nothing runs until you allow it on the office. An untrusted device cannot
+  see or answer cards, and "always allow" does not exist for it.
+- Reads do not ask, also reads of what a session shows (`session_read_screen`, search, notes, run
+  output). A device of any level already sees its sessions through the terminal stream, and the
+  remote window reads these as it is used: a card for each would make the window unusable and guard
+  nothing the stream does not show.
+- An untrusted device may revoke only its own pairing, not the office's other devices. Turning
+  remote access off is never open to a device.
 - At pairing, the **Trust this device (no prompts)** box next to **Allow** is off unless you tick
   it. A device paired before this existed was migrated as trusted, so it keeps working. Pairing the
   same device again resets it to what you tick then. The **Trusted** box beside each paired device
   changes it later, at once, even while it is connected.
-- The keystrokes of a remote window or `csm attach` are not tool calls (they go straight to the
-  session's terminal stream, like typing at the office) and never ask. For an untrusted device that
-  is the one input path left open; the cards guard the tools an agent would use to drive the office.
+- The keystrokes of a remote window or `csm attach` are not tool calls: they go to the session's
+  terminal stream. A trusted device types at once. An untrusted device asks first, once per session
+  per connection: its first key or paste into a session raises one card on the office ("Paired device
+  *name* wants to run Type into a session", naming the session). The remote window shows "Waiting for
+  the office to allow typing into ..." as a toast. While the card is up, the first 4 KiB of typing
+  are held and the rest is dropped; mouse reports are dropped. **Allow** writes the held typing in
+  order, and the device types freely into that session until it disconnects. **Don't allow** blocks
+  typing into that session for the rest of that connection; connect again to ask again. A card
+  nobody answers times out after 120 s, and the next keystroke asks again. Focus reports and resizes
+  never ask.
 - Anyone who can use the laptop's user account can use its device key (`peer-client/device.key` is a
   file readable by that account) and `csm attach`, so a trusted laptop is exactly as safe as its user
   account. Trust only a machine you would hand the office's keyboard to.
@@ -82,24 +106,51 @@ app's own window only).
 When you allow a pairing you choose the device's level, and the device is told it in the answer:
 
 - **Full** (the default): everything the office's own window can do; an untrusted device still needs a
-  card for typing and launching (see below). Uploads and consent cards are Full only.
+  card for typing, launching, writing files and enabling add-ons (see above). Uploads and consent
+  cards are Full only.
 - **Operator**: watches sessions and types into a session's terminal and resizes it; tool calls that
   change anything are refused.
 - **Viewer**: only watches; it cannot type, resize or change anything.
 
 The level is the office's decision, kept in its device list. Pair the device again to change it.
 
+## Opening a remote window quickly
+
+Every way below goes through the same `remote_window_open` tool, which only the app's own window
+can call. A window onto an office that is already open is brought to the front instead of a second
+one opening (the new process finds the open window's lock, asks it to come forward over a local
+loopback connection with a token from the private `peer-client` folder, and ends).
+
+- **`Ctrl+Alt+R`** (rebindable as *Open a remote window onto a paired computer*): with one paired
+  office, its window opens; with several, a small picker lists them, the most recently used first
+  (type to filter, Enter opens); with none, the connect dialog opens.
+- **The command palette** has one **Open remote window: *name*** row per paired office (type part of
+  the name, or `>` to list every command).
+- **The main menu** (`⋯`, `F10`) has a **Remote** area: the paired offices, most recently used
+  first, and **Connect to another…**.
+
+"Most recently used" is the last time this laptop opened a remote window onto the office (kept in
+`hosts.json` as `last_connected`). A remote window itself offers none of these: it opens no windows
+of its own.
+
 ## Using a remote window
 
 - The window's title starts with the office's name, and a strip under the title bar says
-  **Connected to OFFICE · address**. It also shows **Connecting to…**, **OFFICE offline · reconnecting**
-  (the link retries after 1, 2, 5, 10 and then every 30 seconds; a silent close during the handshake, which is also what a Wi-Fi flap or a restarting office looks like, is retried five times before the strip says **refused**) or **OFFICE refused this laptop**
+  **Connected to OFFICE · address**. The office's own remote-access pill ("*laptop* connected") is
+  not mirrored into the window's title bar: it describes the office's machine, and the strip already
+  says what the window is connected to.
+- The window updates as the office changes, whether or not it has the focus: the link's worker
+  wakes it for every snapshot, change, reply, event, link state and terminal output, at most about
+  once a frame (16 ms), and draws nothing while nothing arrives. It also shows **Connecting to…**, **OFFICE offline · reconnecting**
+  (the link retries after 1, 2, 5, 10 and then every 30 seconds; a silent close during the handshake, which is also what a Wi-Fi flap or a restarting office looks like, makes the strip say **refused** after five in a row) or **OFFICE refused this laptop**
   with the reason.
 - Layout, focus, the rail, the inspector, the theme and grids belong to the laptop: they are kept
   per office in the laptop's `peer-client` folder. Sessions, groups, notes, tasks, runs and the inbox
-  are the office's.
+  are the office's. Focusing a session or switching a group tab on the laptop does not move the office's
+  own window: the office only wakes the session when it is asleep and marks its results seen.
 - **Consent cards** raised by agents on the office show on the laptop as well. The first answer
-  (on either machine) wins, and the card closes everywhere.
+  (on either machine) wins, and the card closes everywhere. A laptop shows at most 32 open cards
+  from one office (a card it already shows is not shown twice); answer any others on the office.
 - **Quit** in a remote window disconnects. It never quits the office. To quit the office, use
   **Quit CodeShellManager on OFFICE…**; it asks first.
 - Closing a remote window (its ✕ or Alt+F4) disconnects the same way. A window that has lost its host shows its last
@@ -195,7 +246,7 @@ program from you at the keyboard. Only pair laptops you trust, and forget an off
 - A remote session's links and run URLs open in the laptop's browser; port forwarding is planned.
 - There is one office per window; several offices are shown as several windows.
 - A remote window has no tray icon, no system notifications and does not remember its window position. The office's own tray and notifications work as before.
-- At the Full level a paired laptop can do everything the office's own window can do (an untrusted one asks first for typing and launching; see Trusted and untrusted devices). See *Levels* for Operator and Viewer.
+- At the Full level a paired laptop can do everything the office's own window can do (an untrusted one asks first for typing, launching, writing files and enabling add-ons; see Trusted and untrusted devices). See *Levels* for Operator and Viewer.
 - Anything that can run `csm` on this laptop can type into the offices it is paired with (see the trust
   note under `csm attach`).
 
@@ -214,7 +265,7 @@ program from you at the keyboard. Only pair laptops you trust, and forget an off
   stops reading is closed when its queue fills; it never holds up the others or the thread that reads
   from it. At most eight consent answers are handled at once, all devices together.
 - **Strangers.** Connections that have not finished the handshake are kept in two pools (direct and
-  relay), at most four from one address; when a pool is full the oldest is closed to make room, and the
+  relay, eight each), at most four direct ones from one address; when a pool is full the oldest is closed to make room, and the
   first frame must arrive within 3 seconds. A pairing offer is not used up by failed handshakes from
   someone who saw its id (it is closed after 30), only by the device that proves the offer's key.
 - **The log.** `remote-access.log` also records reads of session content (`read`) and terminal

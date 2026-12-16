@@ -4,7 +4,11 @@
 //!   to this client's own [`ViewOverlay`] and answered here. Everything else goes to the host, and
 //!   its reply comes back by `poll`. A local focus is also sent to the host (`session_focus`: it
 //!   acknowledges the result and wakes a sleeping session); if the host refuses, the overlay is put
-//!   back as it was.
+//!   back as it was. A rail tab switch (`view_set` with a `rail_tab`, `rail_tab_next`, `rail_tab_prev`)
+//!   is applied to the overlay the same way, but the host never sees it: it only gets the
+//!   `session_focus` for the session the switch focused, if any, so the office's own rail tab does
+//!   not follow a laptop. The steps between sessions (`session_focus_next`, `group_focus_next`,
+//!   `session_back` and the like) go the same way, from the laptop's own focus and history.
 //! - State: the mirrored snapshot is rebuilt into a [`UiModel`] whenever it or the overlay changes.
 //! - Terminals: [`RemoteBackend::show_terminals`] subscribes the panes the UI shows and drops the
 //!   others.
@@ -16,8 +20,8 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use csm_engine::{Effects, Event, Reply, ToolOutput};
 use csm_peer::client::ClientConfig;
@@ -33,13 +37,13 @@ use csm_ui::docs_model::DocsDetails;
 use csm_ui::git_model::GitDetails;
 use csm_ui::model::UiModel;
 use csm_ui::remote_window::{RemoteLink, RemoteStatus};
-use csm_ui::terminal::TerminalSource;
+use csm_ui::terminal::{Repaint, TerminalSource};
 use csm_ui::theme::ThemeKind;
 use csm_ui::usage_model::UsageDetails;
 use csm_ui::view_overlay::{self, Applied, Route, ThemeFact, ViewOverlay};
 use serde_json::Value;
 
-use crate::link::{self, Cmd, Latest, LinkState, Params, Up};
+use crate::link::{self, Cmd, Latest, LinkState, Params, Up, Wake};
 use crate::map;
 use crate::terminal::RemoteTerminal;
 use crate::upload::{Request, Source};
@@ -69,6 +73,8 @@ pub struct RemoteBackend {
     up: Receiver<Up>,
     /// The newest mirrored snapshot, taken when the worker wakes the window (`Up::Snapshot`).
     latest: Arc<Latest>,
+    /// How the worker (and the clipboard thread) wake the window's UI thread.
+    wake: Arc<Wake>,
     link: LinkState,
     theme: ThemeKind,
     themes: Vec<ThemeFact>,
@@ -89,6 +95,11 @@ pub struct RemoteBackend {
     ready: Vec<(Call, Reply)>,
     log: Vec<Call>,
     terms: HashMap<String, Arc<RemoteTerminal>>,
+    /// Hidden panes' terminals, oldest first (at most [`link::PARKED_STREAMS`]): shown again, a
+    /// pane resumes its stream from where it stopped instead of a whole attach.
+    parked: std::collections::VecDeque<(String, Arc<RemoteTerminal>)>,
+    /// When a pane's ended stream was last asked for again (see `show_terminals`).
+    resubscribed: HashMap<String, Instant>,
     next_stream: u32,
     model: Arc<UiModel>,
     dirty: bool,
@@ -99,12 +110,16 @@ pub struct RemoteBackend {
     host_name: String,
     address: String,
     /// The link's channel, kept for the clipboard thread (`upload_clipboard_image`).
-    up_tx: Sender<Up>,
+    up_tx: SyncSender<Up>,
     /// The id of the next drop this window starts.
     next_drop: u64,
     /// Upload events the link reported and the UI has not taken yet.
     upload_out: Vec<UploadEvent>,
 }
+
+/// How often a pane whose process ended asks the office for its terminal again while the snapshot
+/// says the session runs but the office still answers "not running" (a restart in progress).
+const RESUBSCRIBE_EVERY: Duration = Duration::from_secs(1);
 
 /// The name a window shows until the host's own is known.
 const UNNAMED_HOST: &str = "the office";
@@ -120,16 +135,23 @@ impl RemoteBackend {
     /// Starts connecting. Returns at once: the worker thread does the network I/O, and the state
     /// is in [`RemoteBackend::link_state`].
     pub fn connect(p: ConnectParams) -> Result<Self, String> {
-        let (up_tx, up_rx) = mpsc::channel();
+        let (up_tx, up_rx) = mpsc::sync_channel(link::UP_QUEUE);
         let latest = Arc::new(Latest::default());
+        let wake = Arc::new(Wake::default());
         let window_tx = up_tx.clone();
-        let cmds = link::spawn(Params { addr: p.addr, relay: p.relay, host_public: p.host_public, identity: p.identity, cfg: p.cfg }, up_tx, latest.clone())
-            .map_err(|e| format!("could not start the connection thread: {e}"))?;
+        let cmds = link::spawn(
+            Params { addr: p.addr, relay: p.relay, host_public: p.host_public, identity: p.identity, cfg: p.cfg },
+            up_tx,
+            latest.clone(),
+            wake.clone(),
+        )
+        .map_err(|e| format!("could not start the connection thread: {e}"))?;
         let seeded = p.overlay.is_some();
         let mut b = RemoteBackend {
             cmds,
             up: up_rx,
             latest,
+            wake,
             link: LinkState::Connecting,
             theme: p.theme,
             themes: p.themes,
@@ -145,6 +167,8 @@ impl RemoteBackend {
             ready: Vec::new(),
             log: Vec::new(),
             terms: HashMap::new(),
+            parked: std::collections::VecDeque::new(),
+            resubscribed: HashMap::new(),
             next_stream: 0,
             model: Arc::new(UiModel::default()),
             dirty: true,
@@ -161,6 +185,14 @@ impl RemoteBackend {
         Ok(b)
     }
 
+    /// How to wake the window's UI thread (`egui::Context::request_repaint`). Until it is set, the
+    /// window sees news only when it draws for another reason; once set, every snapshot, delta,
+    /// reply, event, link change and terminal output wakes it, about once a frame at most (see
+    /// [`Wake`]). Call it once the window's context exists.
+    pub fn set_repaint(&self, repaint: Repaint) {
+        self.wake.set(repaint);
+    }
+
     /// The connection, as the window's indicator shows it.
     pub fn link_state(&self) -> &LinkState {
         &self.link
@@ -173,12 +205,28 @@ impl RemoteBackend {
 
     /// Makes the panes the UI shows live: a new session subscribes its terminal, a session no pane
     /// shows any more is unsubscribed. Call it once a frame with the visible session ids.
+    ///
+    /// A pane whose stream the office ended because the process ended is subscribed again once
+    /// the snapshot shows the session running (a restart, a wake), at most every
+    /// [`RESUBSCRIBE_EVERY`] while the office still says it is not running.
     pub fn show_terminals(&mut self, visible: &[String]) {
+        let now = Instant::now();
         for id in visible {
+            let again = self.terms.get(id).is_some_and(|t| t.ended())
+                && self.session_running(id)
+                && self.resubscribed.get(id).is_none_or(|at| now.duration_since(*at) >= RESUBSCRIBE_EVERY);
+            if again && let Some(old) = self.terms.remove(id) {
+                let _ = self.cmds.send(Cmd::Unsubscribe { stream: old.stream() });
+                self.resubscribed.insert(id.clone(), now);
+            }
             if !self.terms.contains_key(id) {
                 self.next_stream = self.next_stream.wrapping_add(1).max(1);
-                let t = Arc::new(RemoteTerminal::new(id, self.next_stream, self.cmds.clone()));
-                let _ = self.cmds.send(t.subscribe_cmd());
+                let parked = self.parked.iter().position(|(p, _)| p == id).and_then(|i| self.parked.remove(i)).map(|(_, t)| t);
+                let (t, from) = match parked.filter(|p| p.has_screen()) {
+                    Some(old) => (Arc::new(old.reopened(self.next_stream)), Some(old.stream())),
+                    None => (Arc::new(RemoteTerminal::new(id, self.next_stream, self.cmds.clone())), None),
+                };
+                let _ = self.cmds.send(t.subscribe_cmd(from));
                 self.terms.insert(id.clone(), t);
             }
         }
@@ -186,8 +234,21 @@ impl RemoteBackend {
         for id in hidden {
             if let Some(t) = self.terms.remove(&id) {
                 let _ = self.cmds.send(Cmd::Unsubscribe { stream: t.stream() });
+                self.parked.push_back((id.clone(), t));
+                while self.parked.len() > link::PARKED_STREAMS {
+                    self.parked.pop_front();
+                }
             }
+            self.resubscribed.remove(&id);
         }
+    }
+
+    /// Whether the office's last snapshot shows this session's process running (not asleep, not exited).
+    fn session_running(&self, id: &str) -> bool {
+        self.mirror
+            .as_ref()
+            .and_then(|m| m.sessions.iter().find(|s| s.id == id))
+            .is_some_and(|s| !s.asleep && s.status != csm_peer_proto::Status::Exited)
     }
 
     /// Tells the host which pane is typing (it sizes the PTY to that pane).
@@ -252,9 +313,16 @@ impl RemoteBackend {
 
     /// Sends a call to the host. `restore` is the overlay to put back if the host refuses.
     fn forward(&mut self, call: Call, restore: Option<ViewOverlay>) {
-        self.log_call(&call);
+        let sent = call.clone();
+        self.forward_as(call, sent, restore);
+    }
+
+    /// Sends `sent` to the host and answers `call` with its reply (a rail tab call is answered by
+    /// the `session_focus` it turned into).
+    fn forward_as(&mut self, call: Call, sent: Call, restore: Option<ViewOverlay>) {
+        self.log_call(&sent);
         let key = self.next_call_key();
-        let cmd = Cmd::Call { key, tool: call.id.clone(), params: call.params.clone() };
+        let cmd = Cmd::Call { key, tool: sent.id, params: sent.params };
         match self.cmds.send(cmd) {
             Ok(()) => {
                 if let Some(s) = restore {
@@ -285,6 +353,15 @@ impl RemoteBackend {
             Up::State(s) => {
                 if matches!(s, LinkState::Refused { .. } | LinkState::Stopped) {
                     self.fail_awaiting(replies);
+                }
+                // Connected: the strip and the title say the name the office gives itself. The
+                // stored label can be wrong: pairings made before the laptop's name and the
+                // office's were separated stored the laptop's own name ("Connected to <laptop>").
+                // It is kept for the rest of the window's life (offline, reconnecting).
+                if let LinkState::Live { host_name, .. } = &s
+                    && !host_name.trim().is_empty()
+                {
+                    self.host_name.clone_from(host_name);
                 }
                 self.link = s;
                 // The model's stale mark follows the link.
@@ -346,7 +423,8 @@ impl ToolPort for RemoteBackend {
             self.forward(call, None);
             return;
         };
-        match view_overlay::route(&tool, &params) {
+        let route = view_overlay::route(&tool, &params);
+        match route {
             Route::Local => {
                 let facts = self.facts();
                 let result = view_overlay::apply(&mut self.overlay, &facts, &tool, params);
@@ -354,15 +432,26 @@ impl ToolPort for RemoteBackend {
                 self.log_call(&call);
                 self.ready.push((call, result.map(|_| ToolOutput::message(""))));
             }
-            Route::Focus => {
+            Route::Focus | Route::RailTab | Route::Step => {
                 let facts = self.facts();
                 let before = self.overlay.clone();
                 match view_overlay::apply(&mut self.overlay, &facts, &tool, params.clone()) {
-                    Ok(Applied::Focused { .. }) => {
+                    Ok(Applied::Focused { session_id, .. }) => {
                         self.dirty = true;
-                        self.forward(call, Some(before));
+                        // A rail tab call or a step is the overlay's alone: the host only hears of the
+                        // session it focused (to acknowledge it), so its own rail tab and focus stay put.
+                        if matches!(route, Route::RailTab | Route::Step) {
+                            let sent = Call { id: view_overlay::SESSION_FOCUS.to_owned(), params: serde_json::json!({ "session_id": session_id }) };
+                            self.forward_as(call, sent, Some(before));
+                        } else {
+                            self.forward(call, Some(before));
+                        }
                     }
-                    Ok(_) => self.ready.push((call, Ok(ToolOutput::message("")))),
+                    Ok(_) => {
+                        self.dirty = true;
+                        self.log_call(&call);
+                        self.ready.push((call, Ok(ToolOutput::message(""))));
+                    }
                     Err(e) => self.ready.push((call, Err(e))),
                 }
             }
@@ -450,6 +539,7 @@ impl Backend for RemoteBackend {
         let drop = self.take_drop_id();
         let cmds = self.cmds.clone();
         let up = self.up_tx.clone();
+        let wake = self.wake.clone();
         let session = session.to_owned();
         std::thread::Builder::new()
             .name("csm-remote-clipboard".into())
@@ -460,6 +550,8 @@ impl Backend for RemoteBackend {
                 }
                 Err(message) => {
                     let _ = up.send(Up::Upload(UploadEvent::Failed { drop, message }));
+                    // No loop on this thread pays a wake later: the card must show now.
+                    wake.now();
                 }
             })
             .map_err(|e| format!("could not read the clipboard: {e}"))?;
@@ -486,7 +578,7 @@ impl Backend for RemoteBackend {
             return Vec::new();
         }
         match reply {
-            Err(e) => vec![Notice::Toast(e.to_string())],
+            Err(e) => vec![Notice::Error(e.to_string())],
             Ok(out) => {
                 let loud = Effects::LAUNCHES_PROCESS.union(Effects::MAY_DISCARD_DATA);
                 // The host's own declaration (its tool list), read here rather than through the port:

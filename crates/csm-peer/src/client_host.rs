@@ -12,6 +12,12 @@
 //! A pairing runs on its own thread (the engine thread never waits on the network). Its progress
 //! is one status value, which the tools read: connecting, the check code to compare, paired,
 //! failed (with why), cancelled.
+//!
+//! **Names.** Each side names the other. The host lists this app under the device name sent in the
+//! pairing hello (`PairMsg::Hello::name`): the person's choice, else this computer's name. This app
+//! stores the host under the person's choice, else the name the host reports about itself (its
+//! `Welcome::host_name`, read by one short connection right after the host allowed the pairing),
+//! else its address. `peer_host_rename` changes the label later.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -99,6 +105,24 @@ impl Inner {
         self.dir.join(HOSTS_FILE)
     }
 
+    /// The name the host reports about itself: one short connection with the key the pairing just
+    /// pinned, closed at once. `None` when it cannot be reached or says nothing usable; the caller
+    /// then falls back to the address.
+    fn reported_name(paired: &PairedHost, me: &Identity, cfg: &ClientConfig) -> Option<String> {
+        let cfg = ClientConfig { connect_timeout: cfg.connect_timeout.min(NAME_PROBE_TIMEOUT), ..cfg.clone() };
+        match client::connect_saved(Some(&paired.address), paired.relay.as_ref(), &paired.host_public, me, &cfg) {
+            Ok(conn) => {
+                let name = conn.welcome.host_name.trim().to_owned();
+                conn.close();
+                valid_name(&name).then_some(name)
+            }
+            Err(e) => {
+                log::info!("pairing: the host's own name could not be read ({e}); it is listed under its address");
+                None
+            }
+        }
+    }
+
     fn store_host(&self, name: &str, paired: &PairedHost) -> Result<(), String> {
         let _guard = self.hosts.lock().unwrap_or_else(PoisonError::into_inner);
         fsperm::ensure_private_dir(&self.dir).map_err(|e| format!("could not make the folder for remote access: {e}"))?;
@@ -106,31 +130,52 @@ impl Inner {
         store.add(name, &paired.address, paired.relay.clone(), &paired.host_public, unix_secs()).map(|_| ()).map_err(|e| format!("could not save the host: {e}"))
     }
 
-    fn run_pair(&self, offer: PeerOffer, name: String, cancel: Arc<AtomicBool>) {
-        let outcome = self.pair_once(&offer, &name, cancel);
+    fn run_pair(&self, offer: PeerOffer, names: Names, cancel: Arc<AtomicBool>) {
+        let fallback = names.fallback.clone();
+        let outcome = self.pair_once(&offer, &names, cancel);
         let host_id = offer.h.clone();
         let status = match outcome {
-            Ok(()) => ClientPairStatus { state: PairState::Paired, host_name: Some(name), host_id: Some(host_id), check_code: None, message: None },
-            Err(ClientError::Cancelled) => ClientPairStatus { state: PairState::Cancelled, host_name: Some(name), host_id: Some(host_id), check_code: None, message: None },
-            Err(e) => ClientPairStatus { state: PairState::Failed, host_name: Some(name), host_id: Some(host_id), check_code: None, message: Some(e.to_string()) },
+            Ok(stored) => ClientPairStatus { state: PairState::Paired, host_name: Some(stored), host_id: Some(host_id), check_code: None, message: None },
+            Err(ClientError::Cancelled) => ClientPairStatus { state: PairState::Cancelled, host_name: Some(fallback), host_id: Some(host_id), check_code: None, message: None },
+            Err(e) => ClientPairStatus { state: PairState::Failed, host_name: Some(fallback), host_id: Some(host_id), check_code: None, message: Some(e.to_string()) },
         };
         self.finish(status);
     }
 
-    /// The pairing itself. A storage problem after the host allowed us is reported as a failure:
-    /// the host then has a device it will not see again until pairing is repeated.
-    fn pair_once(&self, offer: &PeerOffer, name: &str, cancel: Arc<AtomicBool>) -> Result<(), ClientError> {
+    /// The pairing itself; returns the name the host is stored under. A storage problem after the
+    /// host allowed us is reported as a failure: the host then has a device it will not see again
+    /// until pairing is repeated.
+    fn pair_once(&self, offer: &PeerOffer, names: &Names, cancel: Arc<AtomicBool>) -> Result<String, ClientError> {
         fsperm::ensure_private_dir(&self.dir).map_err(|e| ClientError::Link(format!("could not make the folder for remote access: {e}")))?;
         let me = Identity::load_or_create(&self.dir.join(DEVICE_KEY)).map_err(|e| ClientError::Link(format!("this app's device key: {e}")))?;
-        let cfg = ClientConfig::new(&self.device_name);
+        let cfg = ClientConfig::new(&names.device);
         let paired = client::pair_cancellable(offer, &me, &cfg, cancel, &mut |code| {
             self.update(|s| {
                 s.state = PairState::CheckCode;
                 s.check_code = Some(code.to_owned());
             });
         })?;
-        self.store_host(name, &paired).map_err(ClientError::Link)
+        let name = match &names.chosen {
+            Some(n) => n.clone(),
+            None => Self::reported_name(&paired, &me, &cfg).unwrap_or_else(|| names.fallback.clone()),
+        };
+        self.store_host(&name, &paired).map_err(ClientError::Link)?;
+        Ok(name)
     }
+}
+
+/// How long the connection that reads the host's own name after a pairing may take to open.
+const NAME_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The names a pairing works with, checked before dialling, so a bad name never fails a pairing
+/// after the host has already allowed the device.
+struct Names {
+    /// What the person chose to call the host, if anything.
+    chosen: Option<String>,
+    /// What the host is called when the person chose nothing and it reports nothing usable.
+    fallback: String,
+    /// What the host lists this app as.
+    device: String,
 }
 
 /// The name a host gets when the person gave none: its address, or when that is too long to be a
@@ -152,14 +197,23 @@ impl PeerClientHost for ClientPeer {
         self.inner.lock().status.clone()
     }
 
-    fn pair_start(&self, link: &str, name: Option<&str>) -> Result<ClientPairStatus, ToolError> {
+    fn pair_start(&self, link: &str, name: Option<&str>, device_name: Option<&str>) -> Result<ClientPairStatus, ToolError> {
         let offer = PeerOffer::decode(link).map_err(|e| ToolError::InvalidParams(e.to_string()))?;
         let addr = offer.addr().map_or_else(|| offer.a.clone(), |a| a.to_url());
-        let name = match name {
-            Some(n) if valid_name(n) => n.trim().to_owned(),
-            Some(_) => return Err(ToolError::InvalidParams("the host's name must be 1 to 64 characters with no control characters".into())),
-            None => default_host_name(&addr),
+        let chosen = match name {
+            Some(n) if valid_name(n) => Some(n.trim().to_owned()),
+            Some(_) => return Err(ToolError::InvalidParams("the other computer's name must be 1 to 64 characters with no control characters".into())),
+            None => None,
         };
+        let device = match device_name {
+            Some(n) if valid_name(n) => n.trim().to_owned(),
+            Some(_) => return Err(ToolError::InvalidParams("this computer's name must be 1 to 64 characters with no control characters".into())),
+            None => self.inner.device_name.clone(),
+        };
+        let fallback = default_host_name(&addr);
+        // Until the host has said its own name, the status shows the chosen one, or the address.
+        let name = chosen.clone().unwrap_or_else(|| fallback.clone());
+        let names = Names { chosen, fallback, device };
         let cancel = Arc::new(AtomicBool::new(false));
         let started = {
             let mut st = self.inner.lock();
@@ -171,7 +225,7 @@ impl PeerClientHost for ClientPeer {
             st.status.clone()
         };
         let inner = self.inner.clone();
-        let spawned = std::thread::Builder::new().name("csm-peer-pair".into()).spawn(move || inner.run_pair(offer, name, cancel));
+        let spawned = std::thread::Builder::new().name("csm-peer-pair".into()).spawn(move || inner.run_pair(offer, names, cancel));
         if let Err(e) = spawned {
             self.inner.finish(ClientPairStatus { state: PairState::Failed, message: Some(format!("could not start the pairing thread: {e}")), ..ClientPairStatus::default() });
             return Err(ToolError::Failed(format!("could not start the pairing thread: {e}")));
@@ -201,6 +255,21 @@ impl PeerClientHost for ClientPeer {
         let _guard = self.inner.hosts.lock().unwrap_or_else(PoisonError::into_inner);
         let mut store = HostStore::load(&self.inner.hosts_path()).map_err(|e| ToolError::Failed(e.to_string()))?;
         store.remove(host_id).map_err(|e| ToolError::Failed(format!("could not save the host list: {e}")))
+    }
+
+    fn rename(&self, host_id: &str, name: &str) -> Result<bool, ToolError> {
+        if !valid_name(name.trim()) {
+            return Err(ToolError::InvalidParams("the name must be 1 to 64 characters with no control characters".into()));
+        }
+        let _guard = self.inner.hosts.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut store = HostStore::load(&self.inner.hosts_path()).map_err(|e| ToolError::Failed(e.to_string()))?;
+        store.rename(host_id, name).map_err(|e| ToolError::Failed(format!("could not save the host list: {e}")))
+    }
+
+    fn note_opened(&self, host_id: &str) -> Result<(), ToolError> {
+        let _guard = self.inner.hosts.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut store = HostStore::load(&self.inner.hosts_path()).map_err(|e| ToolError::Failed(e.to_string()))?;
+        store.touch(host_id, unix_secs()).map(|_| ()).map_err(|e| ToolError::Failed(format!("could not save the host list: {e}")))
     }
 
     fn shutdown(&self) {

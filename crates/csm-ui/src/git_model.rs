@@ -33,7 +33,7 @@ pub struct WorktreeSession {
 pub struct WorktreeRow {
     pub path: String,
     pub name: String,
-    /// `wt-feature  ⎇ feature ● ↑1 ↓2`, `wt-old — folder missing`.
+    /// `wt-feature · feature ● ↑1 ↓2`, `wt-old — folder missing`.
     pub label: String,
     pub branch: Option<String>,
     pub main: bool,
@@ -145,12 +145,12 @@ fn opt_s(v: &Value) -> Option<String> {
     v.as_str().filter(|x| !x.is_empty()).map(str::to_string)
 }
 
-/// How a folder is looked up in [`GitDetails::folders`]: trimmed, no trailing separator,
-/// separators as `\` (git writes `C:/src/x` for `C:\src\x`), case-folded (Windows paths compare
-/// case-insensitively).
+/// How a folder is looked up in [`GitDetails::folders`]: trimmed, no trailing separator; on
+/// Windows also separators as `\` (git writes `C:/src/x` for `C:\src\x`) and case-folded. Linux
+/// and macOS keep the case (`csm_core::folder_key`).
 #[must_use]
 pub fn folder_key(folder: &str) -> String {
-    folder.trim().trim_end_matches(['\\', '/']).replace('/', "\\").to_lowercase()
+    csm_core::folder_key::folder_key(folder)
 }
 
 /// `key` (a [`folder_key`]) is `root` or a folder inside it.
@@ -318,7 +318,7 @@ pub fn demo_worktrees(current: &str) -> Option<Vec<WorktreeRow>> {
         (
             DEMO_REPO,
             "Odulodo.Web",
-            "Odulodo.Web  ⎇ feat/brand-facet ● ↑2",
+            "Odulodo.Web · feat/brand-facet ● ↑2",
             "feat/brand-facet",
             true,
             vec![("web", "Odulodo.Web"), ("webps", "Odulodo.Web (PS)")],
@@ -326,12 +326,12 @@ pub fn demo_worktrees(current: &str) -> Option<Vec<WorktreeRow>> {
         (
             "C:\\GitHub\\Odulodo.Web\\.worktrees\\search-sort",
             "search-sort",
-            "search-sort  ⎇ feat/search-sort",
+            "search-sort · feat/search-sort",
             "feat/search-sort",
             false,
             vec![("wt", "search-sort")],
         ),
-        ("C:\\GitHub\\Odulodo.Web\\.worktrees\\perf-budget", "perf-budget", "perf-budget  ⎇ perf/budget", "perf/budget", false, vec![]),
+        ("C:\\GitHub\\Odulodo.Web\\.worktrees\\perf-budget", "perf-budget", "perf-budget · perf/budget", "perf/budget", false, vec![]),
     ];
     // The deepest worktree containing `current` is its own.
     let here = rows.iter().filter(|r| inside(&key, r.0)).map(|r| r.0).max_by_key(|p| p.len());
@@ -448,8 +448,10 @@ mod tests {
             ]}),
         );
         assert_eq!(g.on_reply(&c, &Ok(out)), Some(vec![]));
-        assert_eq!(folder_key("C:/Src/App/"), folder_key("c:\\src\\app"), "git's forward slashes are the same folder");
-        let rows = &g.folders[&folder_key("c:\\src\\app")];
+        if cfg!(windows) {
+            assert_eq!(folder_key("C:/Src/App/"), folder_key("c:\\src\\app"), "git's forward slashes are the same folder");
+        }
+        let rows = &g.folders[&folder_key("C:\\Src\\App")];
         assert_eq!(rows.len(), 3, "a mistyped row reads as empty, never a panic");
         assert_eq!(rows[1].branch.as_deref(), Some("x"));
         assert_eq!(rows[1].sessions[0].id, "s9");

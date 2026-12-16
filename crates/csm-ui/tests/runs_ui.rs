@@ -238,3 +238,54 @@ fn import_from_project_saves_the_edits_then_submits_run_edit_import() {
     assert_eq!(calls[0].1["runs"].as_array().unwrap().len(), 3, "the edits are saved first");
     assert_eq!(calls[1], ("run_edit".to_string(), json!({"session_id": "web", "import": true})));
 }
+
+/// The `{ }` button shows the default editor's own icon once it has been read, and `{ }` until
+/// then (the demo's made-up path has no file, so nothing is read from disk here).
+#[test]
+fn the_open_with_button_shows_the_editors_icon_when_there_is_one() {
+    let mut h = harness_wgpu(app_with(backend(ThemeKind::Mocha)), 1.0);
+    settle(&mut h);
+    let exe = r"C:\Users\you\AppData\Local\Programs\Microsoft VS Code\Code.exe";
+    let side = csm_ui::widgets::picture_side(true);
+    let magenta = |h: &mut Harness<'static, csm_ui::CsmApp>| {
+        let r = h.get_all_by_label_contains("Open in VS Code (Code.exe)").next().expect("the editor button").rect();
+        let img = h.render().expect("render");
+        let mut n = 0;
+        for y in r.min.y as u32..r.max.y as u32 {
+            for x in r.min.x as u32..r.max.x as u32 {
+                let p = img.get_pixel(x, y).0;
+                n += usize::from(p[0] > 240 && p[1] < 16 && p[2] > 240);
+            }
+        }
+        n
+    };
+    // No file at that path: no icon, the `{ }` glyph.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while std::time::Instant::now() < deadline {
+        h.step();
+    }
+    assert!(!csm_ui::exe_icons::is_ready(&h.ctx, exe, side));
+    assert_eq!(magenta(&mut h), 0, "no icon: `{{ }}`");
+
+    // A program with an icon (a fake reader: a solid magenta square).
+    csm_ui::exe_icons::set_loader(
+        &h.ctx,
+        std::sync::Arc::new(|_: &std::path::Path, px: u32| {
+            Some(csm_services::open_with::icon::IconImage { width: px, height: px, rgba: [255, 0, 255, 255].repeat((px * px) as usize) })
+        }),
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while !csm_ui::exe_icons::is_ready(&h.ctx, exe, side) && std::time::Instant::now() < deadline {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(csm_ui::exe_icons::is_ready(&h.ctx, exe, side), "the icon was read");
+    h.step();
+    let n = magenta(&mut h);
+    assert!(n as f32 >= side * side * 0.8, "the icon is drawn in the button ({n} px)");
+    // The button still opens the editor.
+    h.get_all_by_label_contains("Open in VS Code (Code.exe)").next().unwrap().click();
+    settle(&mut h);
+    let (id, p) = last_call(&h);
+    assert_eq!((id.as_str(), p["entry"].as_str()), ("open_with", Some("vscode")));
+}

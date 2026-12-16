@@ -104,9 +104,14 @@ fn rig(exit_on_close: bool) -> Rig {
 }
 
 fn rig_with(exit_on_close: bool, shutdown_budget: Duration) -> Rig {
+    rig_tweaked(exit_on_close, shutdown_budget, |_, _| {})
+}
+
+/// A rig whose engine options and starting state `tweak` adjusts.
+fn rig_tweaked(exit_on_close: bool, shutdown_budget: Duration, tweak: impl FnOnce(&mut StateOptions, &mut csm_core::models::AppState)) -> Rig {
     let ptys: Ptys = Arc::new(Mutex::new(Vec::new()));
     let list = ptys.clone();
-    let options = StateOptions {
+    let mut options = StateOptions {
         pty: Arc::new(move |o: SpawnOptions| {
             let p = Arc::new(FakePty {
                 argv: o.argv.iter().map(|a| a.to_string_lossy().into_owned()).collect(),
@@ -130,6 +135,7 @@ fn rig_with(exit_on_close: bool, shutdown_budget: Duration) -> Rig {
     let mut app = csm_core::models::AppState::default();
     app.settings.claude_launch_stagger_ms = 0;
     app.settings.auto_resume_claude = false;
+    tweak(&mut options, &mut app);
     let engine = Engine::start(State::new(app, options), csm_ui::app_tools()).unwrap();
     let folder = std::env::temp_dir().display().to_string();
     let opts = EngineOptions {
@@ -299,6 +305,27 @@ fn a_consent_card_from_a_real_external_call_allows_it_and_the_call_completes() {
 }
 
 #[test]
+fn a_consent_card_goes_away_when_its_client_does() {
+    let mut r = rig(true);
+    r.until("the empty screen", |r| r.has("No sessions yet"));
+    let id = r.new_session(1);
+    r.until("the PTY", |r| r.pty(0).is_some());
+    // As the IPC bridge submits for `csm mcp`: the guard is held while its client waits.
+    let caller = Caller::External { client: "test-client".into(), session_id: None };
+    let (reply, guard) = r.engine.submit_watched(caller, "session_send_text", json!({"session_id": id, "text": "echo hi", "submit": true}));
+    r.until("the card", |r| r.has("Allow once"));
+    // The client goes away: the card is taken down without an answer, and nothing is typed.
+    drop(guard);
+    r.until("the card to go", |r| !r.has("Allow once"));
+    assert!(r.h.state().ui.consents.is_empty());
+    let out = reply.recv_timeout(Duration::from_secs(5)).expect("the call is answered");
+    assert!(out.is_err(), "{out:?}");
+    assert!(!r.h.state().submitted().iter().any(|c| c.id == "consent_answer"), "the UI did not answer it");
+    let written = String::from_utf8_lossy(&r.pty(0).unwrap().written.lock().unwrap()).into_owned();
+    assert!(!written.contains("echo hi"), "nothing reached the PTY: {written:?}");
+}
+
+#[test]
 fn closing_the_window_shows_the_shutdown_board_until_quit_ready() {
     // A Claude session that ignores the console close: the board shows it closing, then forced.
     let mut r = rig(false);
@@ -405,11 +432,14 @@ fn editing_a_live_session_asks_restart_now_and_restarts_it() {
     r.until("the edit panel, filled in", |r| r.h.state().ui.quick.loaded);
     assert_eq!(r.h.state().ui.quick.cmd, 1, "pwsh -NoLogo is the second launch command");
     assert_eq!(r.h.state().ui.quick.query, r.folder);
-    // Edit: Tab goes from the folder field to Browse, the folder list, then the command row; Right → claude.
+    // Edit: Tab goes from the folder field to Browse, the folder list, then the command row;
+    // Right → "Other…", Right again wraps round → claude.
     for _ in 0..3 {
         r.h.key_press(egui::Key::Tab);
         r.h.step();
     }
+    r.h.key_press(egui::Key::ArrowRight);
+    r.h.step();
     r.h.key_press(egui::Key::ArrowRight); // a new command needs a new process
     r.h.step();
     r.h.key_press(egui::Key::Enter);
@@ -420,6 +450,64 @@ fn editing_a_live_session_asks_restart_now_and_restarts_it() {
     r.until("the restart", |r| r.pty(1).is_some());
     assert!(r.pty(1).unwrap().argv.iter().any(|a| a.contains("claude")), "{:?}", r.pty(1).unwrap().argv);
     assert!(r.h.state().submitted().iter().any(|c| c.id == "session_restart"));
+}
+
+#[test]
+fn a_session_that_fails_at_once_keeps_its_output_and_shows_why_with_next_steps() {
+    let mut r = rig(true);
+    r.until("the empty screen", |r| r.has("No sessions yet"));
+    let id = r.new_session(1); // pwsh -NoLogo
+    r.until("the PTY", |r| r.pty(0).is_some());
+    let pty = r.pty(0).unwrap();
+    pty.emit(b"pwsh : The term 'pwsh' is not recognized as a name of a cmdlet, function, script file, or executable program.\r\n");
+    pty.exit(Some(1));
+    let name = r.engine.view().session(&id).unwrap().name.clone();
+    r.until("the exit card, with why", |r| r.has(&format!("Restart {name}")) && r.h.state().model.session(&id).is_some_and(|s| s.exit_note.is_some()));
+    let note = r.h.state().model.session(&id).and_then(|s| s.exit_note.clone()).unwrap();
+    assert_eq!(note.summary, "The process exited with code 1 right after it started.");
+    assert!(note.hint.unwrap().contains("`pwsh` was not found"));
+    // The two next steps: Edit session… opens the edit dialog; Restart runs the tool.
+    r.h.get_by_label(&format!("Edit session {name}")).click();
+    r.until("the edit dialog", |r| r.h.state().ui.quick.edit.as_deref() == Some(id.as_str()));
+    let ctx = r.h.ctx.clone();
+    r.h.state_mut().run(&ctx, csm_ui::Action::CloseOverlays);
+    r.until("the card again", |r| r.has(&format!("Restart {name}")));
+    r.h.get_by_label(&format!("Restart {name}")).click();
+    r.until("the restart", |r| r.pty(1).is_some());
+    assert!(r.h.state().submitted().iter().any(|c| c.id == "session_restart"));
+}
+
+#[test]
+fn a_typed_command_starts_this_session_only_unless_saved() {
+    let mut r = rig(true);
+    r.until("the empty screen", |r| r.has("No sessions yet"));
+    r.empty_screen_new_session().click();
+    r.until("the quick-open", |r| r.has_contains("Folder: "));
+    r.h.get_by_label("Command: other").click();
+    r.until("the command field", |r| r.h.query_all_by_label("Command for this session").next().is_some());
+    r.h.state_mut().ui.quick.typed_cmd = "node --inspect server.js".into();
+    r.h.step();
+    r.h.key_press(egui::Key::Enter);
+    r.until("the session in the engine", |r| r.engine.view().sessions.len() == 1);
+    let call = r.h.state().submitted().iter().rev().find(|c| c.id == "session_new").cloned().unwrap();
+    assert_eq!(call.params["command"], "node");
+    assert_eq!(call.params["args"], "--inspect server.js");
+    assert!(!r.h.state().submitted().iter().any(|c| c.id == "settings_set"), "not saved unless asked");
+
+    // Ticked: also a launch command (the session_new goes through the same tool).
+    let ctx = r.h.ctx.clone();
+    r.h.state_mut().run(&ctx, csm_ui::Action::OpenQuickOpen { group: None });
+    r.until("the quick-open", |r| r.has_contains("Folder: "));
+    r.h.get_by_label("Command: other").click();
+    r.until("the command field", |r| r.h.query_all_by_label("Command for this session").next().is_some());
+    r.h.state_mut().ui.quick.typed_cmd = "htop".into();
+    r.h.state_mut().ui.quick.save_cmd = true;
+    r.h.step();
+    r.h.key_press(egui::Key::Enter);
+    r.until("the second session", |r| r.engine.view().sessions.len() == 2);
+    let set = r.h.state().submitted().iter().rev().find(|c| c.id == "settings_set").cloned().unwrap();
+    assert_eq!(set.params["key"], "LaunchCommands");
+    assert_eq!(set.params["value"], json!(["claude", "pwsh -NoLogo", "htop"]));
 }
 
 #[test]
@@ -452,9 +540,9 @@ fn an_always_grant_is_listed_in_settings_and_revoked_there() {
     r.until("the PTY", |r| r.pty(0).is_some());
     let caller = Caller::External { client: "test-client".into(), session_id: None };
     let reply = r.engine.submit(caller.clone(), "session_read_screen", json!({"session_id": id}));
-    r.until("the card", |r| r.has("Always allow clients named “test-client”"));
-    r.h.get_by_label("Always allow clients named “test-client”").click();
-    r.until("the answer", |r| !r.has("Always allow clients named “test-client”"));
+    r.until("the card", |r| r.has("Always for clients named “test-client” in no session"));
+    r.h.get_by_label("Always for clients named “test-client” in no session").click();
+    r.until("the answer", |r| !r.has("Always for clients named “test-client” in no session"));
     reply.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
     assert_eq!(r.engine.call(Caller::Ui, "grant_list", json!({})).unwrap().data.as_array().unwrap().len(), 1);
 
@@ -462,8 +550,8 @@ fn an_always_grant_is_listed_in_settings_and_revoked_there() {
     r.h.state_mut().run(&ctx, csm_ui::Action::OpenSettings);
     r.until("the page", |r| r.has("Settings: MCP"));
     r.h.get_by_label("Settings: MCP").click();
-    r.until("the grant", |r| r.has("Revoke test-client · session_read_screen"));
-    r.h.get_by_label("Revoke test-client · session_read_screen").click();
+    r.until("the grant", |r| r.has("Revoke test-client · session_read_screen · none"));
+    r.h.get_by_label("Revoke test-client · session_read_screen · none").click();
     r.until("the empty list", |r| r.h.state().ui.settings.grants.is_empty() && r.h.state().submitted().iter().any(|c| c.id == "grant_revoke"));
     assert_eq!(r.engine.call(Caller::Ui, "grant_list", json!({})).unwrap().data, json!([]));
     // Revoked: the next call asks again.
@@ -584,7 +672,8 @@ fn wpf_state_file(dir: &tempfile::TempDir) -> String {
 /// still follows its settings, and the 0.x editors wait on a card until the person answers.
 fn import_like_first_run(r: &mut Rig, dir: &tempfile::TempDir) {
     let path = wpf_state_file(dir);
-    let out = r.engine.call(Caller::Ui, "state_import_wpf", json!({"path": path})).unwrap();
+    // The first run imports 0.x's own file, whose launch settings it takes (SEC-87).
+    let out = r.engine.call(Caller::Ui, "state_import_wpf", json!({"path": path, "adopt_launch_settings": true})).unwrap();
     assert_eq!(out.data["open_with_pending"], 1, "{}", out.data);
     r.until("the editors card", |r| r.has(csm_ui::screens::overlays::OPEN_WITH_OFFER_TITLE));
 }
@@ -618,4 +707,89 @@ fn dont_allow_discards_the_0x_editors() {
     r.until("the card gone", |r| !r.has(csm_ui::screens::overlays::OPEN_WITH_OFFER_TITLE));
     assert!(r.engine.view().open_with.is_empty());
     assert!(r.engine.view().pending_open_with.is_empty(), "asked once");
+}
+
+/// The terminal face drawn now: its name, whether it is the built-in one, whether the 0 is slashed.
+fn drawn_face(r: &Rig) -> (String, bool, bool) {
+    let app = r.h.state();
+    let host = csm_ui::terminal::lock(&app.host);
+    let f = &host.renderer.fonts;
+    (f.primary_name().to_owned(), f.primary_is_builtin(), f.slashed_zero)
+}
+
+/// Issue #193: a font picked in Settings › Appearance (or set over MCP) is drawn at once, with
+/// no restart; the slashed zero follows the font unless chosen; the built-in comes back.
+#[cfg(windows)]
+#[test]
+fn a_picked_terminal_font_is_drawn_at_once_and_the_slashed_zero_follows_it() {
+    let mut r = rig(true);
+    r.until("the first frames", |r| r.has("No sessions yet"));
+    assert_eq!(drawn_face(&r), ("JetBrainsMono-Regular.ttf".to_owned(), true, true), "the built-in, slashed");
+
+    // The picker lists the installed fonts; a click saves the family.
+    let ctx = r.h.ctx.clone();
+    r.h.state_mut().run(&ctx, csm_ui::Action::OpenSettings);
+    r.until("the page", |r| r.has("Settings: Appearance"));
+    r.h.get_by_label("Settings: Appearance").click();
+    r.until("the font list", |r| r.h.state().ui.settings.fonts.get("families").is_some() && r.has("Terminal font: JetBrains Mono (built-in)"));
+    r.h.get_by_label("Terminal font: JetBrains Mono (built-in)").click();
+    r.until("the drop-down", |r| r.has("Consolas"));
+    r.h.get_by_label("Consolas").click();
+    r.until("the engine's setting", |r| r.engine.call(Caller::Ui, "settings_get", json!({"key": "TerminalFontFamily"})).unwrap().data["value"] == "Consolas");
+    r.until("Consolas drawn", |r| drawn_face(r).0 == "Consolas");
+    assert_eq!(drawn_face(&r), ("Consolas".to_owned(), false, false), "a picked font is drawn as designed");
+
+    // An explicit choice wins over the font's default.
+    r.engine.call(Caller::Ui, "settings_set", json!({"key": "TerminalSlashedZero", "value": true})).unwrap();
+    r.until("the slash", |r| drawn_face(r).2);
+
+    // Set by an MCP client: the UI follows the event. "" is the built-in font again.
+    let mcp = Caller::External { client: "an-agent".into(), session_id: None };
+    r.engine.call(mcp, "settings_set", json!({"key": "TerminalFontFamily", "value": ""})).unwrap();
+    r.until("the built-in again", |r| drawn_face(r).1);
+    r.engine.call(Caller::Ui, "settings_set", json!({"key": "TerminalSlashedZero", "value": false})).unwrap();
+    r.until("no slash, as chosen", |r| !drawn_face(r).2);
+    r.engine.call(Caller::Ui, "settings_set", json!({"key": "TerminalSlashedZero", "value": null})).unwrap();
+    r.until("automatic: slashed for the built-in", |r| drawn_face(r).2);
+}
+
+/// A family that is not installed here (a backup from another computer, a remote window onto an
+/// office with other fonts) falls back to the built-in font with a notice, never silently.
+#[test]
+fn a_family_that_is_not_installed_falls_back_with_a_notice() {
+    let mut r = rig(true);
+    r.until("the first frames", |r| r.has("No sessions yet"));
+    r.h.state_mut().prefs.terminal_font_family = "No Such Font Family 7f3a".into();
+    r.until("the notice", |r| r.toast_contains("“No Such Font Family 7f3a” could not be used"));
+    assert!(r.toast_contains("using the built-in font"));
+    assert!(drawn_face(&r).1, "the built-in font is drawn");
+}
+
+/// The one-time "Star on GitHub" card: shown by the engine after a week of use (a saving run),
+/// answered on the card; Star opens the repository through `open_url`'s opener.
+#[test]
+fn the_star_card_shows_after_a_week_and_star_opens_the_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state.json");
+    let opened: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let log = opened.clone();
+    let today = csm_core::star_nudge::day_of(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64);
+    let mut r = rig_tweaked(true, Duration::from_millis(1200), move |o, app| {
+        o.save_path = Some(state);
+        o.url_opener = Arc::new(move |u| log.lock().unwrap().push(u));
+        app.star_nudge = csm_core::star_nudge::StarNudge { days_used: 6, last_day: Some(today - 1), ..Default::default() };
+    });
+    r.until("the star card", |r| r.has(csm_ui::screens::overlays::STAR_NUDGE_TITLE));
+    r.h.get_by_label("Star on GitHub").click();
+    r.until("the card gone", |r| !r.has(csm_ui::screens::overlays::STAR_NUDGE_TITLE));
+    assert_eq!(*opened.lock().unwrap(), vec![csm_core::star_nudge::REPO_URL.to_owned()]);
+}
+
+#[test]
+fn the_star_card_never_shows_in_a_run_that_does_not_save() {
+    let mut r = rig_tweaked(true, Duration::from_millis(1200), |_, app| {
+        app.star_nudge = csm_core::star_nudge::StarNudge { days_used: 30, ..Default::default() };
+    });
+    r.until("the first frames", |r| r.has("No sessions yet"));
+    assert!(!r.has(csm_ui::screens::overlays::STAR_NUDGE_TITLE));
 }

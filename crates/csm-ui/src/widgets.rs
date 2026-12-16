@@ -36,6 +36,60 @@ pub fn paint_text(ui: &Ui, pos: egui::Pos2, align: Align2, s: &str, font: FontId
     rect
 }
 
+/// Where [`fit_text`] cuts a text that does not fit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Elide {
+    /// `feature/long-bran…`: names, where the start tells them apart.
+    End,
+    /// `C:\GitHub\…\src\facets.ts`: paths, whose start (a drive, a root) and end (the file
+    /// itself) both matter.
+    Middle,
+}
+
+/// `s` cut in the middle with `…` until `fits` accepts it: the start (a drive, a root) and the end
+/// (the folder itself) are what tell paths apart. Pure over `fits`, so it tests without a UI.
+pub fn middle_fit(s: &str, fits: impl Fn(&str) -> bool) -> String {
+    if fits(s) {
+        return s.to_string();
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let n = chars.len();
+    let build = |keep: usize| -> String {
+        let head = keep / 3;
+        let tail = keep - head;
+        let h: String = chars.iter().take(head).collect();
+        let t: String = chars.iter().skip(n.saturating_sub(tail)).collect();
+        format!("{h}…{t}")
+    };
+    let (mut lo, mut hi) = (0usize, n);
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if fits(&build(mid)) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    build(lo)
+}
+
+/// One line of text, never wider than `max_w`: when it does not fit it is cut (at the end or in
+/// the middle, see [`Elide`]) with `…`, and the whole text is its tooltip. Screen readers get the
+/// whole text either way.
+pub fn fit_text(ui: &mut Ui, s: &str, font: FontId, color: Color32, max_w: f32, elide: Elide) -> Response {
+    let max_w = max_w.max(0.0);
+    let fits = text_width(ui, s, font.clone()) <= max_w;
+    let shown = if fits || elide == Elide::End { s.to_string() } else { middle_fit(s, |c| text_width(ui, c, font.clone()) <= max_w) };
+    let mut job = egui::text::LayoutJob::simple_singleline(shown, font, color);
+    // The middle cut already fits; this cuts the end (and anything still too wide).
+    job.wrap = egui::text::TextWrapping::truncate_at_width(max_w.max(1.0));
+    let galley = ui.ctx().fonts_mut(|f| f.layout_job(job));
+    let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x.min(max_w), galley.size().y), Sense::hover());
+    ui.painter().galley(rect.min, galley, color);
+    info(&resp, WidgetType::Label, s);
+    if fits { resp } else { resp.on_hover_text(s) }
+}
+
 /// Which way a 3D edge faces (`borders = "bevel"`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Edge {
@@ -98,9 +152,10 @@ impl Panel {
 /// A square icon button (`.ibtn`): transparent until hovered; `on` gets the accent treatment.
 pub fn icon_button(ui: &mut Ui, name: &str, side: f32, on: bool, tooltip: &str) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
-    paint_icon_button(ui, rect, &resp, name, on, None);
-    info(&resp, WidgetType::Button, tooltip);
-    resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tooltip)
+    paint_icon_button(ui, rect, &resp, name, None, on, None);
+    let tooltip = crate::keys::os_label(tooltip);
+    info(&resp, WidgetType::Button, &tooltip);
+    resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tooltip.into_owned())
 }
 
 /// What the Remote Control mark says (its tooltip and its name for screen readers and tests).
@@ -131,12 +186,41 @@ pub fn icon_button_at(ui: &mut Ui, rect: Rect, id: egui::Id, name: &str, on: boo
 /// [`icon_button_at`] with the icon in `fg` while the button is idle (the title bar's own text colour).
 pub fn icon_button_at_in(ui: &mut Ui, rect: Rect, id: egui::Id, name: &str, on: bool, tooltip: &str, fg: Option<Color32>) -> Response {
     let resp = ui.interact(rect, id, Sense::click());
-    paint_icon_button(ui, rect, &resp, name, on, fg);
-    info(&resp, WidgetType::Button, tooltip);
-    resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tooltip)
+    paint_icon_button(ui, rect, &resp, name, None, on, fg);
+    let tooltip = crate::keys::os_label(tooltip);
+    info(&resp, WidgetType::Button, &tooltip);
+    resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tooltip.into_owned())
 }
 
-fn paint_icon_button(ui: &Ui, rect: Rect, resp: &Response, name: &str, on: bool, idle_fg: Option<Color32>) {
+/// [`icon_button_at`] showing a picture (a program's own icon, in its own colours) when there is
+/// one, else the icon `name`.
+pub fn image_button_at(ui: &mut Ui, rect: Rect, id: egui::Id, image: Option<&egui::TextureHandle>, name: &str, tooltip: &str) -> Response {
+    let resp = ui.interact(rect, id, Sense::click());
+    paint_icon_button(ui, rect, &resp, name, image, false, None);
+    let tooltip = crate::keys::os_label(tooltip);
+    info(&resp, WidgetType::Button, &tooltip);
+    resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tooltip.into_owned())
+}
+
+/// How big [`image_button_at`] draws its picture (a little bigger than a line icon: program
+/// icons carry their own padding). `small` is a button narrower than `size::CONTROL`.
+pub fn picture_side(small: bool) -> f32 {
+    if small { icon::XL } else { icon::XXL }
+}
+
+/// A button's glyph: the picture (untinted, at its side), or the icon `name` tinted `fg`.
+fn paint_glyph(ui: &Ui, rect: Rect, name: &str, image: Option<(&egui::TextureHandle, f32)>, size: f32, fg: Color32) {
+    match image {
+        Some((tex, side)) => {
+            let r = Rect::from_center_size(rect.center(), Vec2::splat(side));
+            // Untinted: the program's own colours.
+            egui::Image::from_texture(egui::load::SizedTexture::from_handle(tex)).paint_at(ui, r);
+        }
+        None => icons::paint(ui, rect, name, size, fg),
+    }
+}
+
+fn paint_icon_button(ui: &Ui, rect: Rect, resp: &Response, name: &str, image: Option<&egui::TextureHandle>, on: bool, idle_fg: Option<Color32>) {
     let t = Tokens::get(ui.ctx());
     let small = rect.width() < size::CONTROL;
     let r = CornerRadius::same(if small { radius::sm() } else { radius::md() });
@@ -150,7 +234,7 @@ fn paint_icon_button(ui: &Ui, rect: Rect, resp: &Response, name: &str, on: bool,
         let nudge = if sunk { vec2(size::HAIRLINE, size::HAIRLINE) } else { Vec2::ZERO };
         let sz = if small { icon::MD } else { icon::XL };
         let fg = if sunk || resp.hovered() { t.fg } else { idle_fg.unwrap_or(t.muted) };
-        icons::paint(ui, rect.translate(nudge), name, sz, fg);
+        paint_glyph(ui, rect.translate(nudge), name, image.map(|i| (i, picture_side(small))), sz, fg);
         if resp.has_focus() {
             focus_ring(ui, rect, 0);
         }
@@ -165,7 +249,7 @@ fn paint_icon_button(ui: &Ui, rect: Rect, resp: &Response, name: &str, on: bool,
     };
     ui.painter().rect_filled(rect, r, bg);
     let sz = if small { icon::MD } else { icon::XL };
-    icons::paint(ui, rect, name, sz, fg);
+    paint_glyph(ui, rect, name, image.map(|i| (i, picture_side(small))), sz, fg);
     if resp.has_focus() {
         focus_ring(ui, rect, if small { radius::sm() } else { radius::md() });
     }
@@ -247,7 +331,7 @@ pub fn button(ui: &mut Ui, kind: ButtonKind, icon_name: Option<&str>, label: &st
 
 /// Width of a key cap.
 pub fn kbd_width(ui: &Ui, s: &str) -> f32 {
-    text_width(ui, s, crate::theme::mono(text::TINY)) + space::SM + space::XXS
+    text_width(ui, &crate::keys::os_label(s), crate::theme::mono(text::TINY)) + space::SM + space::XXS
 }
 
 /// Paints a key cap (`.kbd`) in `rect`.
@@ -256,7 +340,7 @@ pub fn paint_kbd(ui: &Ui, rect: Rect, s: &str) {
     let p = ui.painter();
     p.rect(rect, CornerRadius::same(radius::sm()), t.field, Stroke::new(size::HAIRLINE, t.surface1), StrokeKind::Inside);
     p.hline(rect.x_range().shrink(space::XXS), rect.max.y - size::HAIRLINE, Stroke::new(size::HAIRLINE, t.surface1));
-    p.text(rect.center(), Align2::CENTER_CENTER, s, crate::theme::mono(text::TINY), t.muted);
+    p.text(rect.center(), Align2::CENTER_CENTER, crate::keys::os_label(s), crate::theme::mono(text::TINY), t.muted);
 }
 
 /// A key cap that takes layout space.
@@ -509,7 +593,8 @@ pub fn toggle(ui: &mut Ui, on: bool, label: &str, hint: Option<&str>) -> Respons
     let w = ui.available_width();
     // The explanation wraps under the label, inside the clickable row.
     let hint_galley = hint.map(|h| {
-        let job = egui::text::LayoutJob::simple(h.to_string(), crate::theme::regular(text::CAPTION), t.muted, w - size::SWITCH[0] - space::LG);
+        let h = crate::keys::os_label(h).into_owned();
+        let job = egui::text::LayoutJob::simple(h, crate::theme::regular(text::CAPTION), t.muted, w - size::SWITCH[0] - space::LG);
         ui.ctx().fonts_mut(|f| f.layout_job(job))
     });
     let hint_h = hint_galley.as_ref().map_or(0.0, |g| g.size().y + space::XS);

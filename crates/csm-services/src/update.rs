@@ -13,7 +13,7 @@ use csm_core::update::MAX_BODY_BYTES;
 pub const TIMEOUT: Duration = Duration::from_secs(10);
 
 /// GETs `url` (an `https://api.github.com` URL from `csm_core::update::Feed`) and returns the
-/// body. A 404 (no release published yet) is an empty list; another status is an error.
+/// body. A status other than 2xx (a 404: no release published yet) is an error.
 pub fn fetch(url: &str, current_version: &str) -> Result<String, String> {
     if !url.starts_with("https://api.github.com/") {
         return Err(format!("not a GitHub API address: {url}"));
@@ -33,8 +33,10 @@ pub fn fetch(url: &str, current_version: &str) -> Result<String, String> {
         .call()
         .map_err(|e| format!("could not reach GitHub: {e}"))?;
     let status = resp.status().as_u16();
+    // No release published (or the repository moved): nothing to compare with, so the check
+    // could not tell. Never "up to date".
     if status == 404 {
-        return Ok("[]".into());
+        return Err("GitHub has no published release to compare with (404)".into());
     }
     if !(200..300).contains(&status) {
         return Err(format!("GitHub answered {status}"));

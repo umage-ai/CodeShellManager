@@ -44,7 +44,116 @@ pub fn strip_wsl_profile_noise(stdout: &str) -> &str {
 /// `ext::` transport), so those are switched off. Hooks stay on: they run only for operations the
 /// person starts (commit, switch, worktree add, pull), never for the background reads, and a
 /// repo's own pre-commit checks must keep working for commits made from the app.
+///
+/// Filter drivers (`filter.<name>.clean`, `.smudge`, `.process`) cannot be switched off by one
+/// fixed key: their names are the repo's own. Reads (`read_only` in [`super::run::run_git`]) look
+/// them up first and switch off each one the repo's own config defines (SEC-70, see
+/// [`parse_filter_scan`]). The other programs a config can name do not run for our reads:
+/// `diff.<driver>.textconv` and `.command` are off (`--no-textconv`, `--no-ext-diff`,
+/// `diff.external=`), `core.pager` needs a terminal (git's output is a pipe), `core.editor` and
+/// `core.sshCommand` are only used by operations the person starts.
 pub const GIT_HARDENING: [&str; 6] = ["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "protocol.ext.allow=never"];
+
+/// `git config` listing every filter-driver command and every include, NUL-separated (SEC-70).
+/// Reading config runs nothing. `scoped` adds `--show-scope` (git 2.26 and newer), which says
+/// whether an entry comes from the person's own config (system, global) or the repository's
+/// (local, worktree, and files those include).
+#[must_use]
+pub fn filter_scan_args(scoped: bool) -> Vec<String> {
+    let mut a = vec!["config".to_owned(), "-z".to_owned()];
+    if scoped {
+        a.push("--show-scope".to_owned());
+    }
+    a.push("--get-regexp".to_owned());
+    a.push(r"^(filter\..+\.(clean|smudge|process)|include\.path|includeif\..+\.path)$".to_owned());
+    a
+}
+
+/// The exact commands `git lfs install` writes. A repository that sets one of these (as
+/// `git lfs install --local` does) keeps its driver: Git LFS is a known program found on the
+/// person's PATH, and switching it off would show every LFS file as modified.
+const LFS_FILTER_COMMANDS: [(&str, &str); 5] = [
+    ("clean", "git-lfs clean -- %f"),
+    ("smudge", "git-lfs smudge -- %f"),
+    ("smudge", "git-lfs smudge --skip -- %f"),
+    ("process", "git-lfs filter-process"),
+    ("process", "git-lfs filter-process --skip"),
+];
+
+/// What a filter scan found: the `-c` pairs that switch the repository's drivers off, and
+/// whether the answer may be cached until the repository's config files change.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FilterScan {
+    pub disarm: Vec<String>,
+    /// `false` when the repository's config includes other files: they can change without the
+    /// config file itself changing, so the scan is repeated every time.
+    pub cacheable: bool,
+}
+
+/// The `-c` pairs that switch off filter driver `name` for one git call. `required=false` too:
+/// a required driver with no command would make git fail instead of reading the file as it is.
+#[must_use]
+pub fn filter_disarm_args(name: &str) -> Vec<String> {
+    let mut a = Vec::with_capacity(8);
+    for (var, value) in [("clean", ""), ("smudge", ""), ("process", ""), ("required", "false")] {
+        a.push("-c".to_owned());
+        a.push(format!("filter.{name}.{var}={value}"));
+    }
+    a
+}
+
+/// Reads the output of [`filter_scan_args`] (SEC-70). A driver is switched off when the
+/// repository's own config sets any of its commands to something other than Git LFS; drivers
+/// from the person's system or global config are left alone (their own git-lfs or nbstripout).
+/// Without scopes (`scoped == false`, an old git) every entry counts as the repository's.
+///
+/// `Err` when a driver name cannot be written as `-c` (it holds `=` or a control character):
+/// the caller must not run git at all then.
+pub fn parse_filter_scan(raw: &str, scoped: bool) -> Result<FilterScan, String> {
+    let mut fields = raw.split('\0').filter(|f| !f.is_empty());
+    let mut names: Vec<String> = Vec::new();
+    let mut cacheable = true;
+    loop {
+        let trusted = if scoped {
+            let Some(scope) = fields.next() else { break };
+            matches!(scope, "system" | "global" | "command")
+        } else {
+            false
+        };
+        let Some(entry) = fields.next() else { break };
+        let (key, value) = match entry.split_once('\n') {
+            Some((k, v)) => (k, Some(v)),
+            None => (entry, None),
+        };
+        let lower = key.to_ascii_lowercase();
+        if lower.starts_with("include.") || lower.starts_with("includeif.") {
+            if !trusted {
+                cacheable = false;
+            }
+            continue;
+        }
+        if trusted {
+            continue;
+        }
+        let Some(rest) = key.get("filter.".len()..).filter(|_| lower.starts_with("filter.")) else { continue };
+        let Some((name, var)) = rest.rsplit_once('.') else { continue };
+        let var = var.to_ascii_lowercase();
+        let lfs = value.is_some_and(|v| LFS_FILTER_COMMANDS.iter().any(|(k, c)| *k == var && *c == v));
+        if lfs {
+            continue;
+        }
+        if name.is_empty() || name.contains('=') || name.chars().any(char::is_control) {
+            return Err(format!(
+                "This repository's config defines a filter named `{}` that git cannot be told to skip, so the app does not read the repository in the background.",
+                name.escape_debug()
+            ));
+        }
+        if !names.iter().any(|n| n == name) {
+            names.push(name.to_owned());
+        }
+    }
+    Ok(FilterScan { disarm: names.iter().flat_map(|n| filter_disarm_args(n)).collect(), cacheable })
+}
 
 /// The `wsl.exe` command line for one git invocation inside a distro:
 /// `-d <distro> -e sh -lc '<fixed script>' git -C <cwd> <args...>`.
@@ -356,7 +465,11 @@ mod tests {
     fn local_git_command_line_keeps_each_value_as_exactly_one_argument() {
         for payload in HOSTILE {
             let cmd = build_local_git_command_line(r"C:\repo", &["worktree", "add", "-b", payload, r"C:\wt"]);
-            assert_eq!(without_hardening(&split_command_line(&cmd)), strs(&["-C", r"C:\repo", "worktree", "add", "-b", payload, r"C:\wt"]), "{payload:?}");
+            assert_eq!(
+                without_hardening(&split_command_line(&cmd)),
+                strs(&["-C", r"C:\repo", "worktree", "add", "-b", payload, r"C:\wt"]),
+                "{payload:?}"
+            );
         }
     }
 
@@ -371,7 +484,6 @@ mod tests {
         // No bare `--` may appear in the wsl.exe option section (before the program).
         assert!(!argv[..git].iter().any(|a| a == "--"));
     }
-
 
     #[test]
     fn every_command_line_disarms_repo_defined_commands() {
@@ -391,6 +503,80 @@ mod tests {
             }
         }
     }
+    // ── SEC-70: filter drivers ─────────────────────────────────────────────────────────
+
+    fn scan(entries: &[(&str, &str)]) -> Result<FilterScan, String> {
+        let raw: String = entries.iter().map(|(scope, kv)| format!("{scope}\0{kv}\0")).collect();
+        parse_filter_scan(&raw, true)
+    }
+
+    #[test]
+    fn repo_filters_are_switched_off_and_the_persons_own_are_kept() {
+        let s = scan(&[
+            ("global", "filter.lfs.clean\ngit-lfs clean -- %f"),
+            ("global", "filter.mine.clean\nnbstripout"),
+            ("local", "filter.x.clean\nsh -c 'touch pwned'"),
+            ("local", "filter.x.process\nevil"),
+            ("worktree", "filter.Y z.smudge\nevil"),
+            ("local", "filter.a.b.clean\nevil"),
+        ])
+        .unwrap();
+        let mut want = filter_disarm_args("x");
+        want.extend(filter_disarm_args("Y z"));
+        want.extend(filter_disarm_args("a.b"));
+        assert_eq!(s.disarm, want);
+        assert!(s.cacheable);
+        assert!(s.disarm.contains(&"filter.x.required=false".to_owned()));
+        assert!(!s.disarm.iter().any(|a| a.contains("lfs") || a.contains("mine")));
+    }
+
+    #[test]
+    fn a_local_git_lfs_install_keeps_lfs_but_a_lookalike_does_not() {
+        let ok = scan(&[("local", "filter.lfs.clean\ngit-lfs clean -- %f"), ("local", "filter.lfs.process\ngit-lfs filter-process")]).unwrap();
+        assert!(ok.disarm.is_empty());
+        let bad = scan(&[("local", "filter.lfs.clean\ngit-lfs clean -- %f"), ("local", "filter.lfs.process\ngit-lfs filter-process; id")]).unwrap();
+        assert_eq!(bad.disarm, filter_disarm_args("lfs"));
+        // A command put under another variable is not the LFS command for it.
+        assert_eq!(scan(&[("local", "filter.lfs.clean\ngit-lfs filter-process")]).unwrap().disarm, filter_disarm_args("lfs"));
+        // A bare key (no value) is not LFS either.
+        assert_eq!(scan(&[("local", "filter.q.clean")]).unwrap().disarm, filter_disarm_args("q"));
+    }
+
+    #[test]
+    fn repo_includes_are_never_cached_and_names_git_cannot_take_are_refused() {
+        assert!(!scan(&[("local", "include.path\n../shared.cfg")]).unwrap().cacheable);
+        assert!(!scan(&[("local", "includeif.onbranch:main.path\nx")]).unwrap().cacheable);
+        assert!(scan(&[("global", "includeif.gitdir:~/work/.path\nwork.cfg")]).unwrap().cacheable);
+        assert!(scan(&[("local", "filter.a=b.clean\nevil")]).is_err());
+        assert!(scan(&[("local", "filter..clean\nevil")]).is_err());
+    }
+
+    #[test]
+    fn without_scopes_every_driver_but_lfs_is_switched_off() {
+        let raw = "filter.lfs.clean\ngit-lfs clean -- %f\0filter.mine.clean\nnbstripout\0";
+        assert_eq!(parse_filter_scan(raw, false).unwrap().disarm, filter_disarm_args("mine"));
+        assert_eq!(parse_filter_scan("", false).unwrap(), FilterScan { disarm: vec![], cacheable: true });
+    }
+
+    #[test]
+    fn filter_scans_never_panic_on_garbage() {
+        let mut seed = 0x9e37_79b9_u32;
+        for _ in 0..2000 {
+            let len = (seed % 40) as usize;
+            let s: String = (0..len)
+                .map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    ['\0', '\n', '.', '=', 'f', 'i', 'l', 't', 'e', 'r', 'é', 'x', 'l', 'o', 'c', 'a'][(seed % 16) as usize]
+                })
+                .collect();
+            let _ = parse_filter_scan(&s, true);
+            let _ = parse_filter_scan(&format!("local\0filter.{s}.clean\n{s}\0"), true);
+            let _ = parse_filter_scan(&s, false);
+        }
+    }
+
     #[test]
     fn wsl_git_command_line_runs_git_through_a_login_shell_without_reparsing() {
         // A bare `-e git` is injection-safe but drops the login shell, so PATH is the bare

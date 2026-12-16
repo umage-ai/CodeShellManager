@@ -77,6 +77,20 @@ pub enum Event {
         key: String,
         value: Value,
     },
+    /// The UI should open the New session dialog, with this folder filled in when there is one
+    /// (`session_new_dialog`: Explorer's "Open in CodeShellManager"). The dialog only shows; the
+    /// person starts the session.
+    /// `command`, when given, is filled into the dialog's command row (a screen button's
+    /// `session_new_dialog` with `command`); it is not run until the person starts the session.
+    NewSessionRequested {
+        folder: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
+        /// Who filled `command` in when it was not the app (`a csm command`); the dialog says so
+        /// and does not start it on a bare Enter at once. `None` from the app itself.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        filled_by: Option<String>,
+    },
 }
 
 /// Fan-out to any number of subscribers; a dropped receiver is pruned on the next emit.

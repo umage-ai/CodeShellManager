@@ -361,7 +361,7 @@ fn empty_scope(ui: &mut Ui, model: &UiModel, scope: &Scope) {
     };
     ui.horizontal(|ui| {
         ui.add_space(space::XS + space::XXS);
-        ui.add(egui::Label::new(egui::RichText::new(msg).color(t.muted).size(text::CAPTION)).wrap());
+        ui.add(egui::Label::new(egui::RichText::new(crate::keys::os_label(msg)).color(t.muted).size(text::CAPTION)).wrap());
     });
 }
 
@@ -559,10 +559,67 @@ pub fn nest<'a>(ss: &[&'a SessionView]) -> Vec<SideItem<'a>> {
     out
 }
 
+/// One of [`nest`]'s items by position in the section's list, so it can be kept across frames.
+#[derive(Clone)]
+enum Nested {
+    Session { at: usize, nested: bool },
+    Repo { name: String, count: usize },
+}
+
+/// [`nest`] for a section, kept while the model and the section's sessions are the same (it builds
+/// several maps over the list; most frames change nothing).
+fn nest_kept<'a>(ctx: &egui::Context, model: &std::sync::Arc<UiModel>, ss: &[&'a SessionView]) -> Vec<SideItem<'a>> {
+    use std::hash::{Hash, Hasher};
+    // One entry for the sidebar: the model it was made for and each section's items by the hash
+    // of its session ids. A new model starts it over, so it never outgrows one model's sections.
+    type Kept = (std::sync::Weak<UiModel>, std::collections::HashMap<u64, std::sync::Arc<[Nested]>>);
+    let key = Id::new("sidebar-nest");
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for s in ss {
+        s.id.hash(&mut h);
+    }
+    let section = h.finish();
+    let back = |items: &[Nested]| -> Option<Vec<SideItem<'a>>> {
+        items
+            .iter()
+            .map(|n| match n {
+                Nested::Session { at, nested } => ss.get(*at).map(|s| SideItem::Session { s, nested: *nested }),
+                Nested::Repo { name, count } => Some(SideItem::Repo { name: name.clone(), count: *count }),
+            })
+            .collect()
+    };
+    let weak = std::sync::Arc::downgrade(model);
+    let kept: Option<std::sync::Arc<[Nested]>> =
+        ctx.data(|d| d.get_temp::<Kept>(key).filter(|(m, _)| std::sync::Weak::ptr_eq(m, &weak)).and_then(|(_, map)| map.get(&section).cloned()));
+    if let Some(out) = kept.as_deref().and_then(back) {
+        return out;
+    }
+    let out = nest(ss);
+    let at: std::collections::HashMap<*const SessionView, usize> = ss.iter().enumerate().map(|(i, s)| (*s as *const SessionView, i)).collect();
+    let items: Option<std::sync::Arc<[Nested]>> = out
+        .iter()
+        .map(|i| match i {
+            SideItem::Session { s, nested } => at.get(&(*s as *const SessionView)).map(|&at| Nested::Session { at, nested: *nested }),
+            SideItem::Repo { name, count } => Some(Nested::Repo { name: name.clone(), count: *count }),
+        })
+        .collect();
+    if let Some(items) = items {
+        ctx.data_mut(|d| {
+            let k = d.get_temp_mut_or_default::<Kept>(key);
+            if !std::sync::Weak::ptr_eq(&k.0, &weak) {
+                *k = (weak, std::collections::HashMap::new());
+            }
+            k.1.insert(section, items);
+        });
+    }
+    out
+}
+
 /// A section's rows: sessions (worktrees nested) and the light repo headers, each recorded for
 /// the drop resolver.
 fn section_rows(ui: &mut Ui, app: &mut CsmApp, ss: &[&SessionView], rows: &mut Vec<SidebarRow>, actions: &mut Vec<Action>) {
-    for item in nest(ss) {
+    let model = app.model.clone();
+    for item in nest_kept(ui.ctx(), &model, ss) {
         match item {
             SideItem::Session { s, nested } => {
                 let r = row_at(ui, app, s, nested, actions);
@@ -725,6 +782,11 @@ fn inbox_row(ui: &mut Ui, model: &UiModel, s: &SessionView, order: &[Id], action
     }
 }
 
+/// The first of `long` and `short` that `fits`, or nothing. Pure.
+fn count_text(long: &str, short: &str, fits: impl Fn(&str) -> bool) -> Option<String> {
+    [long, short].into_iter().find(|s| fits(s)).map(str::to_string)
+}
+
 fn section_header(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     let t = Tokens::get(ui.ctx());
     let model = app.model.clone();
@@ -798,13 +860,19 @@ fn section_header(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     if model.group_mode != GroupMode::Rail {
         let live = model.sessions.iter().filter(|s| s.status.is_live()).count();
         let asleep = model.sessions.len() - live;
-        ui.painter().text(
-            pos2(seg.min.x - space::SM, cy),
-            Align2::RIGHT_CENTER,
-            format!("{live} live · {asleep} asleep"),
-            theme::mono(text::MONO_SM),
-            t.muted,
-        );
+        // Between the sort button and the view switch: the long count, the short one, or none
+        // (never under the buttons); the whole count is the tooltip when it is shortened.
+        let full = format!("{live} live · {asleep} asleep");
+        let room = seg.min.x - space::SM - (sr.max.x + space::SM);
+        let font = theme::mono(text::MONO_SM);
+        if let Some(shown) = count_text(&full, &format!("{live} · {asleep}"), |s| widgets::text_width(ui, s, font.clone()) <= room) {
+            let r = ui.painter().text(pos2(seg.min.x - space::SM, cy), Align2::RIGHT_CENTER, &shown, font, t.muted);
+            let resp = ui.interact(r, Id::new("sessions-count"), Sense::hover());
+            named(&resp, WidgetType::Label, full.clone());
+            if shown != full {
+                resp.on_hover_text(full);
+            }
+        }
     }
     ui.add_space(space::XXS);
 }
@@ -823,22 +891,15 @@ fn scope_header(ui: &mut Ui, app: &mut CsmApp, scope: &Scope, actions: &mut Vec<
         inline_field(ui, app, fr, "Rename group", "Group name", actions);
     } else {
         let name = model.scope_name(scope);
-        let nr = widgets::paint_text(
-            ui,
-            pos2(rect.min.x + space::XS + space::XXS, cy),
-            Align2::LEFT_CENTER,
-            &name,
-            semibold(text::BODY),
-            t.fg,
-            rect.width() - size::CONTROL_SM - space::XXL * 2.0,
-        );
-        ui.painter().text(
-            pos2(nr.max.x + space::XS + space::XXS, cy),
-            Align2::LEFT_CENTER,
-            format!("{live}/{}", ss.len()),
-            theme::mono(text::MONO_SM),
-            t.faint,
-        );
+        // The name and its count end before the group's ⋯ button.
+        let limit = rect.max.x - space::XS - if matches!(scope, Scope::Group(_)) { size::CONTROL_SM + space::XXS } else { 0.0 };
+        let count = format!("{live}/{}", ss.len());
+        let count_font = theme::mono(text::MONO_SM);
+        let gap = space::XS + space::XXS;
+        let name_x = rect.min.x + gap;
+        let name_w = (limit - widgets::text_width(ui, &count, count_font.clone()) - gap - name_x).max(0.0);
+        let nr = widgets::paint_text(ui, pos2(name_x, cy), Align2::LEFT_CENTER, &name, semibold(text::BODY), t.fg, name_w);
+        widgets::paint_text(ui, pos2(nr.max.x + gap, cy), Align2::LEFT_CENTER, &count, count_font, t.faint, (limit - nr.max.x - gap).max(0.0));
         if let Scope::Group(g) = scope {
             // Double-click the name to rename it in place.
             let hr = ui.interact(nr, Id::new(("scope-name", g.clone())), Sense::click());
@@ -906,41 +967,56 @@ fn headers_view(ui: &mut Ui, app: &mut CsmApp, rows: &mut Vec<SidebarRow>, actio
         let ch = Rect::from_min_size(pos2(rect.min.x + space::XXS, cy - icon::MD / 2.0), Vec2::splat(icon::MD));
         icons::paint(ui, ch, if collapsed { "chevR" } else { "chevD" }, icon::MD, t.fg2);
         let renaming = matches!(&scope, Scope::Group(g) if inline_is(app, &InlineTarget::Group(g.clone())));
+        let torn = model.group(&gid).is_some_and(|g| g.torn_off);
+        let torn_label = "Window 2";
+        let torn_w = widgets::text_width(ui, torn_label, theme::medium(text::TINY)) + icon::XS + space::SM + space::XS;
+        // What the right end shows (the window pill, or the layout icon of a group): the name and
+        // count end before it.
+        let right_w = if torn {
+            torn_w
+        } else if matches!(scope, Scope::Group(_)) {
+            icon::SM
+        } else {
+            0.0
+        };
+        let limit = rect.max.x - space::XS - right_w - space::XS;
+        let live = ss.iter().filter(|s| s.status.is_live()).count();
+        let count = format!("{live}/{}", ss.len());
+        let count_font = theme::mono(text::MONO_SM);
+        let count_w = widgets::text_width(ui, &count, count_font.clone()) + space::XS + space::XXS;
+        let name_x = ch.max.x + space::XS + space::XXS;
         let nr = if renaming {
             let fr = Rect::from_min_max(pos2(ch.max.x + space::XS, rect.min.y + space::XXS), pos2(rect.max.x - space::XL, rect.max.y - space::XXS));
             inline_field(ui, app, fr, "Rename group", "Group name", actions);
             fr
         } else {
-            widgets::paint_text(
-                ui,
-                pos2(ch.max.x + space::XS + space::XXS, cy),
-                Align2::LEFT_CENTER,
-                &name,
-                semibold(text::SMALL),
-                t.fg2,
-                rect.width() - space::XXL * 3.0,
-            )
+            let name_w = (limit - count_w - name_x).max(0.0);
+            widgets::paint_text(ui, pos2(name_x, cy), Align2::LEFT_CENTER, &name, semibold(text::SMALL), t.fg2, name_w)
         };
-        let live = ss.iter().filter(|s| s.status.is_live()).count();
-        let cr = ui.painter().text(
+        let cr = widgets::paint_text(
+            ui,
             pos2(nr.max.x + space::XS + space::XXS, cy),
             Align2::LEFT_CENTER,
-            format!("{live}/{}", ss.len()),
-            theme::mono(text::MONO_SM),
+            &count,
+            count_font,
             t.faint,
+            (limit - nr.max.x - space::XS - space::XXS).max(0.0),
         );
         if collapsed {
-            // A collapsed group still shows the glyph of any session in it that needs you.
+            // A collapsed group still shows the glyph of any session in it that needs you, as
+            // many as fit before the right end.
             let mut x = cr.max.x + space::XS + space::XXS;
             for s in ss.iter().filter(|s| s.status.needs_you() || s.status.unseen()) {
+                if x + icon::XS > limit {
+                    break;
+                }
                 icons::paint_status(ui, Rect::from_min_size(pos2(x, cy - icon::XS / 2.0), Vec2::splat(icon::XS)), s.status, icon::XS);
                 x += icon::XS + space::XXS;
             }
         }
-        let torn = model.group(&gid).is_some_and(|g| g.torn_off);
         if torn {
-            let label = "Window 2";
-            let w = widgets::text_width(ui, label, theme::medium(text::TINY)) + icon::XS + space::SM + space::XS;
+            let label = torn_label;
+            let w = torn_w;
             let wr = Rect::from_min_size(pos2(rect.max.x - space::XS - w, cy - size::COUNT / 2.0), vec2(w, size::COUNT));
             ui.painter().rect_filled(wr, CornerRadius::same(radius::pill()), Tokens::tint(t.blue, alpha::SOFT));
             icons::paint(
@@ -1019,12 +1095,13 @@ fn row_at(ui: &mut Ui, app: &mut CsmApp, s: &SessionView, nested: bool, actions:
     let model = app.model.clone();
     let model = model.as_ref();
     let selected = model.active.as_deref() == Some(s.id.as_str());
-    let queued = model.restore.as_ref().is_some_and(|r| {
-        let live: Vec<&SessionView> = model.sessions.iter().filter(|x| x.status.is_live()).collect();
-        live.iter().position(|x| x.id == s.id).is_some_and(|i| i as u32 >= r.done)
-    });
+    // Waiting for its launch slot (the Claude stagger): the engine says when it starts.
+    let queued = s.is_waiting_to_start();
     let status = if queued { Status::Starting } else { s.status };
-    let h = if selected { size::ROW + space::LG + space::XXS } else { size::ROW };
+    // The active row, a reconnecting one ("Reconnecting… (attempt 2, next in 8 s)") and one
+    // waiting to start ("Starting in 12 s") have a second line with the status.
+    let two_line = selected || s.reconnect.is_some() || queued;
+    let h = if two_line { size::ROW + space::LG + space::XXS } else { size::ROW };
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
     let asleep = s.status == Status::Asleep;
     // Live rows drag (onto a rail tab, a group header, or between rows); sleeping ones don't.
@@ -1071,6 +1148,13 @@ fn row_at(ui: &mut Ui, app: &mut CsmApp, s: &SessionView, nested: bool, actions:
     if toggle {
         actions.push(Action::SelectToggle(s.id.clone()));
     }
+    // Scrolled out of the list: nothing to paint. The row keeps its id, its keys, its label for
+    // screen readers and its place for a drop (recorded by the caller from the rect).
+    if !ui.is_rect_visible(rect) && !inline_is(app, &InlineTarget::Session(s.id.clone())) {
+        resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, picked, format!("Session: {}", s.name)));
+        row_clicks(ui, app, s, &resp, rect, actions);
+        return resp;
+    }
     let indent = if nested { space::LG - space::XXS } else { 0.0 };
     let cy = rect.min.y + size::ROW / 2.0;
     let stripe = Rect::from_center_size(pos2(rect.min.x + space::SM + indent + size::STRIPE / 2.0, cy), vec2(size::STRIPE, icon::MD));
@@ -1079,6 +1163,10 @@ fn row_at(ui: &mut Ui, app: &mut CsmApp, s: &SessionView, nested: bool, actions:
     icons::paint_status(&child, Rect::from_min_size(pos2(gx, cy - icon::MD / 2.0), Vec2::splat(icon::MD)), status, icon::MD);
     if status == Status::Working {
         icons::request_spinner_repaint(&child);
+    }
+    if s.reconnect.as_ref().is_some_and(|r| r.next_at_ms.is_some()) || queued {
+        // The countdown moves once a second.
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
     }
     let mut right = gx - space::SM;
     // Claude Code Remote Control is on: a quiet phone mark (opens the session's claude.ai link).
@@ -1121,9 +1209,9 @@ fn row_at(ui: &mut Ui, app: &mut CsmApp, s: &SessionView, nested: bool, actions:
             kind_badge(&child, pos2(nr.max.x + space::XS, cy), b);
         }
     }
-    if selected {
+    if two_line {
         let y2 = rect.max.y - space::SM - space::XXS;
-        let label = if queued { "Queued".to_string() } else { s.status_text() };
+        let label = s.status_text();
         let lr =
             p.text(pos2(stripe.max.x + space::SM, y2), Align2::LEFT_CENTER, &label, theme::medium(text::CAPTION), icons::status_color(&t, status));
         // Claude subagents, unobtrusively: "3 agents" beside the status while any run.
@@ -1142,23 +1230,42 @@ fn row_at(ui: &mut Ui, app: &mut CsmApp, s: &SessionView, nested: bool, actions:
             rect.max.x - lr.max.x - space::SM,
         );
     }
-    let label = format!("Session: {}", s.name);
-    resp.widget_info(move || WidgetInfo::selected(WidgetType::Button, true, picked, label.clone()));
-    let tip = if asleep {
-        format!("{} · Asleep keeps the session, its group, notes and run commands. Click to wake.\nCtrl-click or Shift-click selects.", s.name)
+    resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, picked, format!("Session: {}", s.name)));
+    // The tooltip's text is built only while it shows (every row, every frame, it was not cheap).
+    let tip = || {
+        let tip = if asleep {
+            format!("{} · Asleep keeps the session, its group, notes and run commands. Click to wake.\nCtrl-click or Shift-click selects.", s.name)
+        } else {
+            format!(
+                "{} · {}\n{}\nDrag onto a group tab or header to move it; F2 renames. Ctrl-click or Shift-click selects.",
+                s.name,
+                s.status_text(),
+                s.folder
+            )
+        };
+        let tip = match chip.filter(|_| s.is_claude()) {
+            Some(c) => format!("{tip}\n{}", super::usage::chip_tooltip(c)),
+            None => tip,
+        };
+        crate::keys::os_label(&tip).into_owned()
+    };
+    let resp = if app.ui.drags.row.is_some() {
+        resp
     } else {
-        format!(
-            "{} · {}\n{}\nDrag onto a group tab or header to move it; F2 renames. Ctrl-click or Shift-click selects.",
-            s.name,
-            s.status_text(),
-            s.folder
-        )
+        // As `on_hover_text` lays it out, with the text made on demand.
+        resp.on_hover_ui(|ui| {
+            ui.set_max_width(ui.spacing().tooltip_width);
+            ui.add(egui::Label::new(tip()));
+        })
+        .on_hover_cursor(CursorIcon::PointingHand)
     };
-    let tip = match chip.filter(|_| s.is_claude()) {
-        Some(c) => format!("{tip}\n{}", super::usage::chip_tooltip(c)),
-        None => tip,
-    };
-    let resp = if app.ui.drags.row.is_some() { resp } else { resp.on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand) };
+    row_clicks(ui, app, s, &resp, rect, actions);
+    resp
+}
+
+/// A session row's clicks and Enter: focus it, or with Ctrl/Shift change the multi-selection;
+/// a right-click opens its menu.
+fn row_clicks(ui: &Ui, app: &mut CsmApp, s: &SessionView, resp: &egui::Response, rect: Rect, actions: &mut Vec<Action>) {
     if resp.clicked() {
         // Ctrl/Shift drive the multi-selection instead of focusing (C# MouseLeftButtonDown).
         // The modifiers the release carried (the frame's latest state may already be cleared).
@@ -1187,7 +1294,6 @@ fn row_at(ui: &mut Ui, app: &mut CsmApp, s: &SessionView, nested: bool, actions:
         let at = ui.ctx().pointer_latest_pos().unwrap_or(rect.right_top());
         actions.push(Action::OpenMenu(Menu::Row { session: s.id.clone(), at }));
     }
-    resp
 }
 
 /// The small `SSH` / `WSL` / command badge (`.kb`).
@@ -1204,6 +1310,14 @@ pub fn kind_badge(ui: &Ui, left_center: egui::Pos2, label: &str) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sessions_count_shortens_then_goes() {
+        let fits = |n: usize| move |s: &str| s.chars().count() <= n;
+        assert_eq!(count_text("2 live · 30 asleep", "2 · 30", fits(40)).as_deref(), Some("2 live · 30 asleep"));
+        assert_eq!(count_text("2 live · 30 asleep", "2 · 30", fits(10)).as_deref(), Some("2 · 30"));
+        assert_eq!(count_text("2 live · 30 asleep", "2 · 30", fits(3)), None);
+    }
 
     fn s(id: &str, parent: Option<&str>, worktree_of: Option<&str>, root: Option<&str>, status: Status) -> SessionView {
         SessionView {
@@ -1247,6 +1361,15 @@ mod tests {
         // Without the main checkout in the section (another group): a header instead.
         let refs: Vec<&SessionView> = all.iter().filter(|x| x.id != "main").collect();
         assert_eq!(shape(&nest(&refs)), ["[Repo (2)]", "  wt1", "  wt2", "other", "[Lib (2)]", "  x1", "  x2"]);
+
+        // Kept across frames for the same model: the same items, and a section's own list.
+        let ctx = egui::Context::default();
+        let model = std::sync::Arc::new(UiModel::default());
+        let full: Vec<&SessionView> = all.iter().collect();
+        for _ in 0..2 {
+            assert_eq!(shape(&nest_kept(&ctx, &model, &full)), shape(&nest(&full)));
+            assert_eq!(shape(&nest_kept(&ctx, &model, &refs)), ["[Repo (2)]", "  wt1", "  wt2", "other", "[Lib (2)]", "  x1", "  x2"]);
+        }
     }
 
     #[test]

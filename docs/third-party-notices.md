@@ -1,7 +1,8 @@
 # Third-party components and licences
 
 CodeShellManager itself is MIT-licensed ([LICENSE](../LICENSE)). It is built on open-source
-components, all under permissive licences. We never link or bundle copyleft code.
+components under permissive licences. The one exception is `option-ext` (MPL-2.0, file-level
+copyleft, used unmodified), which `deny.toml` allows for that crate only.
 
 ## Rust crates
 

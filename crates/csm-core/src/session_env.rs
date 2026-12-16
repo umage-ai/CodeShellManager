@@ -69,6 +69,19 @@ where
     out
 }
 
+/// The locale a session gets when the app has none. An app started from Finder or the Dock has
+/// no `LANG`, `LC_ALL` or `LC_CTYPE`, so shells and programs fall back to the C locale and
+/// print UTF-8 as `?` or escapes. On macOS, when none of the three is set (or all are empty),
+/// `LANG=en_US.UTF-8` is set; a locale the person has is never replaced. Elsewhere nothing: a
+/// Linux desktop session always sets one. `get` reads a variable of the current environment.
+pub fn locale_default(mac: bool, get: impl Fn(&str) -> Option<OsString>) -> Option<(OsString, Option<OsString>)> {
+    let set = |name: &str| get(name).is_some_and(|v| !v.is_empty());
+    (mac && !["LC_ALL", "LC_CTYPE", "LANG"].iter().any(|n| set(n))).then(|| ("LANG".into(), Some(DEFAULT_LANG.into())))
+}
+
+/// The `LANG` of [`locale_default`].
+pub const DEFAULT_LANG: &str = "en_US.UTF-8";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,6 +128,21 @@ mod tests {
                 ("CSM_ENV".into(), Some("1".into())),
             ]
         );
+    }
+
+    #[test]
+    fn a_mac_app_without_a_locale_gives_sessions_utf8() {
+        let none = |_: &str| None;
+        assert_eq!(locale_default(true, none), Some(("LANG".into(), Some(DEFAULT_LANG.into()))));
+        // Empty counts as unset.
+        assert!(locale_default(true, |_: &str| Some(OsString::new())).is_some());
+        // The person's own locale stays, whichever variable carries it.
+        for var in ["LANG", "LC_ALL", "LC_CTYPE"] {
+            let get = move |n: &str| (n == var).then(|| OsString::from("de_DE.UTF-8"));
+            assert_eq!(locale_default(true, get), None, "{var}");
+        }
+        // Not on Windows or Linux.
+        assert_eq!(locale_default(false, none), None);
     }
 
     #[test]

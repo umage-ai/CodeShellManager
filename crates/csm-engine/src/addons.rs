@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use csm_core::addons::{self as core, AddonKind, ParsedAddon, ProfileSpec, Problem, ProfileStatus, StatusRule};
+use csm_core::addons::{self as core, AddonKind, ParsedAddon, Problem, ProfileSpec, ProfileStatus, StatusRule};
 use csm_core::models::{RunCommandItem, RunMode, SlashCommand};
 use csm_services::addons as disk;
 use serde::Serialize;
@@ -24,7 +24,7 @@ use serde_json::json;
 use crate::engine::{Ctx, ParkedReply};
 use crate::plugins::{self, PluginRuntime};
 use crate::registry::Registry;
-use crate::tool::{Effects, Toolset, ToolError, ToolOutput};
+use crate::tool::{Effects, ToolError, ToolOutput, Toolset};
 
 /// Where an add-on stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -334,7 +334,17 @@ pub(crate) const PACK_COMMAND_TOOLS: [&str; 20] = [
 
 fn build_entry(s: Scanned, registry: &Registry) -> Entry {
     match s.parsed {
-        Err(e) => Entry { folder: s.folder, path: s.path, parsed: None, digest: None, state: AddonState::Error, message: Some(e), problems: Vec::new(), standing: Vec::new(), fonts: Vec::new() },
+        Err(e) => Entry {
+            folder: s.folder,
+            path: s.path,
+            parsed: None,
+            digest: None,
+            state: AddonState::Error,
+            message: Some(e),
+            problems: Vec::new(),
+            standing: Vec::new(),
+            fonts: Vec::new(),
+        },
         Ok((mut p, digest)) => {
             let mut problems = Vec::new();
             if p.meta.kind == AddonKind::Process {
@@ -357,7 +367,10 @@ fn build_entry(s: Scanned, registry: &Registry) -> Entry {
                     Some(t) if t.effects.intersects(Effects::SENDS_INPUT | Effects::ENABLES_EXTENSION) => {
                         Some(format!("`{}` writes into sessions or enables extensions, which a palette command may not do; ignored", c.tool))
                     }
-                    Some(t) if !(PACK_COMMAND_TOOLS.contains(&t.id) || t.effects.read_only_hint()) => Some(format!("`{}` is not one of the tools a palette command may call (it could change settings or what runs); ignored", c.tool)),
+                    Some(t) if !(PACK_COMMAND_TOOLS.contains(&t.id) || t.effects.read_only_hint()) => Some(format!(
+                        "`{}` is not one of the tools a palette command may call (it could change settings or what runs); ignored",
+                        c.tool
+                    )),
                     Some(_) => None,
                 };
                 match verdict {
@@ -376,7 +389,9 @@ fn build_entry(s: Scanned, registry: &Registry) -> Entry {
                     let verdict = match registry.get(name) {
                         None => Some(format!("`{name}` is not a tool this app has; ignored")),
                         Some(t) if t.toolset == Toolset::Addons => Some(format!("`{name}` is an add-on tool; ignored")),
-                        Some(t) if t.effects.contains(Effects::ENABLES_EXTENSION) => Some(format!("`{name}` turns on extensions, which only the person may do; ignored")),
+                        Some(t) if t.effects.contains(Effects::ENABLES_EXTENSION) => {
+                            Some(format!("`{name}` turns on extensions, which only the person may do; ignored"))
+                        }
                         Some(_) => None,
                     };
                     match verdict {
@@ -389,7 +404,12 @@ fn build_entry(s: Scanned, registry: &Registry) -> Entry {
                 });
                 for name in &proc.calls {
                     if let Some(t) = registry.get(name) {
-                        standing.push(StandingCall { tool: name.clone(), title: t.title.to_owned(), effects: effects_words(t.effects), asks: t.effects.needs_consent() });
+                        standing.push(StandingCall {
+                            tool: name.clone(),
+                            title: t.title.to_owned(),
+                            effects: effects_words(t.effects),
+                            asks: t.effects.needs_consent(),
+                        });
                     }
                 }
             }
@@ -399,12 +419,28 @@ fn build_entry(s: Scanned, registry: &Registry) -> Entry {
                 match loaded {
                     Ok(bytes) => fonts.push((rel, bytes)),
                     Err(message) => {
-                        let scope = p.themes.iter().filter(|t| t.style.font_files().contains(&rel.as_str())).map(|t| format!("theme `{}`", t.id)).collect::<Vec<_>>().join(", ");
+                        let scope = p
+                            .themes
+                            .iter()
+                            .filter(|t| t.style.font_files().contains(&rel.as_str()))
+                            .map(|t| format!("theme `{}`", t.id))
+                            .collect::<Vec<_>>()
+                            .join(", ");
                         problems.push(Problem { scope, message: format!("font {message}; the default font is used") });
                     }
                 }
             }
-            Entry { folder: s.folder, path: s.path, parsed: Some(Arc::new(p)), digest: Some(digest), state: AddonState::Disabled, message: None, problems, standing, fonts }
+            Entry {
+                folder: s.folder,
+                path: s.path,
+                parsed: Some(Arc::new(p)),
+                digest: Some(digest),
+                state: AddonState::Disabled,
+                message: None,
+                problems,
+                standing,
+                fonts,
+            }
         }
     }
 }
@@ -569,13 +605,15 @@ pub(crate) fn loaded(cat: &Catalogue) -> impl Iterator<Item = &ParsedAddon> {
 
 /// The enabled profile named `addon-id.name`.
 pub(crate) fn profile<'a>(cat: &'a Catalogue, id: &str) -> Result<(&'a ParsedAddon, &'a ProfileSpec), ToolError> {
-    let (addon, name) = id.split_once('.').ok_or_else(|| ToolError::InvalidParams(format!("`{id}` is not `addon-id.name`; `addon_list` shows the ids")))?;
+    let (addon, name) =
+        id.split_once('.').ok_or_else(|| ToolError::InvalidParams(format!("`{id}` is not `addon-id.name`; `addon_list` shows the ids")))?;
     let e = entry(cat, addon).ok_or_else(|| ToolError::NotFound(format!("no add-on `{addon}`; `addon_list` shows them")))?;
     if e.state != AddonState::Loaded {
         return Err(ToolError::Refused(format!("the add-on `{addon}` is not enabled")));
     }
     let p = e.parsed.as_deref().ok_or_else(|| ToolError::NotFound(format!("the add-on `{addon}` did not load")))?;
-    let spec = p.profiles.iter().find(|x| x.name == name).ok_or_else(|| ToolError::NotFound(format!("the add-on `{addon}` has no profile `{name}`")))?;
+    let spec =
+        p.profiles.iter().find(|x| x.name == name).ok_or_else(|| ToolError::NotFound(format!("the add-on `{addon}` has no profile `{name}`")))?;
     Ok((p, spec))
 }
 
@@ -615,7 +653,16 @@ pub(crate) fn restores_on_start(cat: &Catalogue, profile_id: &str) -> bool {
 
 /// The screen's status for a rule set, in the app's terms.
 pub(crate) fn screen_status(rules: &[StatusRule], screen: &str) -> Option<ProfileStatus> {
+    SCREEN_READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     core::match_status(rules, screen)
+}
+
+static SCREEN_READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many screens were read for profile status rules in this process (tests).
+#[doc(hidden)]
+pub fn screen_reads() -> u64 {
+    SCREEN_READS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Everything the UI and `addon_list` show for the add-on folders, in folder order.
@@ -719,18 +766,39 @@ fn summary(e: &Entry, runtime: Option<&PluginRuntime>) -> AddonSummary {
         run_templates: p.map_or_else(Vec::new, |p| {
             p.run_templates
                 .iter()
-                .map(|r| RunTemplateSummary { id: format!("{id}.{}", r.name), name: r.name.clone(), command_line: r.argv.join(" "), cwd: r.cwd.clone() })
+                .map(|r| RunTemplateSummary {
+                    id: format!("{id}.{}", r.name),
+                    name: r.name.clone(),
+                    command_line: r.argv.join(" "),
+                    cwd: r.cwd.clone(),
+                })
                 .collect()
         }),
-        slash: p.map_or_else(Vec::new, |p| p.slash.iter().map(|s| SlashCommand { command: s.command.clone(), description: s.description.clone() }).collect()),
+        slash: p.map_or_else(Vec::new, |p| {
+            p.slash.iter().map(|s| SlashCommand { command: s.command.clone(), description: s.description.clone() }).collect()
+        }),
         commands: p.map_or_else(Vec::new, |p| {
-            p.commands.iter().map(|c| CommandSummary { id: format!("{id}.{}", c.id), title: c.title.clone(), tool: c.tool.clone(), params: c.params.clone() }).collect()
+            p.commands
+                .iter()
+                .map(|c| CommandSummary { id: format!("{id}.{}", c.id), title: c.title.clone(), tool: c.tool.clone(), params: c.params.clone() })
+                .collect()
         }),
         process_effects: p.and_then(|p| p.process.as_ref()).map_or_else(Vec::new, |s| s.effects.clone()),
         // The stderr tail is not in the list (`addon_list` is read-only; `plugin_status` returns it).
         process_command_line: p.and_then(|p| p.process.as_ref()).map(|s| s.argv.join(" ")),
         process_calls: e.standing.clone(),
-        new_sessions: p.map_or_else(Vec::new, |p| p.new_sessions.iter().map(|s| NewSessionSummary { id: s.id.clone(), title: s.title.clone(), submit: s.submit.clone(), choices_tool: s.choices_tool.clone(), tool: s.tool.clone() }).collect()),
+        new_sessions: p.map_or_else(Vec::new, |p| {
+            p.new_sessions
+                .iter()
+                .map(|s| NewSessionSummary {
+                    id: s.id.clone(),
+                    title: s.title.clone(),
+                    submit: s.submit.clone(),
+                    choices_tool: s.choices_tool.clone(),
+                    tool: s.tool.clone(),
+                })
+                .collect()
+        }),
         process: runtime.map(|r| PluginRuntime { stderr_tail: String::new(), ..r.clone() }),
         themes: p.map_or_else(Vec::new, |p| p.themes.clone()),
         theme_fonts: e.fonts.clone(),

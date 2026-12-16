@@ -25,15 +25,27 @@ pub struct TailPass {
 
 /// The size, modification time (epoch ms) and head of a file.
 pub fn stat(path: &Path) -> io::Result<(u64, i64, Vec<u8>)> {
+    let (size, mtime) = stat_meta(path)?;
+    Ok((size, mtime, head(path)?))
+}
+
+/// The size and modification time (epoch ms) of a file, without opening it for reading: what a
+/// pass compares first, so an unchanged file costs one metadata call.
+pub fn stat_meta(path: &Path) -> io::Result<(u64, i64)> {
     let meta = fs::metadata(path)?;
     let mtime = meta
         .modified()
         .ok()
         .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+    Ok((meta.len(), mtime))
+}
+
+/// The first [`HEAD_BYTES`] of a file (fewer when it is shorter).
+pub fn head(path: &Path) -> io::Result<Vec<u8>> {
     let mut head = Vec::with_capacity(HEAD_BYTES);
     fs::File::open(path)?.take(HEAD_BYTES as u64).read_to_end(&mut head)?;
-    Ok((meta.len(), mtime, head))
+    Ok(head)
 }
 
 /// Was the file replaced since `known_head` was taken (`known_offset` bytes read)? A shorter file

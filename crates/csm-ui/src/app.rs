@@ -141,7 +141,7 @@ pub enum Action {
     ScreenFocus(Option<String>),
     /// "Connect to another CodeShellManager…": the dialog (`peer_connect_open`).
     OpenConnectRemote,
-    /// Pair with the link and name in the dialog (`peer_client_pair`).
+    /// Pair with the link and the two names in the dialog (`peer_client_pair`).
     ConnectRemotePair,
     /// Stop a pairing that waits for the office (`peer_client_pair_cancel`).
     ConnectRemoteCancel,
@@ -149,6 +149,16 @@ pub enum Action {
     ConnectRemoteOpen { host_id: String, name: String },
     /// "Forget" in the dialog's list: asks first, then `peer_host_forget`.
     ConnectRemoteForget { host_id: String, name: String },
+    /// "Rename" in the dialog's list: edit that office's name in place.
+    ConnectRemoteRename { host_id: String, name: String },
+    /// Save the name being edited (`peer_host_rename`).
+    ConnectRemoteRenameSave,
+    /// Leave the name as it was.
+    ConnectRemoteRenameCancel,
+    /// The remote-window shortcut (`ui.remote_window`, Ctrl+Alt+R): with one paired office, its
+    /// window; with several, a picker, most recently used first; with none, the connect dialog.
+    /// Every window is opened through `remote_window_open`.
+    OpenRemotePick,
     /// "Quit CodeShellManager on OFFICE…" in a remote window: asks first, then quits the office.
     RemoteQuitOffice,
     /// The confirmed office quit (`app_quit` on the host itself, not a disconnect).
@@ -208,6 +218,10 @@ pub enum Overlay {
 
 /// A running run asked to restart for longer than this many seconds asks first.
 const RESTART_CONFIRM_AFTER_SECS: u64 = 5;
+
+/// Approval cards the window holds at once, from every source (SEC-85). Each link to an office
+/// already keeps to `csm_remote`'s 32, and the engine caps each local client's queue.
+const MAX_CONSENT_CARDS: usize = 128;
 
 /// A yes/no question: "Restart now?" after an edit that needs a new process.
 #[derive(Debug, Clone, PartialEq)]
@@ -326,6 +340,12 @@ pub struct SettingsState {
     pub keymap_capture: Option<String>,
     /// Settings → General → Start-up: what `app_autostart_get` last said (`Null` until it answers).
     pub autostart: Value,
+    /// Settings → Appearance → Terminal: what `font_list` answered (`Null` until it answers).
+    pub fonts: Value,
+    /// Settings → Appearance → Terminal: the font list shows every family, not only monospace ones.
+    pub fonts_all: bool,
+    /// Settings → General → Explorer: what `app_explorer_menu_get` last said (`Null` until it answers).
+    pub explorer_menu: Value,
 }
 
 impl SettingsState {
@@ -352,6 +372,11 @@ pub struct Prefs {
     pub theme_light: String,
     pub warn_on_close_when_busy: bool,
     pub terminal_font_size: Option<f32>,
+    /// `TerminalFontFamily`: an installed family, or empty for the built-in font
+    /// (`csm_core::terminal_font::family_choice`).
+    pub terminal_font_family: String,
+    /// `TerminalSlashedZero`: `None` follows the font (`csm_core::terminal_font::slashed_zero`).
+    pub terminal_slashed_zero: Option<bool>,
     pub terminal_padding: f32,
     /// `ShowToastNotifications` / `ShowNotificationSound` (both off by default, as in WPF).
     pub notifications: bool,
@@ -366,6 +391,8 @@ pub struct Prefs {
     pub clean_claude_copies: bool,
     /// `ShiftEnterNewline`: Shift+Enter in a terminal inserts a newline (on by default).
     pub shift_enter_newline: bool,
+    /// `OptionAsMeta` (macOS): Option+letter sends ESC+letter (off by default).
+    pub option_as_meta: bool,
     /// The keyboard map: the defaults with the person's overrides (`keymap_*` tools, `csm_core::keymap`).
     pub keymap: csm_core::keymap::Keymap,
 }
@@ -378,6 +405,8 @@ impl Default for Prefs {
             theme_light: "latte".into(),
             warn_on_close_when_busy: true,
             terminal_font_size: None,
+            terminal_font_family: String::new(),
+            terminal_slashed_zero: None,
             terminal_padding: theme::space::SM,
             notifications: false,
             notification_sound: false,
@@ -386,7 +415,35 @@ impl Default for Prefs {
             tray_notice_shown: false,
             clean_claude_copies: true,
             shift_enter_newline: true,
+            option_as_meta: false,
             keymap: csm_core::keymap::Keymap::default(),
+        }
+    }
+}
+
+/// Which face the terminal should draw with.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum FontWant {
+    /// The face the app started with: `--font`, or the built-in JetBrains Mono.
+    Startup,
+    /// An installed family (`TerminalFontFamily`).
+    Family(String),
+    /// The theme's own terminal font.
+    Theme(csm_engine::addons::FontBytes),
+}
+
+impl FontWant {
+    /// `--font` (pinned) wins for the run; then a picked family; then the theme's font; then the
+    /// built-in one.
+    pub(crate) fn of(pinned: bool, family: &str, theme_font: Option<csm_engine::addons::FontBytes>) -> FontWant {
+        use csm_core::terminal_font::{FamilyChoice, family_choice};
+        if pinned {
+            return FontWant::Startup;
+        }
+        match (family_choice(family), theme_font) {
+            (FamilyChoice::Installed(name), _) => FontWant::Family(name),
+            (FamilyChoice::BuiltIn, Some(bytes)) => FontWant::Theme(bytes),
+            (FamilyChoice::BuiltIn, None) => FontWant::Startup,
         }
     }
 }
@@ -395,6 +452,9 @@ impl Default for Prefs {
 pub struct PaletteState {
     pub query: String,
     pub sel: usize,
+    /// The remote-window picker (`ui.remote_window` with several paired offices): only the paired
+    /// offices, most recently used first.
+    pub remote_only: bool,
     /// Scroll the selection into view once (after a key press), never every frame.
     pub scroll_to_sel: bool,
     pub focus_input: bool,
@@ -460,7 +520,18 @@ pub struct QuickOpenState {
     pub name: String,
     /// A command that isn't in the launch-command list (edit mode keeps the session's own).
     pub custom_cmd: Option<String>,
+    /// A command typed for this session only (the Command row's "Other…" choice): not one of the
+    /// launch commands, and not saved as one unless `save_cmd`.
+    pub typed_cmd: String,
+    /// Also add the typed command to Settings › Launch commands (`settings_set`).
+    pub save_cmd: bool,
     pub ssh_port: String,
+    /// SSH: the private key (`ssh -i`); blank for ssh's own choice.
+    pub ssh_key_file: String,
+    /// SSH, edit mode: the session's config file and remote command, which this dialog doesn't
+    /// show; sent back unchanged so a save keeps them.
+    pub ssh_config_file: String,
+    pub ssh_remote_argv: Vec<String>,
     pub wsl_user: String,
     /// Edit mode: `session_get` filled the fields in.
     pub loaded: bool,
@@ -491,7 +562,14 @@ pub struct QuickOpenState {
     /// An enabled add-on's launch profile (`addon-id.name`) the new session starts with; the
     /// engine takes the command from it (`session_new` `profile`).
     pub addon_profile: Option<String>,
+    /// Who filled the command in when it was not the person (an add-on's button, a `csm`
+    /// command), and when (`ctx` time): the dialog names them, and a bare Enter does not start
+    /// it during [`PREFILL_ENTER_HOLD`] after it opened (a click on Start does).
+    pub prefill_by: Option<(String, f64)>,
 }
+
+/// How long after a command was filled in by someone else the dialog ignores Enter, in seconds.
+pub const PREFILL_ENTER_HOLD: f64 = 1.0;
 
 /// What the quick-open's Profile picker says about the session's look.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -527,6 +605,8 @@ pub struct PromptState {
 pub struct Toast {
     pub text: String,
     pub until: f64,
+    /// Something failed: drawn with the error mark, not the check.
+    pub error: bool,
 }
 
 /// In-progress drags. Their end is a tool call; while they run, the preview is local.
@@ -551,6 +631,11 @@ pub struct Drags {
 pub struct UiState {
     /// The connect dialog's state while it is open ([`Overlay::ConnectRemote`]).
     pub connect: ConnectDialog,
+    /// The paired offices, from the last `peer_hosts_list` (the palette's and the menu's remote
+    /// windows, and the shortcut's picker). Empty in a remote window, which never reads them.
+    pub paired: Vec<remote_window::HostRow>,
+    /// The remote-window shortcut was pressed and waits for a fresh `peer_hosts_list`.
+    pub remote_pick: bool,
     /// When the dialog last asked the engine for the pairing status (seconds, the frame clock).
     pub connect_polled: f64,
     pub overlay: Overlay,
@@ -588,8 +673,18 @@ pub struct UiState {
     /// The panes drawn last frame (live, not minimised), with their rects: Ctrl+Alt+Arrow moves
     /// between them.
     pub pane_rects: Vec<(SessionId, Rect)>,
+    /// Free mode's split tree as drawn last frame (every docked pane in it); `None` in the other
+    /// layouts. Move left / right swaps leaves in it.
+    pub pane_tree: Option<crate::model::SplitNode>,
     /// The sessions whose panes this frame draws (`Backend::show_panes` gets them at the frame's end).
     pub shown_panes: Vec<SessionId>,
+    /// Other sessions whose screens this frame read (the Board's cards, torn-off groups), and the
+    /// run outputs the Runs tab showed: with `shown_panes`, `Backend::watch_output` at the frame's end.
+    pub watched_screens: Vec<SessionId>,
+    pub shown_runs: Vec<(SessionId, String)>,
+    /// The tool port wakes the window when a reply comes (`ToolPort::wake_on_reply`): no repaint
+    /// per frame while calls are out.
+    pub replies_wake: bool,
     /// The last active session seen, to move keyboard focus when it changes.
     pub last_active: Option<SessionId>,
     pub settings: SettingsState,
@@ -645,6 +740,9 @@ pub struct UiState {
     pub screens: Arc<Mutex<screens::addon_screen::ScreenUi>>,
     /// The add-on screens open this frame (fetched once per frame).
     pub screen_infos: Vec<csm_engine::ScreenInfo>,
+    /// The add-on whose screen button last asked for the New session dialog with a command, so
+    /// the dialog can say who filled it in (the engine sees the button as the app itself).
+    pub dialog_filled_by_addon: Option<String>,
 }
 
 impl UiState {
@@ -673,6 +771,9 @@ pub enum DialogRequest {
     SaveBackup { file_name: String },
     /// Settings → Import…: the `.csm` backup to read (`state_import`).
     OpenBackup,
+    /// The quick-open's SSH Key file Browse…: a private key, starting in this folder (empty: the
+    /// system's choice).
+    SshKey { start: String },
 }
 
 /// Terminal views and the renderer, shared with torn-off windows (deferred viewports draw from
@@ -688,6 +789,8 @@ pub struct PaneHost {
     pub clean_claude_copies: bool,
     /// `ShiftEnterNewline`: Shift+Enter in a pane sends a newline key, not Enter.
     pub shift_enter_newline: bool,
+    /// `OptionAsMeta` (macOS): Option+letter in a pane sends ESC+letter.
+    pub option_as_meta: bool,
 }
 
 impl PaneHost {
@@ -709,8 +812,11 @@ pub struct CsmApp {
     /// The theme's `[theme.style]` look as last applied (corners, borders, title bar, fonts).
     look_applied: Option<theme::ThemeLook>,
     fonts_installed: bool,
-    /// A theme font being checked on a worker ([`crate::terminal::fonts::spawn_validation`]).
+    /// A terminal font being found and checked on a worker ([`crate::terminal::fonts::spawn_validation`],
+    /// [`crate::terminal::fonts::spawn_family_load`]).
     font_job: Option<std::sync::mpsc::Receiver<Result<crate::terminal::fonts::Face, String>>>,
+    /// The terminal face asked for last (drawn once its job passes).
+    font_want: Option<FontWant>,
     /// `app_quit` finished: the window may close now.
     pub quit_ready: bool,
     /// Settings the screens follow live.
@@ -784,6 +890,7 @@ impl CsmApp {
                 padding: theme::space::SM,
                 clean_claude_copies: true,
                 shift_enter_newline: true,
+                option_as_meta: false,
             })),
             ui: UiState::default(),
             model,
@@ -792,6 +899,7 @@ impl CsmApp {
             look_applied: None,
             fonts_installed: false,
             font_job: None,
+            font_want: None,
             quit_ready: false,
             prefs: Prefs::default(),
             monitors: crate::placement::Monitors::default(),
@@ -863,6 +971,19 @@ impl CsmApp {
         match request {
             DialogRequest::Folder { .. } => self.folder_picked(path),
             DialogRequest::SaveBackup { .. } | DialogRequest::OpenBackup => screens::backup::dialog_answered(self, &request, path),
+            DialogRequest::SshKey { .. } => self.ssh_key_picked(path),
+        }
+    }
+
+    /// The key file dialog's answer (`None`: cancelled): the path fills the quick-open's Key file
+    /// field. Dropped when the quick-open closed or left SSH while the dialog was up.
+    pub fn ssh_key_picked(&mut self, path: Option<String>) {
+        let q = &mut self.ui.quick;
+        if self.ui.overlay != Overlay::QuickOpen || !q.remote || q.rkind != RemoteKind::Ssh {
+            return;
+        }
+        if let Some(p) = path.filter(|p| !p.trim().is_empty() && !p.chars().any(char::is_control)) {
+            q.ssh_key_file = p;
         }
     }
 
@@ -883,20 +1004,43 @@ impl CsmApp {
     }
 
     pub fn toast(&mut self, ctx: &egui::Context, text: impl Into<String>) {
+        self.push_toast(ctx, text.into(), false);
+    }
+
+    /// The host replayed the saved remote-access choice on its worker (`notice` is what it says
+    /// when it started something). Whatever the outcome, the title bar's indicator asks again: its
+    /// first `peer_status` usually ran before the resume had set anything, and answered off.
+    pub fn remote_access_resumed(&mut self, ctx: &egui::Context, notice: Option<String>) {
+        if let Some(n) = notice {
+            self.toast(ctx, n);
+        }
+        self.dispatch.submit("peer_status", json!({}));
+    }
+
+    /// A toast that says something failed, and why: drawn as an error, and it stays longer.
+    pub fn error_toast(&mut self, ctx: &egui::Context, text: impl Into<String>) {
+        self.push_toast(ctx, text.into(), true);
+    }
+
+    fn push_toast(&mut self, ctx: &egui::Context, text: String, error: bool) {
+        // Shortcuts in the text as this OS names them (Cmd on a Mac).
+        let text = crate::keys::os_label(&text).into_owned();
         let now = ctx.input(|i| i.time);
+        let secs = if error { theme::timing::ERROR_TOAST_SECS } else { theme::timing::TOAST_SECS };
         self.ui.toasts.retain(|t| t.until > now);
-        self.ui.toasts.push(Toast { text: text.into(), until: now + f64::from(theme::timing::TOAST_SECS) });
+        self.ui.toasts.push(Toast { text, until: now + f64::from(secs), error });
         if self.ui.toasts.len() > 3 {
             self.ui.toasts.remove(0);
         }
-        ctx.request_repaint_after(std::time::Duration::from_secs_f32(theme::timing::TOAST_SECS));
+        ctx.request_repaint_after(std::time::Duration::from_secs_f32(secs));
     }
 
     fn notices(&mut self, ctx: &egui::Context, notices: Vec<Notice>) {
         for n in notices {
             match n {
                 Notice::Toast(t) if !t.is_empty() => self.toast(ctx, t),
-                Notice::Toast(_) => {}
+                Notice::Error(t) if !t.is_empty() => self.error_toast(ctx, t),
+                Notice::Toast(_) | Notice::Error(_) => {}
                 Notice::Focus(id) => self.ui.focus_terminal = Some(id),
                 Notice::FocusScreen(instance) => {
                     lock(&self.ui.screens).active = Some(instance);
@@ -980,6 +1124,7 @@ impl CsmApp {
             }
             "profile_list" => self.ui.quick.profiles = Some(out.data.as_array().cloned().unwrap_or_default()),
             "grant_list" => self.ui.settings.grants = out.data.as_array().cloned().unwrap_or_default(),
+            "font_list" => self.ui.settings.fonts = out.data.clone(),
             "grant_revoke" => self.dispatch.submit("grant_list", json!({})),
             "session_get" => {
                 let id = call.params.get("session_id").and_then(Value::as_str).unwrap_or_default();
@@ -1203,6 +1348,12 @@ impl CsmApp {
             // 0 (the default) is the size the app started with.
             p.terminal_font_size = (n.is_finite() && (6.0..=40.0).contains(&n)).then_some(n as f32);
         }
+        if let Some(v) = s.values.get("TerminalFontFamily") {
+            p.terminal_font_family = v.as_str().unwrap_or_default().trim().to_owned();
+        }
+        if let Some(v) = s.values.get("TerminalSlashedZero") {
+            p.terminal_slashed_zero = v.as_bool();
+        }
         if let Some(n) = s.num("TerminalPadding") {
             p.terminal_padding = if n.is_finite() { (n as f32).clamp(0.0, theme::space::XXL) } else { theme::space::SM };
         }
@@ -1221,6 +1372,9 @@ impl CsmApp {
         }
         if let Some(b) = s.bool("ShiftEnterNewline") {
             p.shift_enter_newline = b;
+        }
+        if let Some(b) = s.bool("OptionAsMeta") {
+            p.option_as_meta = b;
         }
         // The keyboard map follows the overrides the engine saved (a damaged entry is left out).
         if let Some(v) = s.values.get("Keymap") {
@@ -1288,9 +1442,24 @@ impl CsmApp {
         for e in events {
             match &e {
                 csm_engine::Event::ConsentRequested { request } => {
-                    let mut card = request.clone();
-                    card["params_text"] = Value::String(screens::overlays::card_params_text(&card));
-                    self.ui.consents.push(card);
+                    // One card per request, and a bounded stack (SEC-85): a card past the cap is
+                    // not shown, and its caller's request times out as unanswered.
+                    let id = request["request_id"].as_u64();
+                    let shown = self.ui.consents.iter().any(|r| r["request_id"].as_u64() == id);
+                    let full = self.ui.consents.len() >= MAX_CONSENT_CARDS;
+                    if full && !shown {
+                        log::warn!("approval card {id:?} not shown: {MAX_CONSENT_CARDS} are already waiting");
+                    }
+                    if !shown && !full {
+                        let mut card = request.clone();
+                        card["params_text"] = Value::String(screens::overlays::card_params_text(&card));
+                        // Huge parameters are not kept on the card (it is copied every frame):
+                        // only the session they act on, which the card names.
+                        if !screens::overlays::params_fit(&card["params"]) {
+                            card["params"] = serde_json::json!({"session_id": card["params"]["session_id"].clone()});
+                        }
+                        self.ui.consents.push(card);
+                    }
                 }
                 csm_engine::Event::ConsentResolved { request_id } => {
                     self.ui.consents.retain(|r| r["request_id"].as_u64() != Some(*request_id));
@@ -1301,6 +1470,27 @@ impl CsmApp {
                     self.shown();
                 }
                 csm_engine::Event::NotificationTestRequested => self.test_notification(),
+                // Explorer's "Open in CodeShellManager" (`session_new_dialog`): the window comes forward
+                // and the dialog opens with the folder typed in. Nothing starts until the person confirms.
+                // A screen button may also fill the command row (`claude setup-token`): the listed
+                // command when it is one, otherwise "Other…" with the command typed in.
+                // A command someone else filled in says who did, and a bare Enter does not start it
+                // for a moment (SEC-75): the window jumped forward under the person's typing.
+                csm_engine::Event::NewSessionRequested { folder, command, filled_by } => {
+                    crate::notify::show_window(ctx);
+                    self.shown();
+                    self.run(ctx, Action::OpenQuickOpen { group: None });
+                    if let Some(f) = folder {
+                        self.ui.quick.query = f.clone();
+                    }
+                    let addon = self.ui.dialog_filled_by_addon.take();
+                    if let Some(c) = command {
+                        self.fill_quick_command(c);
+                        if let Some(by) = filled_by.clone().or(addon) {
+                            self.ui.quick.prefill_by = Some((by, ctx.input(|i| i.time)));
+                        }
+                    }
+                }
                 // A setting changed by the CLI or an MCP client: follow it as if set here.
                 csm_engine::Event::SettingChanged { key, value } => {
                     self.ui.settings.values.insert(key.clone(), value.clone());
@@ -1320,7 +1510,8 @@ impl CsmApp {
         let n = self.backend.tick(ctx);
         self.notices(ctx, n);
         self.model = self.backend.model();
-        if self.dispatch.busy() {
+        self.ui.replies_wake = self.dispatch.wake_on_reply(ctx);
+        if self.dispatch.busy() && !self.ui.replies_wake {
             ctx.request_repaint();
         }
     }
@@ -1347,22 +1538,6 @@ impl CsmApp {
         let mut host = lock(&self.host);
         if self.theme_applied != Some(palette) || self.look_applied.as_ref() != Some(&look) {
             theme::apply_look(ctx, &palette, &look);
-            // The terminal's font follows the theme's (the face is built from bytes already in
-            // memory; glyphs made with the old one leave the atlas).
-            if self.look_applied.as_ref().map(|l| &l.terminal_font) != Some(&look.terminal_font) {
-                // A theme's font is untrusted: it is checked on a worker (a malformed one can
-                // panic the shaper or rasteriser) and only a face that passes is used (below).
-                match look.terminal_font.as_ref() {
-                    Some(bytes) => self.font_job = Some(crate::terminal::fonts::spawn_validation(bytes.0.clone(), "theme font")),
-                    None => {
-                        self.font_job = None;
-                        host.renderer.fonts.use_theme_face(None);
-                        if let Some(atlas) = host.renderer.atlas.as_mut() {
-                            atlas.clear();
-                        }
-                    }
-                }
-            }
             self.theme_applied = Some(palette);
             self.look_applied = Some(look);
         }
@@ -1377,11 +1552,32 @@ impl CsmApp {
         host.padding = self.prefs.terminal_padding;
         host.clean_claude_copies = self.prefs.clean_claude_copies;
         host.shift_enter_newline = self.prefs.shift_enter_newline;
+        host.option_as_meta = self.prefs.option_as_meta;
         if host.renderer.fonts.coverage != want {
             host.renderer.fonts.coverage = want;
             if let Some(atlas) = host.renderer.atlas.as_mut() {
                 atlas.clear();
             }
+        }
+        // The terminal's face: `--font`, else the picked family, else the theme's, else the
+        // built-in. A picked or theme font is untrusted: it is found, read and checked on a worker
+        // (a malformed one can panic the shaper or rasteriser) and only a face that passes is
+        // drawn (below); until then the current face stays.
+        let theme_font = self.look_applied.as_ref().and_then(|l| l.terminal_font.clone());
+        let face_want = FontWant::of(host.renderer.fonts.pinned, &self.prefs.terminal_font_family, theme_font);
+        if self.font_want.as_ref() != Some(&face_want) {
+            self.font_job = match &face_want {
+                FontWant::Startup => {
+                    host.renderer.fonts.use_face(None);
+                    if let Some(atlas) = host.renderer.atlas.as_mut() {
+                        atlas.clear();
+                    }
+                    None
+                }
+                FontWant::Family(name) => Some(crate::terminal::fonts::spawn_family_load(name)),
+                FontWant::Theme(bytes) => Some(crate::terminal::fonts::spawn_validation(bytes.0.clone(), "theme font")),
+            };
+            self.font_want = Some(face_want);
         }
         if let Some(rx) = &self.font_job {
             let outcome = match rx.try_recv() {
@@ -1395,17 +1591,18 @@ impl CsmApp {
             if let Some(outcome) = outcome {
                 self.font_job = None;
                 match outcome {
-                    Ok(face) => host.renderer.fonts.use_theme_face(Some(face)),
+                    Ok(face) => host.renderer.fonts.use_face(Some(face)),
                     Err(e) => {
-                        // Keep the embedded face; say why once.
-                        log::warn!("theme font rejected: {e}");
-                        host.renderer.fonts.use_theme_face(None);
+                        // Keep the face the app started with; say why once.
+                        let text = match &self.font_want {
+                            Some(FontWant::Family(name)) => format!("The terminal font “{name}” could not be used ({e}); using the built-in font."),
+                            _ => format!("The theme's terminal font was rejected ({e}); using the built-in font."),
+                        };
+                        log::warn!("{text}");
+                        host.renderer.fonts.use_face(None);
                         let now = ctx.input(|i| i.time);
                         self.ui.toasts.retain(|t| t.until > now);
-                        self.ui.toasts.push(Toast {
-                            text: format!("The theme's terminal font was rejected ({e}); using the built-in font."),
-                            until: now + f64::from(theme::timing::TOAST_SECS),
-                        });
+                        self.ui.toasts.push(Toast { text, until: now + f64::from(theme::timing::TOAST_SECS), error: false });
                     }
                 }
                 if let Some(atlas) = host.renderer.atlas.as_mut() {
@@ -1413,6 +1610,24 @@ impl CsmApp {
                 }
                 ctx.request_repaint();
             }
+        }
+        // The slashed zero follows the face drawn now, unless the person chose (`TerminalSlashedZero`).
+        let slash = csm_core::terminal_font::slashed_zero(self.prefs.terminal_slashed_zero, host.renderer.fonts.primary_is_builtin());
+        if host.renderer.fonts.slashed_zero != slash {
+            host.renderer.fonts.slashed_zero = slash;
+            if let Some(atlas) = host.renderer.atlas.as_mut() {
+                atlas.clear();
+            }
+        }
+        // Emoji, symbol and CJK fallbacks load on a worker from the first frame on; when they
+        // arrive every terminal is drawn again with them.
+        if host.renderer.fonts.poll_fallbacks() {
+            if let Some(atlas) = host.renderer.atlas.as_mut() {
+                atlas.clear();
+            }
+            ctx.request_repaint();
+        } else if host.renderer.fonts.fallbacks_pending() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         true
     }
@@ -1463,11 +1678,7 @@ impl CsmApp {
                 if !self.ui.connect.can_pair() {
                     return;
                 }
-                let mut params = json!({"link": self.ui.connect.link.trim()});
-                let name = self.ui.connect.name.trim();
-                if !name.is_empty() {
-                    params["name"] = json!(name);
-                }
+                let params = self.ui.connect.pair_params();
                 self.ui.connect.error = None;
                 self.ui.connect.phase = remote_window::PairPhase::Connecting;
                 self.ui.connect_polled = 0.0;
@@ -1478,6 +1689,24 @@ impl CsmApp {
                 self.ui.overlay = Overlay::None;
                 // The engine's `remote_window_open` starts the window (and says so, or why not).
                 self.dispatch.submit("remote_window_open", json!({"host_id": host_id}));
+            }
+            Action::ConnectRemoteRename { host_id, name } => {
+                self.ui.connect.renaming = Some((host_id, name));
+                self.ui.connect.focus_rename = true;
+            }
+            Action::ConnectRemoteRenameCancel => self.ui.connect.renaming = None,
+            Action::ConnectRemoteRenameSave => {
+                if let Some((host_id, name)) = self.ui.connect.renaming.take() {
+                    let name = name.trim().to_owned();
+                    if !name.is_empty() {
+                        self.dispatch.submit("peer_host_rename", json!({"host_id": host_id, "name": name}));
+                    }
+                }
+            }
+            Action::OpenRemotePick => {
+                // Read the list fresh: the reply decides (`screens::connect_remote::on_reply`).
+                self.ui.remote_pick = true;
+                self.dispatch.submit("peer_hosts_list", json!({}));
             }
             Action::ConnectRemoteForget { host_id, name } => {
                 self.ui.confirm = Some(ConfirmState {
@@ -1540,6 +1769,7 @@ impl CsmApp {
                 self.ui.menu = None;
                 self.ui.overlay = Overlay::Palette;
                 self.ui.palette = PaletteState { focus_input: true, ..PaletteState::default() };
+                self.refresh_paired();
             }
             Action::OpenRecent => {
                 self.ui.submenu = None;
@@ -1578,6 +1808,9 @@ impl CsmApp {
                 }
             }
             Action::OpenMenu(m) => {
+                if matches!(m, Menu::Main { .. }) {
+                    self.refresh_paired();
+                }
                 self.ui.submenu = None;
                 self.ui.menu_sel.clear();
                 self.ui.menu = if self.ui.menu.as_ref() == Some(&m) { None } else { Some(m) };
@@ -1775,7 +2008,14 @@ impl CsmApp {
                 self.ui.overlay = Overlay::None;
                 self.ui.settings.open = true;
                 self.ui.usage_page.open = false;
-                for (id, p) in [("settings_get", json!({})), ("app_info", json!({})), ("grant_list", json!({})), ("app_autostart_get", json!({}))] {
+                for (id, p) in [
+                    ("settings_get", json!({})),
+                    ("app_info", json!({})),
+                    ("grant_list", json!({})),
+                    ("app_autostart_get", json!({})),
+                    ("app_explorer_menu_get", json!({})),
+                    ("font_list", json!({})),
+                ] {
                     self.dispatch.submit(id, p);
                 }
             }
@@ -1926,12 +2166,36 @@ impl CsmApp {
         self.ui.quick = q;
         self.dispatch.submit("session_get", json!({"session_id": id}));
     }
+
+    /// Puts `command` in the open New session dialog's command row: the listed launch command
+    /// when it is one, otherwise "Other…" with the command typed in (this session only, not saved).
+    pub fn fill_quick_command(&mut self, command: &str) {
+        let cmds = screens::palette::quick_commands(self);
+        match cmds.iter().position(|c| c == command) {
+            Some(i) => self.ui.quick.cmd = i,
+            None => {
+                self.ui.quick.cmd = screens::palette::typed_command_index(self);
+                command.clone_into(&mut self.ui.quick.typed_cmd);
+            }
+        }
+    }
+
     /// A button in an add-on screen runs `tool`. Direct tools go through the dispatch at once, as a
     /// palette click does; the ones that need a question (a paste into a session, a link, an
     /// editor) first show a confirm CSM draws, with the add-on's name, the tool and the exact
     /// parameters, because the button's label is the plugin's.
     fn screen_tool(&mut self, ctx: &egui::Context, instance: &str, tool: String, params: Value, confirm: bool) {
         if !confirm {
+            // The engine sees a button as the app; the dialog names the add-on itself.
+            if tool == "session_new_dialog" && params.get("command").is_some_and(|c| !c.is_null()) {
+                let name = self
+                    .ui
+                    .screen_infos
+                    .iter()
+                    .find(|i| i.instance == instance)
+                    .map_or_else(|| "an add-on".to_owned(), |i| format!("add-on {}", i.addon_name));
+                self.ui.dialog_filled_by_addon = Some(name);
+            }
             self.dispatch.submit(&tool, params);
             return;
         }
@@ -1960,7 +2224,7 @@ impl CsmApp {
             Scope::All => active.as_deref().and_then(|a| self.model.session(a)).and_then(|s| s.group.clone()),
         };
         match id {
-            "session_new" => return self.run(ctx, Action::OpenQuickOpen { group: None }),
+            "session_new" | "session_new_dialog" => return self.run(ctx, Action::OpenQuickOpen { group: None }),
             "session_recent" => return self.run(ctx, Action::OpenRecent),
             "session_focus_next" => return self.nav_step(ctx, "session_focus_next"),
             "session_focus_prev" => return self.nav_step(ctx, "session_focus_prev"),
@@ -1974,7 +2238,13 @@ impl CsmApp {
                 return;
             }
             "settings_get" | "settings_set" | "app_info" | "grant_list" | "grant_revoke" => return self.run(ctx, Action::OpenSettings),
-            "app_autostart_get" | "app_autostart_set" => return self.run(ctx, Action::OpenSettings),
+            "app_autostart_get" | "app_autostart_set" | "app_explorer_menu_get" | "app_explorer_menu_set" => return self.run(ctx, Action::OpenSettings),
+            // The font list is the Terminal font picker in Settings › Appearance.
+            "font_list" => {
+                self.run(ctx, Action::OpenSettings);
+                self.ui.settings.section = SettingsSection::Appearance;
+                return;
+            }
             // Turning remote access on, pairing, revoking and the relay (its fields are on the page) are on their page.
             // Turning it off is one click and needs nothing else, so it runs as it is.
             "peer_server_enable" | "peer_pair_start" | "peer_pair_answer" | "peer_device_revoke" | "peer_interfaces" | "peer_status" | "peer_device_list" | "peer_relay_set" => {
@@ -2058,12 +2328,25 @@ impl CsmApp {
             }
         }
         if !missing.is_empty() {
-            self.toast(ctx, format!("“{}” needs {}: use it from its menu.", spec.title, missing.join(", ")));
+            self.error_toast(ctx, format!("“{}” needs {}: use it from its menu.", spec.title, missing.join(", ")));
             return;
+        }
+        // An add-on's tool that takes an optional session (Review's "Open the review") is about
+        // the session in front of the person, as it would be from that session's own menu.
+        if let Some(a) = active.filter(|_| addon_takes_session(id, &schema)) {
+            params.entry("session_id").or_insert_with(|| Value::from(a));
         }
         // Programmatic confirmations: the palette asks nothing more for bulk tools; they keep
         // their own guards (busy sessions are refused without `force`).
         self.tool_action(ctx, id, Value::Object(params));
+    }
+
+    /// Reads the paired offices again (the palette's and the main menu's remote windows). A remote
+    /// window has none of its own and never asks.
+    fn refresh_paired(&mut self) {
+        if self.remote.is_none() {
+            self.dispatch.submit("peer_hosts_list", json!({}));
+        }
     }
 
     /// A tool call from a menu, a button or the palette: it closes the menu, then goes to the port.
@@ -2078,6 +2361,8 @@ impl CsmApp {
             Action::ToolNamed(id, _) | Action::PaletteTool(id) => id.as_str(),
             Action::OpenWithEditor => "open_with",
             Action::OpenConnectRemote => "peer_connect_open",
+            Action::ConnectRemoteOpen { .. } | Action::OpenRemotePick => "remote_window_open",
+            Action::ConnectRemoteRename { .. } | Action::ConnectRemoteRenameSave => "peer_host_rename",
             _ => return false,
         };
         if !remote_window::is_local_only(id) {
@@ -2291,6 +2576,9 @@ impl CsmApp {
                 self.run(ctx, Action::OpenMenu(Menu::Pane { session: a, at }));
             }
         }
+        if self.remote.is_none() && self.bound(ctx, "ui.remote_window") {
+            self.run(ctx, Action::OpenRemotePick);
+        }
         if self.bound(ctx, "ui.palette") {
             if self.ui.overlay == Overlay::Palette {
                 self.run(ctx, Action::CloseOverlays);
@@ -2356,6 +2644,21 @@ impl CsmApp {
             for (id, dir) in arrows {
                 if self.bound(ctx, id) {
                     self.move_pane_focus(dir);
+                }
+            }
+            // Ctrl+Alt+Shift+Arrow: the active pane trades places with the one that way.
+            let moves = [
+                ("ui.pane_move_left", focus::Dir::Left),
+                ("ui.pane_move_right", focus::Dir::Right),
+                ("ui.pane_move_up", focus::Dir::Up),
+                ("ui.pane_move_down", focus::Dir::Down),
+            ];
+            for (id, dir) in moves {
+                if self.bound(ctx, id)
+                    && let Some(a) = self.model.active.clone()
+                    && let Some(action) = screens::panes::move_action(self, &a, dir)
+                {
+                    self.run(ctx, action);
                 }
             }
         }
@@ -2767,13 +3070,9 @@ impl CsmApp {
         } else {
             let mut inspector_rect = None;
             if self.model.inspector.is_some() {
-                // Never narrower than a readable column. The default is at most 40% of the body;
-                // dragging the left edge may widen it to 70% (`inspector_panel_set`).
-                let max_w = (body.width() * 0.7).max(size::INSPECTOR_MIN);
-                let w = match self.ui.drags.inspector_w.or(self.model.inspector_width) {
-                    Some(w) => w.clamp(size::INSPECTOR_MIN, max_w),
-                    None => size::INSPECTOR.min((body.width() * 0.4).max(size::INSPECTOR_MIN)),
-                };
+                // Between a column every tab lays out in and what leaves the panes their room
+                // (`inspector_panel_set` keeps a dragged width).
+                let (w, max_w) = screens::inspector::width(self.ui.drags.inspector_w.or(self.model.inspector_width), body.width(), work.width());
                 let insp = Rect::from_min_max(pos2(body.max.x - w, body.min.y), body.max);
                 work.max.x = insp.min.x;
                 ui.scope_builder(UiBuilder::new().max_rect(insp), |ui| screens::inspector::show(ui, self, &mut actions));
@@ -2823,6 +3122,13 @@ impl CsmApp {
         let shown = std::mem::take(&mut self.ui.shown_panes);
         let active = self.model.active.clone();
         self.backend.show_panes(&shown, active.as_deref());
+        // …and every screen this frame read, so output elsewhere does not repaint the window.
+        let mut watched = shown;
+        watched.append(&mut self.ui.watched_screens);
+        watched.sort_unstable();
+        watched.dedup();
+        let runs = std::mem::take(&mut self.ui.shown_runs);
+        self.backend.watch_output(&watched, &runs);
 
         // The keyboard focus ring, round the region that has it (none for a mouse user).
         if let Some(r) = self.ui.region
@@ -2850,7 +3156,8 @@ impl CsmApp {
         for a in actions {
             self.run(&ctx, a);
         }
-        if self.dispatch.busy() {
+        // A port that wakes the window when a reply comes needs no frame per vsync while calls are out.
+        if self.dispatch.busy() && !self.ui.replies_wake {
             ctx.request_repaint();
         }
     }
@@ -2891,6 +3198,13 @@ const RAIL_TAB_IDS: [&str; 9] = [
 /// is Ctrl+_ (the terminal's undo), which must not match the zoom out on Ctrl+-.
 pub fn consume_exact(i: &mut egui::InputState, m: Modifiers, key: Key) -> bool {
     consume_modifiers(i, m, key, true)
+}
+
+/// Whether the palette gives the active session to tool `id`: an add-on's tool (`addon.name`)
+/// whose input schema has a `session_id` property. Built-in tools with an optional session keep
+/// their own meaning of "none" (often "all").
+pub fn addon_takes_session(id: &str, schema: &Value) -> bool {
+    id.contains('.') && schema.get("properties").and_then(|p| p.get("session_id")).is_some()
 }
 
 /// [`consume_exact`], with the extra-Shift leniency for punctuation keys switched by `lenient`
@@ -2967,6 +3281,10 @@ fn fill_edit_from_config(q: &mut QuickOpenState, cfg: &Value, launch: &[String])
             q.host = if user.is_empty() { host } else { format!("{user}@{host}") };
             q.ssh_port = cfg["ssh"]["port"].as_i64().filter(|p| *p != 22).map(|p| p.to_string()).unwrap_or_default();
             q.remote_folder = s(&cfg["ssh"]["remote_folder"]);
+            q.ssh_key_file = s(&cfg["ssh"]["key_file"]);
+            q.ssh_config_file = s(&cfg["ssh"]["config_file"]);
+            q.ssh_remote_argv =
+                cfg["ssh"]["remote_argv"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
         }
         Some("wsl") => {
             q.remote = true;
@@ -3083,4 +3401,22 @@ fn ico_bmp(icon: &egui::IconData) -> Vec<u8> {
     }
     out.resize(out.len() + mask_row * h, 0);
     out
+}
+
+#[cfg(test)]
+mod font_want_tests {
+    use super::FontWant;
+    use csm_engine::addons::FontBytes;
+    use std::sync::Arc;
+
+    #[test]
+    fn font_flag_beats_the_setting_which_beats_the_theme_which_beats_the_builtin() {
+        let theme = FontBytes(Arc::new(vec![1, 2, 3]));
+        assert_eq!(FontWant::of(true, "Consolas", Some(theme.clone())), FontWant::Startup, "--font wins for the run");
+        assert_eq!(FontWant::of(false, "Consolas", Some(theme.clone())), FontWant::Family("Consolas".into()));
+        assert_eq!(FontWant::of(false, "", Some(theme.clone())), FontWant::Theme(theme.clone()));
+        assert_eq!(FontWant::of(false, "JetBrains Mono", None), FontWant::Startup);
+        assert_eq!(FontWant::of(false, "'Cascadia Code', monospace", None), FontWant::Startup, "a 0.x CSS list is the built-in");
+        assert_eq!(FontWant::of(false, "  ", None), FontWant::Startup);
+    }
 }

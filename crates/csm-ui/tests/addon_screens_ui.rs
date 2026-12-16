@@ -159,6 +159,60 @@ fn a_click_sends_a_screen_event_and_a_typed_draft_survives_a_re_render() {
     assert_eq!(lock(&h.state().ui.screens).draft("i1", "name"), Some(""));
 }
 
+/// A `secret` text input: dots on screen, no value in the accessibility tree, nothing sent while
+/// typing, the draft emptied on submit, the real value only in the event to the add-on, and the
+/// UI's own record of sent events redacted.
+#[test]
+fn a_secret_field_is_masked_and_its_value_goes_only_to_the_add_on() {
+    const TYPED: &str = "sk-ant-oat01-UI-SECRET";
+    let root = json!({"type": "column", "children": [
+        {"type": "text", "key": "status", "text": "Paste the token"},
+        {"type": "text_input", "key": "token", "secret": true, "value": "plugin-sent-this", "placeholder": "Token", "submit_label": "Set token", "on_change": true}
+    ]});
+    let (mut h, handle) = app_with_screen(root);
+    h.get_by_label("Token").click();
+    h.step();
+    h.get_by_label("Token").type_text(TYPED);
+    settle(&mut h);
+    let node = h.get_by_label("Token");
+    let shown = node.accesskit_node().value().unwrap_or_default();
+    assert!(!shown.contains(TYPED) && !shown.contains("plugin-sent-this"), "masked: {shown:?}");
+    assert!(events(&handle).is_empty(), "nothing is sent while typing, even with on_change");
+    h.get_by_label("Set token").click();
+    settle(&mut h);
+    let sent = events(&handle);
+    assert_eq!(sent.len(), 1);
+    assert_eq!((sent[0].1.key.as_str(), sent[0].1.kind, &sent[0].1.value), ("token", EventKind::Submit, &json!({"value": TYPED})), "the add-on gets the value");
+    assert!(!format!("{:?}", sent[0].1).contains(TYPED), "its Debug form (a log line) does not");
+    let screens = lock(&h.state().ui.screens);
+    assert_eq!(screens.draft("i1", "token"), Some(""), "the field is empty after submit");
+    assert!(!format!("{:?}", screens.sent()).contains(TYPED), "the UI's record of sent events is redacted");
+    drop(screens);
+    // An empty field sends nothing.
+    h.get_by_label("Set token").click();
+    settle(&mut h);
+    assert_eq!(events(&handle).len(), 1);
+}
+
+/// `remote_open` for the add-on's own remotes and `session_new_dialog` (with a command) run
+/// directly; another add-on's remote draws disabled.
+#[test]
+fn buttons_open_the_add_ons_own_remotes_and_the_new_session_dialog() {
+    let root = json!({"type": "column", "children": [
+        {"type": "button", "label": "Open agent 1", "action": {"tool": "remote_open", "params": {"addon": "echo-test", "remote_id": "agent-1"}}},
+        {"type": "button", "label": "Open theirs", "action": {"tool": "remote_open", "params": {"addon": "other", "remote_id": "x"}}},
+        {"type": "button", "label": "Log in to Claude", "action": {"tool": "session_new_dialog", "params": {"command": "claude setup-token"}}}
+    ]});
+    let (mut h, _) = app_with_screen(root);
+    assert!(h.get_by_label("Open theirs").accesskit_node().is_disabled());
+    h.get_by_label("Open theirs").click();
+    h.get_by_label("Open agent 1").click();
+    h.get_by_label("Log in to Claude").click();
+    settle(&mut h);
+    assert_eq!(calls(&h, "remote_open"), vec![json!({"addon": "echo-test", "remote_id": "agent-1"})]);
+    assert_eq!(calls(&h, "session_new_dialog"), vec![json!({"command": "claude setup-token"})]);
+}
+
 #[test]
 fn a_busy_plugin_refuses_the_event_with_a_toast() {
     let (mut h, handle) = app_with_screen(demo_view());
@@ -273,6 +327,20 @@ fn invisible_characters_are_drawn_as_visible_markers() {
     settle(&mut h);
     assert_eq!(calls(&h, "open_url"), vec![json!({"url": "https://example.com/x"})]);
     assert!(events(&handle).is_empty());
+}
+
+/// A centred `row` is one line high: it used to take all the height left and centre its children
+/// in it, which pushed whatever came after it (the NEXUS screen's tabs, its Claude login) out of view.
+#[test]
+fn a_centred_row_is_one_line_high_and_what_follows_stays_in_view() {
+    let (h, _) = app_with_screen(json!({"type": "column", "children": [
+        {"type": "row", "align": "center", "children": [{"type": "button", "key": "a", "label": "In the row", "event": true}, {"type": "text", "text": "beside it"}]},
+        {"type": "row", "align": "end", "children": [{"type": "text", "text": "an end row"}]},
+        {"type": "text", "text": "after the rows"}
+    ]}));
+    let row = h.get_by_label("In the row").rect();
+    let after = h.get_by_label("after the rows").rect();
+    assert!(after.min.y - row.max.y < 120.0, "the text after two rows is right below them: {row:?} then {after:?}");
 }
 
 #[test]
@@ -424,5 +492,66 @@ fn the_palette_offers_an_open_row_per_declared_screen() {
     assert!(rows.iter().any(|r| matches!(r, csm_ui::screens::palette::PalRow::Screen { id, title, .. } if id == "echo-test.main" && title == "Open Echo screen")));
     let typed = csm_ui::screens::palette::rows(h.state(), "echo scr");
     assert!(typed.iter().any(|r| matches!(r, csm_ui::screens::palette::PalRow::Screen { .. })));
+}
+
+/// The Test Guide's step, "Ctrl K: Open Review", on a project screen: the screen's row is listed
+/// above every tool whose title also matches (the add-on's own "Open the review" was picked
+/// instead, and failed), and picking it opens the screen on the active session.
+#[test]
+fn typing_open_review_lists_the_screen_first_and_opens_it_on_the_active_session() {
+    use csm_ui::screens::palette::{PalRow, rows};
+    let b = backend(ThemeKind::Mocha);
+    let handle = b.screens_handle();
+    handle.lock().unwrap().declared = vec![DeclaredScreen {
+        addon: "review".into(),
+        addon_name: "Review".into(),
+        id: "review.changes".into(),
+        title: "Review".into(),
+        icon: "layers".into(),
+        scope: ScreenScope::Project,
+        summary: String::new(),
+    }];
+    let mut h = harness(app_with(b));
+    settle(&mut h);
+    let active = h.state().model.active.clone().expect("the demo has an active session");
+    // "open" matches many tools' titles: the screen still comes before all of them.
+    for q in ["Open Review", "open"] {
+        let list = rows(h.state(), q);
+        let screen_at = list.iter().position(|r| matches!(r, PalRow::Screen { .. })).unwrap_or_else(|| panic!("no screen row for {q:?}"));
+        let first_tool = list.iter().position(|r| matches!(r, PalRow::Tool { .. }));
+        assert!(q != "open" || first_tool.is_some(), "the query matches tools too");
+        assert!(first_tool.is_none_or(|t| screen_at < t), "{q:?}: the screen row is above the tools");
+    }
+    let ctx = h.ctx.clone();
+    h.state_mut().run(&ctx, csm_ui::Action::OpenPalette);
+    h.state_mut().ui.palette.query = "Open Review".into();
+    settle(&mut h);
+    h.get_by_label("Palette: Open Review").click();
+    settle(&mut h);
+    assert_eq!(calls(&h, "screen_open"), vec![json!({"screen": "review.changes", "context": {"session_id": active}})]);
+}
+
+/// A tool that fails says why in a toast drawn as an error, not with the success check.
+#[test]
+fn a_failed_tool_shows_an_error_toast() {
+    let mut h = harness(app_with(backend(ThemeKind::Mocha)));
+    settle(&mut h);
+    let ctx = h.ctx.clone();
+    h.state_mut().run(&ctx, csm_ui::Action::Tool("screen_open", json!({"screen": 7})));
+    settle(&mut h);
+    let toasts = &h.state().ui.toasts;
+    assert!(toasts.iter().any(|t| t.error && !t.text.is_empty()), "an error toast: {toasts:?}");
+}
+
+/// The palette gives the active session to an add-on's tool that takes one ("Open the review"),
+/// and never to a built-in tool, where no session often means all of them.
+#[test]
+fn add_on_tools_that_take_a_session_get_the_active_one() {
+    use csm_ui::app::addon_takes_session;
+    let with = json!({"type": "object", "properties": {"session_id": {"type": "string"}, "project": {"type": "string"}}});
+    let without = json!({"type": "object", "properties": {"project": {"type": "string"}}});
+    assert!(addon_takes_session("review.open", &with));
+    assert!(!addon_takes_session("review.open", &without));
+    assert!(!addon_takes_session("session_list", &with), "built-in tools keep their own meaning of no session");
 }
 
