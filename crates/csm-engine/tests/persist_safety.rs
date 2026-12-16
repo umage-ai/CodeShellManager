@@ -294,3 +294,36 @@ fn a_read_only_run_restored_from_the_backup_says_so_and_its_quit_saves_nothing()
     assert!(w.contains("started empty"), "{w}");
     e.shutdown();
 }
+
+/// `--clean` reads the person's settings but none of their groups: the group tab they had selected
+/// must not stay selected, or every view change and new session fails on a group that isn't there.
+/// The same goes for a state file that names a group it doesn't have.
+#[test]
+fn a_start_without_the_selected_group_shows_all_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state.json");
+    let h = H::start(test_app(), |o| o.save_path = Some(state.clone()));
+    let g = h.ok("group_new", json!({"name": "Client X"})).data["group_id"].as_str().unwrap().to_owned();
+    h.ok("view_set", json!({"view": "rail", "rail_tab": g}));
+    h.engine.shutdown();
+
+    let opts = csm_engine::StateOptions { save_path: Some(state.clone()), restore_on_start: false, ..csm_engine::StateOptions::default() };
+    let (st, _) = State::load(opts.clone());
+    assert_eq!(st.app.ui.rail_tab.as_deref(), Some(g.as_str()), "a normal start keeps the tab");
+
+    let (st, _) = State::load(csm_engine::StateOptions { clean: true, ..opts.clone() });
+    let e = csm_engine::Engine::start(st, vec![]).unwrap();
+    let v = e.view();
+    assert!(v.groups.is_empty());
+    assert_eq!(v.rail_tab, None, "a clean start has no group to select");
+    // What the window sends for a view change: the tab it shows is the layout's group.
+    let shown = v.rail_tab.clone().unwrap_or_else(|| "all".to_owned());
+    e.call(csm_engine::Caller::Ui, "layout_set", json!({"group": shown, "mode": "grid"})).unwrap();
+    e.shutdown();
+
+    let mut file: serde_json::Value = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+    file["Groups"] = json!([]);
+    std::fs::write(&state, serde_json::to_vec(&file).unwrap()).unwrap();
+    let (st, _) = State::load(opts);
+    assert_eq!(st.app.ui.rail_tab, None, "a tab whose group is missing from the file is dropped");
+}

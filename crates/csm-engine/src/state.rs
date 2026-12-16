@@ -484,6 +484,11 @@ impl State {
         // The file is untrusted: remember a focus only for a group and session that exist.
         let (groups, sessions) = (&app.groups, &app.sessions);
         app.ui.group_focus.retain(|g, s| groups.iter().any(|x| &x.id == g) && sessions.iter().any(|x| &x.id == s && &x.group_id == g));
+        // A selected tab whose group is not here (`--clean` keeps none) would fail every view change
+        // and new session: back to All.
+        if app.ui.rail_tab.as_ref().is_some_and(|t| !groups.iter().any(|g| &g.id == t)) {
+            app.ui.rail_tab = None;
+        }
         let focused = app.ui.focused_session.clone().filter(|f| app.sessions.iter().any(|s| &s.id == f));
         let mut rt = Runtime { focused, dirty: true, index: crate::index::open(&options), ..Runtime::default() };
         let mode = crate::usage_tail::mode_of(&app.settings, &options);
