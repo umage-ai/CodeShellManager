@@ -363,7 +363,7 @@ impl<'ast> Visit<'ast> for Policy<'_> {
         if has_cfg_test(&f.attrs) {
             return;
         }
-        if f.sig.unsafety.is_some() {
+        if matches!(f.sig.safety, syn::Safety::Unsafe(_)) {
             self.unsafe_found(f.sig.fn_token.span, "`unsafe fn`");
         }
         syn::visit::visit_item_fn(self, f);
@@ -373,7 +373,7 @@ impl<'ast> Visit<'ast> for Policy<'_> {
         if has_cfg_test(&f.attrs) {
             return;
         }
-        if f.sig.unsafety.is_some() {
+        if matches!(f.sig.safety, syn::Safety::Unsafe(_)) {
             self.unsafe_found(f.sig.fn_token.span, "`unsafe fn`");
         }
         syn::visit::visit_impl_item_fn(self, f);

@@ -425,7 +425,7 @@ impl Registry for CurrentUserRegistry {
     fn get_binary(&self, key: &str, name: &str) -> io::Result<Option<Vec<u8>>> {
         let Some(k) = Self::open(key)? else { return Ok(None) };
         match k.get_raw_value(name) {
-            Ok(v) => Ok(Some(v.bytes)),
+            Ok(v) => Ok(Some(v.bytes.into_owned())),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
         }
