@@ -6,6 +6,8 @@ Release notes for 0.x (the WPF app, up to 0.11) are on the
 
 ## Unreleased
 
+- **`--clean` works when a group tab was selected.** It starts without your groups but kept that tab
+  selected, so changing the view and starting a session failed with "no group …".
 - **Windows: Ctrl+V pastes an image into Claude**, as it already did in a remote window. Claude
   Code on Windows reads an image from the clipboard on Alt+V, not Ctrl+V, so Ctrl+V with a
   screenshot did nothing. Alt+V still works. Sessions in WSL and over SSH are unchanged.
