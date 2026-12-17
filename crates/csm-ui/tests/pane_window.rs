@@ -496,7 +496,7 @@ fn with_close_button_sleeps_the_x_and_ctrl_w_sleep_and_the_menus_close_still_clo
     assert_eq!(calls_since(&h, before, "session_sleep"), vec![json!({"session_id": "webps"})]);
     assert!(calls_since(&h, before, "session_close").is_empty());
     assert!(h.state().model.session("webps").is_some(), "it stays in the sidebar");
-    // Already asleep: the ✕ (or Ctrl+W) closes it.
+    // Already asleep: the ✕ closes it (Ctrl+W does nothing: `real_engine.rs`).
     let before = h.state().submitted().len();
     h.state_mut().run(&ctx, Action::CloseButton("webps".into()));
     settle(&mut h);
@@ -537,6 +537,18 @@ fn sleeping_by_the_close_button_asks_when_a_quiet_status_hides_a_build() {
         }
         assert_eq!(calls_since(&h, before, "session_sleep"), vec![json!({"session_id": "webps"})]);
     }
+}
+
+/// In a remote window a plain shell's work is not seen, and the office does not refuse a sleep.
+#[test]
+fn sleeping_what_this_window_cannot_judge_asks() {
+    use csm_ui::model::SessionView;
+    use csm_ui::screens::panes::{CutOff, sleep_action};
+    let s = SessionView { id: "a".into(), name: "build".into(), command: "pwsh".into(), status: Status::Idle, ..SessionView::default() };
+    let Action::Confirm(c) = sleep_action(&s, CutOff::Unseen, false) else { panic!("asks") };
+    assert!(c.body.contains("may be busy"), "{}", c.body);
+    assert!(matches!(sleep_action(&s, CutOff::Nothing, false), Action::Tool("session_sleep", _)));
+    assert!(matches!(sleep_action(&s, CutOff::Unseen, true), Action::Tool("session_sleep", _)), "the warning is off");
 }
 
 #[test]

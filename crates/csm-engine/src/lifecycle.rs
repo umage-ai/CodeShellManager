@@ -1242,6 +1242,9 @@ pub(crate) fn apply_term_events(ctx: &mut Ctx<'_>, id: &str, instance: u64, even
                 // even when the records call it the same state.
                 changed = true;
                 let is_clear = report.state == ProgramState::Clear;
+                if report.id.is_none() && report.state == ProgramState::Working && !rt.records.mid_turn() {
+                    rt.turn_began_ms = Some(now_ms());
+                }
                 let (changed, _entered) = rt.records.apply_noting_attention(report);
                 if !rt.has_program_status && !is_clear {
                     rt.stand_down();

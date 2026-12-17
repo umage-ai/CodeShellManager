@@ -340,6 +340,24 @@ fn dragging_a_rail_tab_moves_the_group_in_the_order() {
 }
 
 #[test]
+fn a_rail_tab_let_go_outside_the_rail_or_dragged_with_the_right_button_moves_nothing() {
+    let mut h = h();
+    let before = h.state().submitted().len();
+    let from = h.get_by_label("Group tab: Odulodo").rect().center();
+    drag(&mut h, from, egui::pos2(900.0, 600.0));
+    let ops = h.get_by_label("Group tab: Ops").rect();
+    for (pos, pressed) in [(from, true), (egui::pos2(ops.center().x, ops.max.y - 2.0), false)] {
+        h.event(Event::PointerMoved(pos));
+        h.step();
+        h.event(Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+        h.step();
+    }
+    settle(&mut h);
+    assert!(calls_since(&h, before, "group_move").is_empty());
+    assert_eq!(group_order(&h), ["odulodo", "umage", "ops"]);
+}
+
+#[test]
 fn dropping_a_rail_tab_where_it_was_moves_nothing() {
     let mut h = h();
     let before = h.state().submitted().len();

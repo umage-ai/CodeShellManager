@@ -156,12 +156,12 @@ pub fn rail(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     let mut group_tabs: Vec<(String, Rect)> = Vec::with_capacity(model.groups.len());
     for g in &model.groups {
         let (r, resp) = tab(ui, Scope::Group(g.id.clone()), initials(&g.name), &mut y);
-        if resp.drag_started() && dragging.is_none() {
+        if resp.drag_started_by(egui::PointerButton::Primary) && dragging.is_none() {
             app.ui.drags.group = Some(g.id.clone());
         }
         group_tabs.push((g.id.clone(), r));
     }
-    group_drop(ui, app, &group_tabs, actions);
+    group_drop(ui, app, rect, &group_tabs, actions);
     let add = Rect::from_center_size(pos2(cx, y + size::CONTROL / 2.0), vec2(size::RAIL_TAB, size::CONTROL));
     if widgets::icon_button_at(ui, add, Id::new("rail-add"), "plus", false, "New group").clicked() {
         actions.push(Action::NewGroupPrompt);
@@ -196,7 +196,8 @@ pub fn group_slot(tabs: &[(String, Rect)], dragged: &str, pointer_y: f32) -> usi
 }
 
 /// While a group tab is dragged along the rail: the insertion line, and `group_move` on release.
-fn group_drop(ui: &Ui, app: &mut CsmApp, tabs: &[(String, Rect)], actions: &mut Vec<Action>) {
+/// Let go outside the rail, it moves nothing.
+fn group_drop(ui: &Ui, app: &mut CsmApp, rail: Rect, tabs: &[(String, Rect)], actions: &mut Vec<Action>) {
     let Some(dragged) = app.ui.drags.group.clone() else { return };
     let (down, pointer) = ui.input(|i| (i.pointer.any_down(), i.pointer.latest_pos()));
     let from = tabs.iter().position(|(id, _)| *id == dragged);
@@ -204,7 +205,7 @@ fn group_drop(ui: &Ui, app: &mut CsmApp, tabs: &[(String, Rect)], actions: &mut 
         app.ui.drags.group = None;
         return;
     };
-    let to = group_slot(tabs, &dragged, p.y);
+    let to = if rail.contains(p) { group_slot(tabs, &dragged, p.y) } else { from };
     if !down {
         app.ui.drags.group = None;
         if to != from {

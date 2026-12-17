@@ -1179,14 +1179,27 @@ pub fn close_action(s: &SessionView, quiet: bool) -> Action {
     }
 }
 
+/// What ending a session now may cut off that its status does not show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CutOff {
+    Nothing,
+    /// It is printing: a build in a plain shell.
+    Printing,
+    /// A remote window's plain shell: only the office knows.
+    Unseen,
+}
+
 /// What the ✕ and Ctrl+W do to a live `s` when `CloseButtonSleeps` is on: `session_sleep`, asking
 /// first when it is busy (sleeping ends the process as closing does) unless that warning is off.
-/// `cut_off`: ending it now would cut off work its status may not show (a build in a plain shell,
-/// see `CsmApp::busy_session_ids`). `session_sleep` has no guard of its own, as `session_close` has.
-pub fn sleep_action(s: &SessionView, cut_off: bool, quiet: bool) -> Action {
+/// `cut_off`: work its status does not show (see `CsmApp::busy_session_ids`). `session_sleep` has no guard of its own, as `session_close` has.
+pub fn sleep_action(s: &SessionView, cut_off: CutOff, quiet: bool) -> Action {
     let by_status = matches!(s.status, Status::Working | Status::Approval | Status::Question);
-    let busy = by_status || cut_off;
-    let doing = if by_status { s.status_text().to_lowercase() } else { "producing output".to_owned() };
+    let busy = by_status || cut_off != CutOff::Nothing;
+    let state = match cut_off {
+        _ if by_status => format!("is busy ({})", s.status_text().to_lowercase()),
+        CutOff::Unseen => "may be busy: a remote window cannot see that of a plain shell".to_owned(),
+        CutOff::Printing | CutOff::Nothing => "is busy (producing output)".to_owned(),
+    };
     let sleep = Action::Tool("session_sleep", json!({"session_id": s.id}));
     if busy && !quiet {
         Action::Confirm(crate::app::ConfirmState {
@@ -1194,7 +1207,7 @@ pub fn sleep_action(s: &SessionView, cut_off: bool, quiet: bool) -> Action {
             also: None,
             title: format!("Put {} to sleep?", s.name),
             body: format!(
-                "{} is busy ({doing}). Sleeping ends the process and cuts that off; the session stays in the sidebar to wake later.",
+                "{} {state}. Sleeping ends the process and cuts off what it does; the session stays in the sidebar to wake later.",
                 s.name
             ),
             yes_label: "Sleep anyway".into(),

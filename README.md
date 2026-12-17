@@ -407,7 +407,7 @@ Settings › Keyboard; [docs/keyboard.md](docs/keyboard.md) has the whole list a
 | `Ctrl+T` | New session |
 | `Ctrl+Shift+T` | Reopen the last closed session |
 | `Ctrl+Alt+T` | Duplicate the active session |
-| `Ctrl+W` | Close the active session |
+| `Ctrl+W` | Close the active session (or put it to sleep: Settings) |
 | `Ctrl+K` | Command palette |
 | `Ctrl+F` | Search all output and notes |
 | `Ctrl+J` | Next session that needs you |

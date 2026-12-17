@@ -151,12 +151,21 @@ pub(crate) fn program_summary(rt: &SessionRt, subagents_running: Option<usize>) 
     if subagents_running == Some(0) { rt.records.summarize_turn() } else { rt.records.summarize() }
 }
 
-/// How many subagents session `id` runs now, or `None` when the app cannot tell: only a Claude
-/// session whose transcript is followed (a local one) shows its subagents on disk. A session
-/// over SSH or in WSL, or another program, does not.
+/// The prompt may reach the transcript a moment before the program reports the turn.
+const TURN_SLACK_MS: i64 = 2_000;
+
+/// How many subagents session `id` may have at work now, or `None` when the app cannot tell: only a
+/// Claude session whose transcript is followed (a local one) shows its subagents on disk. A session
+/// over SSH or in WSL, or another program, does not. Nor does one whose followed transcript was not
+/// written since its last turn began: after a `/clear` in a folder two sessions share, the app still
+/// follows the old conversation.
 pub(crate) fn subagents_running(state: &crate::state::State, id: &str) -> Option<usize> {
-    let followed = state.rt.claude_transcripts.contains_key(id);
-    followed.then(|| state.rt.subagents.get(id).map_or(0, |r| r.running))
+    let written = *state.rt.claude_written.get(id)?;
+    let began = state.rt.sessions.get(id).and_then(|rt| rt.turn_began_ms);
+    if began.is_some_and(|b| written < b - TURN_SLACK_MS) {
+        return None;
+    }
+    Some(state.rt.subagents.get(id).map_or(0, |r| r.maybe_at_work(crate::session::now_ms())))
 }
 
 /// The unified status of a session plus its progress and message.

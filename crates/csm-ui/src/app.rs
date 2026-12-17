@@ -1944,7 +1944,14 @@ impl CsmApp {
                 self.ui.menu = None;
                 let Some(s) = self.model.session(&id) else { return };
                 let next = if self.prefs.close_button_sleeps && s.status.is_live() {
-                    let cut_off = self.busy_session_ids().contains(&id);
+                    // A remote window sees only what a session says of itself: a plain shell says
+                    // nothing, and the office does not refuse a sleep as it does a close.
+                    let unseen = self.remote.is_some() && self.backend.busy_sessions().is_none() && !s.is_claude();
+                    let cut_off = match () {
+                        () if self.busy_session_ids().contains(&id) => screens::panes::CutOff::Printing,
+                        () if unseen => screens::panes::CutOff::Unseen,
+                        () => screens::panes::CutOff::Nothing,
+                    };
                     screens::panes::sleep_action(s, cut_off, !self.prefs.warn_on_close_when_busy)
                 } else {
                     Action::CloseSession(id)
@@ -2642,7 +2649,10 @@ impl CsmApp {
             } else if self.bound(ctx, "run_start") {
                 self.run(ctx, Action::Tool("run_start", json!({"session_id": a})));
             }
-            if self.bound(ctx, "session_close") {
+            // A session that sleeps stays the active one: with Ctrl+W putting sessions to sleep, a
+            // second press (or the key held down) must not take it out of the sidebar.
+            let asleep = self.model.session(&a).is_some_and(|s| !s.status.is_live());
+            if self.bound(ctx, "session_close") && !(self.prefs.close_button_sleeps && asleep) {
                 self.run(ctx, Action::CloseButton(a));
             }
         }
@@ -3112,6 +3122,7 @@ impl CsmApp {
         if !ctx.input(|i| i.pointer.any_down()) {
             self.ui.drags.row = None;
             self.ui.drags.pane = None;
+            self.ui.drags.group = None;
         }
 
         for a in actions {

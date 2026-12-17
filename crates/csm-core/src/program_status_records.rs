@@ -175,6 +175,11 @@ impl ProgramStatusRecords {
         self.summarize_where(|id, r| !(self.turn_over && !id.is_empty() && r.state == ProgramState::Working))
     }
 
+    /// The root record says a turn is under way.
+    pub fn mid_turn(&self) -> bool {
+        self.records.get("").is_some_and(|e| matches!(e.report.state, ProgramState::Working | ProgramState::Blocked))
+    }
+
     fn summarize_where(&self, keep: impl Fn(&str, &ProgramStatusReport) -> bool) -> ProgramStatusSummary {
         let mut best: Option<(&String, &Entry)> = None;
         for kv in self.records.iter().filter(|(id, e)| keep(id, &e.report)) {
