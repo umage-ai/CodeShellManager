@@ -329,3 +329,100 @@ fn corrupted_fonts_never_panic_the_validator_or_the_runtime_rasteriser() {
     }
     eprintln!("fuzzed fonts: {accepted} accepted, {rejected} rejected");
 }
+
+// ── Copying in a remote pane ────────────────────────────────────────────────────────────────
+
+/// What Ctrl+C copied in the frame just drawn.
+fn copied(h: &Harness<'static, Ui>) -> Vec<String> {
+    let cmds = &h.output().platform_output.commands;
+    cmds.iter().filter_map(|c| if let egui::OutputCommand::CopyText(t) = c { Some(t.clone()) } else { None }).collect()
+}
+
+fn left(pos: egui::Pos2, pressed: bool) -> Event {
+    Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }
+}
+
+/// Selects "hello" by dragging, with `during` run between the press and the drag and `after`
+/// between the release and Ctrl+C.
+fn drag_and_copy(during: impl Fn(&Rec), after: impl Fn(&Rec)) -> (Vec<String>, Vec<Vec<u8>>) {
+    let (mut h, cw, ch) = small(b"hello world\r\n");
+    let (from, to) = (cell_pos(cw, ch, 0.0, 0.0) - vec2(cw * 0.3, 0.0), cell_pos(cw, ch, 4.0, 0.0) + vec2(cw * 0.3, 0.0));
+    h.event(Event::PointerMoved(from));
+    h.step();
+    h.event(left(from, true));
+    h.step();
+    during(&h.state().source);
+    h.event(Event::PointerMoved(to));
+    h.step();
+    h.event(left(to, false));
+    h.step();
+    after(&h.state().source);
+    h.event(Event::Copy);
+    h.step();
+    let keys = h.state().source.keys.lock().unwrap().clone();
+    (copied(&h), keys)
+}
+
+/// The size the office gives the terminal when a click makes this pane the one that types.
+fn office_resizes(s: &Rec) {
+    let mut t = s.term.lock().unwrap();
+    let size = t.size();
+    t.resize(GridSize { cols: size.cols - 6, ..size });
+}
+
+#[test]
+fn a_drag_copies() {
+    assert_eq!(drag_and_copy(|_| {}, |_| {}).0, ["hello"]);
+}
+
+#[test]
+fn a_resize_while_dragging_does_not_lose_the_selection() {
+    assert_eq!(drag_and_copy(office_resizes, |_| {}).0, ["hello"]);
+}
+
+#[test]
+fn a_resize_after_the_drag_does_not_lose_the_selection() {
+    let (copied, keys) = drag_and_copy(|_| {}, office_resizes);
+    assert_eq!(copied, ["hello"]);
+    assert!(keys.is_empty(), "Ctrl+C copied, it did not interrupt: {keys:?}");
+}
+
+/// The screen a remote pane gets when its stream starts over.
+fn fresh_screen(s: &Rec, text: &[u8]) {
+    let mut t = s.term.lock().unwrap();
+    let size = t.size();
+    *t = Terminal::new(size, TermConfig::default(), Arc::new(Discard));
+    t.advance(text);
+}
+
+#[test]
+fn a_fresh_screen_with_the_same_text_keeps_the_selection() {
+    for text in [&b"hello world\r\n"[..], b"a line above\r\nhello world\r\n"] {
+        assert_eq!(drag_and_copy(|_| {}, |s| fresh_screen(s, text)).0, ["hello"]);
+        assert_eq!(drag_and_copy(|s| fresh_screen(s, text), |_| {}).0.len(), 1);
+    }
+}
+
+#[test]
+fn a_fresh_screen_with_other_text_selects_nothing() {
+    assert!(drag_and_copy(|_| {}, |s| fresh_screen(s, b"HELLO WORLD\r\n")).0.is_empty());
+}
+
+/// Output too long for the narrower pane wraps anew: the whole of it is still copied.
+#[test]
+fn a_selection_over_wrapped_lines_survives_a_narrower_pane() {
+    let long = "0123456789 the quick brown fox jumps over";
+    let (mut h, cw, ch) = small(format!("first\r\n{long}\r\nlast\r\n").as_bytes());
+    // 40 columns: `long` takes two rows.
+    let (from, to) = (cell_pos(cw, ch, 0.0, 0.0) - vec2(cw * 0.3, 0.0), cell_pos(cw, ch, 3.0, 3.0) + vec2(cw * 0.3, 0.0));
+    h.event(Event::PointerMoved(from));
+    h.event(left(from, true));
+    h.step();
+    h.event(Event::PointerMoved(to));
+    h.event(left(to, false));
+    h.step();
+    office_resizes(&h.state().source);
+    h.event(Event::Copy);
+    h.step();
+    assert_eq!(copied(&h), [format!("first\n{long}\nlast")]);
+}

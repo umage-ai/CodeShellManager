@@ -11,6 +11,9 @@ Release notes for 0.x (the WPF app, up to 0.11) are on the
 - **Windows: Ctrl+V pastes an image into Claude**, as it already did in a remote window. Claude
   Code on Windows reads an image from the clipboard on Alt+V, not Ctrl+V, so Ctrl+V with a
   screenshot did nothing. Alt+V still works. Sessions in WSL and over SSH are unchanged.
+- **Copying from a remote window no longer comes up empty.** A click in a remote pane makes the
+  office fit the session to it, which could drop the text being selected: Ctrl+C then copied nothing
+  and said nothing. The selection now stays as long as its text is on the screen.
 - **The pane header's editor button shows your editor's own icon** instead of `{ }`, so it is
   easier to spot. The icon is read from the installed program (Windows: the program's icon
   resource; Linux: the PNG its `.desktop` file names in the icon theme), never bundled.

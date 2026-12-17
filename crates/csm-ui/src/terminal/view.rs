@@ -291,6 +291,8 @@ pub struct TerminalView {
     ops: Vec<Op>,
     was_focused: bool,
     has_selection: bool,
+    /// The selection by its text, to put it back when a resize or a fresh screen drops it.
+    kept: Option<super::selection::Kept>,
     mouse_down: Option<MouseButton>,
     /// Whether the press that began the current drag was reported to the program (as opposed to
     /// selecting locally). Latched at press: the release and the drag follow it even if Shift
@@ -448,6 +450,7 @@ impl TerminalView {
             ops: Vec::new(),
             was_focused: false,
             has_selection: false,
+            kept: None,
             mouse_down: None,
             mouse_reported: false,
             drag_origin: None,
@@ -1011,6 +1014,16 @@ impl TerminalView {
     }
 
     fn apply_ops(&mut self, t: &mut Terminal, ctx: &egui::Context) {
+        // Dropped by the emulator, not by the person: back if its text is still there. Looked for
+        // once; text that is gone is not searched for again.
+        if t.term().selection.is_none()
+            && let Some(kept) = self.kept.take()
+            && let Some(s) = kept.find(t)
+        {
+            t.term_mut().selection = Some(s);
+            t.touch();
+            self.kept = Some(kept);
+        }
         for op in std::mem::take(&mut self.ops) {
             let offset = t.term().grid().display_offset() as i32;
             let point = |col: usize, row: usize| Point::new(Line(row as i32 - offset), Column(col));
@@ -1024,17 +1037,24 @@ impl TerminalView {
                         _ => SelectionType::Lines,
                     };
                     let side = if right_half { Side::Right } else { Side::Left };
-                    t.term_mut().selection = Some(Selection::new(ty, point(col, row), side));
+                    let p = point(col, row);
+                    self.kept = super::selection::Kept::new(t, ty, p, side);
+                    t.term_mut().selection = Some(Selection::new(ty, p, side));
                     t.touch();
                 }
                 Op::SelUpdate { col, row, right_half } => {
                     let side = if right_half { Side::Right } else { Side::Left };
+                    let p = point(col, row);
                     if let Some(sel) = t.term_mut().selection.as_mut() {
-                        sel.update(point(col, row), side);
+                        sel.update(p, side);
+                        if let Some(k) = self.kept.as_mut() {
+                            k.update(t, p, side);
+                        }
                     }
                     t.touch();
                 }
                 Op::SelClear => {
+                    self.kept = None;
                     if t.term().selection.is_some() {
                         t.term_mut().selection = None;
                         t.touch();
