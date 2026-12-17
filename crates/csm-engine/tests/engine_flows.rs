@@ -1237,6 +1237,42 @@ fn session_and_group_steps_walk_the_sidebar_across_groups_without_wrapping() {
     }
 }
 
+/// The focused session may be asleep, or the only one listed of a collapsed group.
+#[test]
+fn steps_start_from_the_focused_session_even_when_it_sleeps_or_its_group_is_collapsed() {
+    let h = H::new();
+    let ids: Vec<String> = (0..5).map(|_| h.session("pwsh")).collect();
+    let step = |tool: &str, params: serde_json::Value| h.ok(tool, params).data["session_id"].as_str().map(str::to_owned);
+    for (tool, lands) in [("session_focus_next", 3), ("session_focus_prev", 1)] {
+        h.ok("session_focus", json!({"session_id": ids[2]}));
+        h.ok("session_sleep", json!({"session_id": ids[2]}));
+        assert_eq!(step(tool, json!({})).as_deref(), Some(ids[lands].as_str()), "{tool}");
+        h.ok("session_wake", json!({"session_id": ids[2]}));
+    }
+    // Groups One (0), Two (1, asleep) and the ungrouped: from Two, down is the ungrouped, up is One.
+    for (i, name) in ["One", "Two"].into_iter().enumerate() {
+        let g = h.ok("group_new", json!({"name": name})).data["group_id"].clone();
+        h.ok("session_move_to_group", json!({"session_id": ids[i], "group_id": g}));
+    }
+    for (tool, lands) in [("group_focus_next", 2), ("group_focus_prev", 0)] {
+        h.ok("session_focus", json!({"session_id": ids[1]}));
+        h.ok("session_sleep", json!({"session_id": ids[1]}));
+        assert_eq!(step(tool, json!({})).as_deref(), Some(ids[lands].as_str()), "{tool}");
+        h.ok("session_wake", json!({"session_id": ids[1]}));
+    }
+}
+
+#[test]
+fn an_mcp_client_cannot_pick_the_session_a_step_lands_on() {
+    let h = H::new();
+    let a = h.session("pwsh");
+    h.session("pwsh");
+    for tool in ["session_focus_next", "session_focus_prev", "group_focus_next", "group_focus_prev"] {
+        let got = h.engine.call(ext(None), tool, json!({"order": [a]}));
+        assert!(matches!(&got, Err(ToolError::Refused(m)) if m.contains("session_focus")), "{tool}: {got:?}");
+    }
+}
+
 #[test]
 fn back_and_forward_walk_the_focus_history_like_a_browser() {
     let h = H::new();

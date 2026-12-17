@@ -361,14 +361,13 @@ impl ViewOverlay {
         let forward = matches!(id, "session_focus_next" | "group_focus_next");
         let fact = if matches!(id, "session_focus_next" | "session_focus_prev") {
             let at = self.focused.as_deref().and_then(|f| order.iter().position(|s| s.id == f));
-            step_to(at, order.len(), forward).and_then(|i| order.get(i).copied())
+            steps(at, order.len(), forward).into_iter().filter_map(|i| order.get(i).copied()).find(|s| !s.asleep)
         } else {
-            let groups: Vec<&str> =
-                facts.groups.iter().map(String::as_str).chain(std::iter::once("")).filter(|g| order.iter().any(|s| nav_group(facts, s) == *g)).collect();
+            let groups: Vec<&str> = facts.groups.iter().map(String::as_str).chain(std::iter::once("")).collect();
             let here = self.focused.as_deref().and_then(|f| facts.session(f)).map(|s| nav_group(facts, s));
             let at = here.and_then(|h| groups.iter().position(|g| *g == h));
-            step_to(at, groups.len(), forward).and_then(|i| groups.get(i).copied()).and_then(|g| {
-                let inside = |s: &&SessionFact| nav_group(facts, s) == g;
+            steps(at, groups.len(), forward).into_iter().filter_map(|i| groups.get(i).copied()).find_map(|g| {
+                let inside = |s: &&SessionFact| !s.asleep && nav_group(facts, s) == g;
                 let last = self.group_focus.get(g).and_then(|id| order.iter().copied().filter(inside).find(|s| s.id == *id));
                 last.or_else(|| order.iter().copied().find(inside))
             })
@@ -603,27 +602,36 @@ fn nav_group<'a>(facts: &ViewFacts, s: &'a SessionFact) -> &'a str {
     if facts.has_group(&s.group) { s.group.as_str() } else { "" }
 }
 
-/// The awake sessions in the steps' order: `order` (known ids, the first time each), else each group
-/// in order, then the ungrouped.
+/// The sessions in the steps' order: `order` (known ids, the first time each), else each group in
+/// order, then the ungrouped. The sleeping ones too: a step may start from one.
 fn nav_order(facts: &ViewFacts, order: Option<Vec<String>>) -> Vec<&SessionFact> {
     let mut seen = BTreeSet::new();
     match order {
-        Some(ids) => ids.iter().filter_map(|id| facts.session(id)).filter(|s| !s.asleep && seen.insert(s.id.as_str())).collect(),
+        Some(ids) => ids.iter().filter_map(|id| facts.session(id)).filter(|s| seen.insert(s.id.as_str())).collect(),
         None => {
             let groups = facts.groups.iter().map(String::as_str).chain(std::iter::once(""));
-            groups.flat_map(|g| facts.sessions.iter().filter(move |s| !s.asleep && nav_group(facts, s) == g)).collect()
+            groups.flat_map(|g| facts.sessions.iter().filter(move |s| nav_group(facts, s) == g)).collect()
         }
     }
 }
 
-/// The place after (or before) `at` among `n`, with no wrap; from nowhere, the first (or the last).
-fn step_to(at: Option<usize>, n: usize, forward: bool) -> Option<usize> {
-    match (at, forward) {
-        (Some(a), true) => Some(a + 1).filter(|i| *i < n),
-        (Some(a), false) => a.checked_sub(1),
-        (None, true) => (n > 0).then_some(0),
-        (None, false) => n.checked_sub(1),
-    }
+/// The places to try after (or before) `at` among `n`, nearest first, with no wrap; from nowhere, all
+/// of them from the first (or the last).
+fn steps(at: Option<usize>, n: usize, forward: bool) -> Vec<usize> {
+    if forward { (at.map_or(0, |a| a + 1)..n).collect() } else { (0..at.unwrap_or(n)).rev().collect() }
+}
+
+/// One of the steps between sessions as the client runs it when the host does not list it (an office
+/// on 2.0.0): the overlay needs nothing of the host but `session_focus`.
+pub fn own_step(id: &str) -> Option<ToolInfo> {
+    NAV_STEPS.contains(&id).then(|| ToolInfo {
+        id: id.to_owned(),
+        title: String::new(),
+        summary: String::new(),
+        toolset: csm_engine::Toolset::Core,
+        effects: Effects::CHANGES_UI_STATE,
+        input_schema: Value::Null,
+    })
 }
 
 /// Runs a call against the overlay when its [`route`] is [`Route::Local`], [`Route::Focus`],
@@ -1054,6 +1062,26 @@ mod tests {
         assert_eq!(go("session_forward", none()), None, "a new focus clears Forward");
         assert!(apply(&mut o, &facts, &tool("session_focus_next"), json!({"order": "a"})).is_err());
         assert_eq!(o.focused.as_deref(), Some("d"), "a refused step changes nothing");
+    }
+
+    /// Sleep the session you are in and press Down: the one below it, not the top of the list.
+    #[test]
+    fn the_steps_start_from_a_sleeping_session_and_from_a_group_with_none_awake() {
+        let mut facts = world();
+        facts.sessions.push(SessionFact { id: "e".into(), group: "work".into(), asleep: false });
+        let from = |facts: &ViewFacts, at: &str, id: &str| {
+            let mut o = ViewOverlay { focused: Some(at.into()), ..ViewOverlay::default() };
+            match apply(&mut o, facts, &own_step(id).unwrap(), json!({})).unwrap() {
+                Applied::Focused { session_id, .. } => Some(session_id),
+                _ => None,
+            }
+        };
+        assert_eq!(from(&facts, "b", "session_focus_next").as_deref(), Some("e"));
+        assert_eq!(from(&facts, "b", "session_focus_prev").as_deref(), Some("a"));
+        facts.sessions.iter_mut().filter(|s| s.group == "home").for_each(|s| s.asleep = true);
+        assert_eq!(from(&facts, "d", "group_focus_next").as_deref(), Some("c"));
+        assert_eq!(from(&facts, "d", "group_focus_prev").as_deref(), Some("a"));
+        assert!(own_step("session_close").is_none());
     }
 
     #[test]

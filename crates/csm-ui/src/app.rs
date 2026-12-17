@@ -2689,6 +2689,8 @@ impl CsmApp {
             }
             for tool in ["session_back", "session_forward"] {
                 if self.bound(ctx, tool) {
+                    // Out of a region F6 entered: the keyboard goes to the session's terminal.
+                    self.ui.region = None;
                     self.run(ctx, Action::Tool(tool, json!({})));
                 }
             }
@@ -2902,7 +2904,7 @@ impl CsmApp {
         lock(&self.host).views.values().any(|v| v.id() == focused)
     }
 
-    /// A text field has the keyboard (Settings, the sidebar filter): Ctrl+Shift+arrows select
+    /// A text field has the keyboard (Settings, a name being typed): Ctrl+Shift+arrows select
     /// words there, so the session keys leave them alone.
     fn text_field_focused(ctx: &egui::Context) -> bool {
         ctx.memory(|m| m.focused()).is_some_and(|f| egui::text_edit::TextEditState::load(ctx, f).is_some())
@@ -2911,8 +2913,9 @@ impl CsmApp {
     /// The sessions top to bottom as the sidebar lists them, across groups, for
     /// `session_focus_next` and the other order-taking steps: each group in order (worktrees
     /// nested, live before asleep), then the ungrouped. With group headers, a collapsed group's
-    /// sessions are left out, as the list hides them; flat, it is one list.
-    pub(crate) fn nav_order(&self) -> Vec<SessionId> {
+    /// sessions are left out, as the list hides them, but for the active one: the step starts there.
+    /// Flat, it is one list.
+    pub fn nav_order(&self) -> Vec<SessionId> {
         use crate::model::{GroupMode, SessionView};
         use screens::sidebar::{SideItem, nest};
         let ids = |ss: &[&SessionView]| -> Vec<SessionId> {
@@ -2929,23 +2932,22 @@ impl CsmApp {
             return ids(&model.sessions.iter().collect::<Vec<_>>());
         }
         let headers = model.group_mode == GroupMode::Headers;
+        let active = |s: &SessionView| model.active.as_deref() == Some(s.id.as_str());
         let mut out = Vec::new();
         for g in &model.groups {
-            if headers && g.collapsed {
-                continue;
-            }
-            out.extend(ids(&model.sessions.iter().filter(|s| s.group.as_deref() == Some(g.id.as_str())).collect::<Vec<_>>()));
+            let hidden = headers && g.collapsed;
+            out.extend(ids(&model.sessions.iter().filter(|s| s.group.as_deref() == Some(g.id.as_str()) && (!hidden || active(s))).collect::<Vec<_>>()));
         }
-        let ungrouped_collapsed = headers && model.group("ungrouped").is_some_and(|g| g.collapsed);
-        if !ungrouped_collapsed {
-            out.extend(ids(&model.sessions.iter().filter(|s| s.group.as_ref().is_none_or(|g| model.group(g).is_none())).collect::<Vec<_>>()));
-        }
+        let hidden = headers && model.group("ungrouped").is_some_and(|g| g.collapsed);
+        let loose = |s: &&SessionView| s.group.as_ref().is_none_or(|g| model.group(g).is_none());
+        out.extend(ids(&model.sessions.iter().filter(|s| loose(s) && (!hidden || active(s))).collect::<Vec<_>>()));
         out
     }
 
     /// Runs one of the steps that take the sidebar's order (`session_focus_next` and the like).
     fn nav_step(&mut self, ctx: &egui::Context, tool: &'static str) {
         let order = self.nav_order();
+        self.ui.region = None;
         self.run(ctx, Action::Tool(tool, json!({"order": order})));
     }
 

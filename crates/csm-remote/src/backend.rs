@@ -417,7 +417,7 @@ impl ToolPort for RemoteBackend {
             return;
         }
         let call = Call { id: id.to_owned(), params: params.clone() };
-        let tool = self.tools.iter().find(|t| t.id == id).cloned();
+        let tool = self.tools.iter().find(|t| t.id == id).cloned().or_else(|| view_overlay::own_step(id));
         let Some(tool) = tool else {
             // Not in the host's list (yet): the host answers with its own error.
             self.forward(call, None);

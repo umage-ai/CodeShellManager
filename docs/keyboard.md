@@ -50,25 +50,28 @@ from a Claude pane as shown.
 
 ## Moving between sessions
 
-The session, group and back/forward keys work from anywhere, a focused terminal included, and the
+The session, group and back/forward keys work from anywhere in the main window, a focused terminal
+included (in a torn-off window they go to its program), and the
 keyboard stays in (or moves to) the terminal of the session they land on, so you can type at once.
 
 - **Up and down** follow the sidebar as it is drawn: each group in order (worktrees under their
   repository, live sessions before sleeping ones), then the ungrouped. With group headers, a
   collapsed group is passed over; with the rail, the rail switches to the group of the session you
   land on. They stop at the first and the last session rather than wrapping round.
-- **Group up and down** land on the session you last used in that group, else its first one.
+- **Group up and down** land on the session you last used in that group, else its first one (the
+  ungrouped: always the first).
   Groups with no awake session are passed over.
 - **Back and forward** work as in a browser: Back returns to the session you were in before,
   Forward undoes Back, and focusing a session any other way clears what Forward can reach.
 - Sleeping sessions are skipped and never woken; closed ones drop out of the history.
-- In a text field (Settings, the sidebar filter) these keys stay with the field, which selects
+- In a text field (Settings, a name you are typing) these keys stay with the field, which selects
   words and lines with them.
 - `Ctrl+Tab` keeps its own behaviour: it wraps round the live sessions of the rail's tab.
 
 PowerShell (PSReadLine) selects a word with Ctrl+Shift+Left and Right, and loses that while
 CodeShellManager is in front. Rebind *Back* and *Forward* in Settings › Keyboard if you need it
-(Ctrl+Alt+Home and Ctrl+Alt+End are free, for one).
+(Ctrl+Alt+Home and Ctrl+Alt+End are free, for one). Editors that use Ctrl+Shift with the arrows or
+PgUp and PgDn (micro, a configured emacs or nvim) lose those the same way.
 
 ## Scrolling a terminal
 

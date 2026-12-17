@@ -738,7 +738,8 @@ fn pane_focus_step(ctx: &mut Ctx<'_>, forward: bool) -> Reply {
 #[derive(Deserialize, schemars::JsonSchema, Default)]
 #[serde(default, deny_unknown_fields)]
 struct OrderParams {
-    /// Session ids top to bottom, as the sidebar shows them. Unknown and sleeping ids are skipped.
+    /// Session ids top to bottom, as the sidebar shows them (the app's own window only). Unknown ids
+    /// are skipped, sleeping ones never landed on.
     /// Default: each group in order (its sessions in sidebar order), then the ungrouped.
     order: Option<Vec<String>>,
 }
@@ -749,18 +750,38 @@ fn nav_group(state: &crate::state::State, s: &ShellSession) -> String {
     if state.app.groups.iter().any(|g| g.id == s.group_id) { s.group_id.clone() } else { String::new() }
 }
 
-/// The awake sessions in navigation order: `order` (known, awake ids, first time each), else each
-/// group in order, then the ungrouped.
+/// The sessions in navigation order: `order` (known ids, first time each), else each group in order,
+/// then the ungrouped. The sleeping ones too: a step may start from one, it only never lands there.
 fn nav_order(state: &crate::state::State, order: Option<Vec<String>>) -> Vec<String> {
-    let awake = |id: &str| state.app.sessions.iter().any(|s| s.id == id && !s.is_dormant);
     if let Some(order) = order {
         let mut seen = std::collections::HashSet::new();
-        return order.into_iter().filter(|id| awake(id) && seen.insert(id.clone())).collect();
+        return order.into_iter().filter(|id| state.app.sessions.iter().any(|s| s.id == *id) && seen.insert(id.clone())).collect();
     }
     let groups = state.app.groups.iter().map(|g| g.id.clone()).chain(std::iter::once(String::new()));
     groups
-        .flat_map(|g| state.app.sessions.iter().filter(move |s| !s.is_dormant && nav_group(state, s) == g).map(|s| s.id.clone()).collect::<Vec<_>>())
+        .flat_map(|g| state.app.sessions.iter().filter(move |s| nav_group(state, s) == g).map(|s| s.id.clone()).collect::<Vec<_>>())
         .collect()
+}
+
+fn nav_awake(state: &crate::state::State, id: &str) -> bool {
+    state.app.sessions.iter().any(|s| s.id == id && !s.is_dormant)
+}
+
+/// The places to try after (or before) `at` among `n`, nearest first, with no wrap; from nowhere,
+/// all of them from the first (or the last).
+fn steps(at: Option<usize>, n: usize, forward: bool) -> Vec<usize> {
+    if forward { (at.map_or(0, |a| a + 1)..n).collect() } else { (0..at.unwrap_or(n)).rev().collect() }
+}
+
+/// The params of a step. Only the app's own window says what order its sidebar shows: with one of
+/// its own, an MCP client could focus any session it names, which `session_focus` asks about.
+fn step_params(ctx: &Ctx<'_>, params: Value) -> Result<OrderParams, ToolError> {
+    office_only(ctx)?;
+    let p: OrderParams = parse_params(params)?;
+    if p.order.is_some() && ctx.caller.is_external() {
+        return Err(ToolError::Refused("`order` is for the app's own window; leave it out, or use `session_focus` for a session you name".into()));
+    }
+    Ok(p)
 }
 
 /// A paired device steps through its own view (`view_overlay`) and sends `session_focus` for where it
@@ -784,27 +805,19 @@ fn session_focus_prev(ctx: &mut Ctx<'_>, params: Value) -> Reply {
     session_focus_step(ctx, params, false)
 }
 
-/// Focuses the awake session after (or before) the focused one in the navigation order. With no
-/// focused one in the order, forward takes the first and back the last. No wrap.
+/// Focuses the nearest awake session after (or before) the focused one in the navigation order. With
+/// no focused one in the order, forward takes the first and back the last. No wrap.
 fn session_focus_step(ctx: &mut Ctx<'_>, params: Value, forward: bool) -> Reply {
-    office_only(ctx)?;
-    let p: OrderParams = parse_params(params)?;
+    let p = step_params(ctx, params)?;
     let order = nav_order(ctx.state, p.order);
+    if !order.iter().any(|id| nav_awake(ctx.state, id)) {
+        return nothing("No awake session.");
+    }
     let at = ctx.state.rt.focused.as_deref().and_then(|f| order.iter().position(|x| x == f));
-    let to = match (at, forward) {
-        _ if order.is_empty() => return nothing("No awake session."),
-        (Some(a), true) => a + 1,
-        (Some(0), false) => return nothing("Already at the first session."),
-        (Some(a), false) => a - 1,
-        (None, true) => 0,
-        (None, false) => order.len() - 1,
-    };
-    match order.get(to) {
-        Some(id) => {
-            let id = id.clone();
-            lifecycle::focus(ctx, &id)
-        }
-        None => nothing("Already at the last session."),
+    let to = steps(at, order.len(), forward).into_iter().filter_map(|i| order.get(i)).find(|id| nav_awake(ctx.state, id)).cloned();
+    match to {
+        Some(id) => lifecycle::focus(ctx, &id),
+        None => nothing(if forward { "Already at the last session." } else { "Already at the first session." }),
     }
 }
 
@@ -820,29 +833,26 @@ fn group_focus_prev(ctx: &mut Ctx<'_>, params: Value) -> Reply {
 /// an awake session: the one last focused there when it is awake, else its first in the order.
 /// With nothing focused, forward takes the first such group and back the last. No wrap.
 fn group_focus_step(ctx: &mut Ctx<'_>, params: Value, forward: bool) -> Reply {
-    office_only(ctx)?;
-    let p: OrderParams = parse_params(params)?;
-    let order = nav_order(ctx.state, p.order);
+    let p = step_params(ctx, params)?;
     let state = &*ctx.state;
+    let order: Vec<String> = nav_order(state, p.order).into_iter().filter(|id| nav_awake(state, id)).collect();
+    if order.is_empty() {
+        return nothing("No awake session.");
+    }
     let group_of = |id: &str| state.app.sessions.iter().find(|s| s.id == id).map(|s| nav_group(state, s));
+    let inside = |id: &str, g: &str| group_of(id).as_deref() == Some(g);
     let mut groups: Vec<String> = state.app.groups.iter().map(|g| g.id.clone()).collect();
     groups.push(String::new());
-    // Only groups with an awake session in the order count.
-    groups.retain(|g| order.iter().any(|id| group_of(id).as_deref() == Some(g.as_str())));
     let here = state.rt.focused.as_deref().and_then(group_of).and_then(|g| groups.iter().position(|x| *x == g));
-    let to = match (here, forward) {
-        _ if groups.is_empty() => return nothing("No awake session."),
-        (Some(a), true) => a + 1,
-        (Some(0), false) => return nothing("Already in the first group."),
-        (Some(a), false) => a - 1,
-        (None, true) => 0,
-        (None, false) => groups.len() - 1,
-    };
-    let Some(g) = groups.get(to) else { return nothing("Already in the last group.") };
-    let last = state.app.ui.group_focus.get(g).filter(|id| order.contains(id) && group_of(id).as_deref() == Some(g.as_str()));
-    let first = || order.iter().find(|id| group_of(id).as_deref() == Some(g.as_str()));
-    let Some(id) = last.or_else(first).cloned() else { return nothing("No awake session.") };
-    lifecycle::focus(ctx, &id)
+    // The nearest group with an awake session in the order.
+    let to = steps(here, groups.len(), forward).into_iter().filter_map(|i| groups.get(i)).find_map(|g| {
+        let last = state.app.ui.group_focus.get(g).filter(|id| order.contains(id) && inside(id, g));
+        last.or_else(|| order.iter().find(|id| inside(id, g))).cloned()
+    });
+    match to {
+        Some(id) => lifecycle::focus(ctx, &id),
+        None => nothing(if forward { "Already in the last group." } else { "Already in the first group." }),
+    }
 }
 
 fn session_back(ctx: &mut Ctx<'_>, _params: Value) -> Reply {
