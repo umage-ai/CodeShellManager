@@ -280,6 +280,13 @@ pub struct ViewSetParams {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct GroupMoveParams {
+    pub group_id: String,
+    pub index: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CollapseParams {
     pub group_id: String,
     pub collapsed: bool,

@@ -637,6 +637,52 @@ fn dragging_a_row_onto_a_rail_tab_moves_it_to_that_group() {
     assert!(h.state().ui.drags.row.is_none(), "the drag ended");
 }
 
+fn group_order(h: &Harness<'static, csm_ui::CsmApp>) -> Vec<String> {
+    h.state().model.groups.iter().map(|g| g.id.clone()).collect()
+}
+
+#[test]
+fn dragging_a_group_tab_reorders_the_groups() {
+    let mut h = h();
+    assert_eq!(group_order(&h), ["odulodo", "umage", "ops"]);
+    let before = h.state().submitted().len();
+    // Odulodo (first) to just below Ops (last).
+    let from = h.get_by_label("Group tab: Odulodo").rect().center();
+    let last = h.get_by_label("Group tab: Ops").rect();
+    let to = egui::pos2(last.center().x, last.max.y - 2.0);
+    drag(&mut h, from, to - from);
+    let moves = calls_since(&h, before, "group_move");
+    assert_eq!(moves, vec![serde_json::json!({"group_id": "odulodo", "index": 2})]);
+    assert_eq!(group_order(&h), ["umage", "ops", "odulodo"]);
+    assert!(h.state().ui.drags.group.is_none(), "the drag ended");
+    assert!(calls_since(&h, before, "session_move_to_group").is_empty(), "no session moved");
+
+    // Dropped back on its own place: nothing to do.
+    let before = h.state().submitted().len();
+    let from = h.get_by_label("Group tab: Umage").rect().center();
+    drag(&mut h, from, vec2(0.0, 3.0));
+    assert!(calls_since(&h, before, "group_move").is_empty());
+    assert_eq!(group_order(&h), ["umage", "ops", "odulodo"]);
+}
+
+#[test]
+fn the_group_menu_moves_a_group_up_and_down() {
+    let mut h = h();
+    h.get_by_label("Group tab: Odulodo").click_secondary();
+    settle(&mut h);
+    assert!(!has(&h, "Move up"), "the first group has no Move up");
+    h.get_by_label("Move down").click();
+    settle(&mut h);
+    assert_eq!(group_order(&h), ["umage", "odulodo", "ops"]);
+
+    h.get_by_label("Group tab: Ops").click_secondary();
+    settle(&mut h);
+    assert!(!has(&h, "Move down"), "the last group has no Move down");
+    h.get_by_label("Move up").click();
+    settle(&mut h);
+    assert_eq!(group_order(&h), ["umage", "ops", "odulodo"]);
+}
+
 #[test]
 fn dragging_a_row_between_rows_reorders_by_anchor() {
     let mut h = h();

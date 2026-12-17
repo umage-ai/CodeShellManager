@@ -624,6 +624,8 @@ pub struct Drags {
     pub row: Option<SessionId>,
     /// A Free-mode pane header being dragged onto another pane's edge.
     pub pane: Option<SessionId>,
+    /// A group's rail tab being dragged to a new place in the group order.
+    pub group: Option<String>,
 }
 
 /// Ephemeral UI state.
@@ -3085,6 +3087,7 @@ impl CsmApp {
         if !ctx.input(|i| i.pointer.any_down()) {
             self.ui.drags.row = None;
             self.ui.drags.pane = None;
+            self.ui.drags.group = None;
         }
 
         for a in actions {

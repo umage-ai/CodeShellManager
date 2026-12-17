@@ -6,6 +6,9 @@ Release notes for 0.x (the WPF app, up to 0.11) are on the
 
 ## Unreleased
 
+- **Groups can be reordered.** Drag a group's tab up or down the rail, or use **Move up** /
+  **Move down** in the group's right-click menu (also from its ⋯ button in the headers view). The
+  order is saved, and the `Ctrl+1…9` shortcuts follow it.
 - **`--clean` works when a group tab was selected.** It starts without your groups but kept that tab
   selected, so changing the view and starting a session failed with "no group …".
 - **Windows: Ctrl+V pastes an image into Claude**, as it already did in a remote window. Claude

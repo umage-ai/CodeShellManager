@@ -130,6 +130,8 @@ monitor), with its own layout; closing that window docks it back.
 - Multi-select with Ctrl- and Shift-click, then sleep, wake, restart, close or move them together.
   Sort by name, folder, last active, branch, changes or repository.
 - Drag to reorder, or onto another group to move a session there.
+- Drag a group's rail tab up or down to reorder the groups, or use **Move up / Move down** in its
+  right-click menu.
 - The **Needs you** inbox sits on top: approvals and questions, oldest first, then finished or
   failed sessions you haven't looked at. Hide it if you like; `Ctrl+J` keeps working.
 
