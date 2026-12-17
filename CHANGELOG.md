@@ -6,6 +6,9 @@ Release notes for 0.x (the WPF app, up to 0.11) are on the
 
 ## Unreleased
 
+- **A pane no longer stays cut off after you used its session from another computer.** The session
+  kept the other window's width, so long lines ran out of the pane until you resized it. Now a
+  click or a key in a pane gives the session that pane's size, on either computer.
 - **`--clean` works when a group tab was selected.** It starts without your groups but kept that tab
   selected, so changing the view and starting a session failed with "no group …".
 - **Windows: Ctrl+V pastes an image into Claude**, as it already did in a remote window. Claude

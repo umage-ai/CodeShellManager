@@ -814,6 +814,7 @@ impl TerminalView {
         let to_cell = |pos: Pos2| cell_of(pos, origin, ppp, cell_w, cell_h, cols, rows);
         let mut open_link = None;
         let mut typed = false;
+        let mut pressed_here = false;
         if focused && self.paste.step(&events, ui.input(|i| i.modifiers)) {
             // A paste of something that isn't text (an image): send the program's own image-paste
             // key (`image_paste_key`), so it (Claude Code) reads the clipboard itself. A remote
@@ -889,6 +890,7 @@ impl TerminalView {
                     };
                     let report = input::mouse_reporting(mode) && !modifiers.shift;
                     let (col, row, right_half) = to_cell(pos);
+                    pressed_here |= pressed && hovered && body.contains(pos);
                     // Ctrl+click (Cmd+click) on a link opens it, even where the program reads
                     // the mouse; it starts no selection and reaches no program.
                     if pressed
@@ -999,6 +1001,9 @@ impl TerminalView {
                 }
                 _ => {}
             }
+        }
+        if typed || pressed_here {
+            source.claim_size();
         }
         if typed {
             self.ops.push(Op::ScrollBottom);
