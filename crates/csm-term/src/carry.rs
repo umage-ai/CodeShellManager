@@ -57,7 +57,7 @@ impl Carried {
             return None;
         }
         let from_lo = raw_range.is_none_or(|r| began.is_some_and(|b| b <= r.start));
-        Some(Self { ty: sel.ty, alt: g.alt, lo: g.pos(lo), hi: hi.map(|p| g.pos(p)), from_lo, text: g.text(lo, hi) })
+        Some(Self { ty: sel.ty, alt: g.alt, lo: g.pos(lo), hi: hi.map(|p| g.end(p)), from_lo, text: g.text(lo, hi) })
     }
 
     /// The selection in `t`, if it holds the same text there.
@@ -136,6 +136,12 @@ impl<'a> Lines<'a> {
         let first = self.first_row(p.line);
         let before: usize = (first.0..p.line.0).map(|l| self.width(Line(l))).sum();
         Pos { breaks: if p.line < self.cursor { -n } else { n }, offset: before + p.column.0 }
+    }
+
+    /// [`Self::pos`] for a selection's last cell: one on the blank of a wide character that did not
+    /// fit ends before it. (A first cell there is right as it is: it names the wide character.)
+    fn end(&self, p: Point) -> Pos {
+        self.pos(Point::new(p.line, p.column.min(Column(self.width(p.line).saturating_sub(1)))))
     }
 
     /// The cell at `pos`, and whether the line, or the screen, ends before it (then: the last cell).

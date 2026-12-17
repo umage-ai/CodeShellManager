@@ -345,7 +345,8 @@ impl Terminal {
     /// the same text stands at the same place here.
     pub fn take_selection_from(&mut self, old: &Terminal) {
         self.select_carried(carry::Carried::of(old));
-        self.touch();
+        // On from the old one's count: a renderer that cached the old screen must not take this for it.
+        self.generation = self.generation.max(old.generation).wrapping_add(1);
     }
 
     fn select_carried(&mut self, carried: Option<carry::Carried>) {

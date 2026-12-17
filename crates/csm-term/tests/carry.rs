@@ -116,6 +116,27 @@ fn the_fresh_screen_of_the_same_session_keeps_it_and_other_text_does_not() {
     }
 }
 
+/// A renderer caches on the generation: the new screen must not look like the old one.
+#[test]
+fn a_fresh_screen_counts_on_from_the_old_one() {
+    let old = term(40, 6, "a\r\nb\r\nc");
+    let mut fresh = term(40, 6, "d");
+    fresh.take_selection_from(&old);
+    assert!(fresh.generation() > old.generation());
+    let mut next = term(40, 6, "e");
+    next.take_selection_from(&fresh);
+    assert!(next.generation() > fresh.generation());
+}
+
+/// Nine columns hold four wide characters and a blank; the whole row selected ends on the blank.
+#[test]
+fn a_row_of_wide_characters_selected_to_its_edge_stays() {
+    let mut t = term(9, 6, "漢字漢字漢字漢字\r\n");
+    select(&mut t, SelectionType::Simple, (0, 0, L), (0, 8, R));
+    t.resize(GridSize::new(20, 6));
+    assert_eq!(copied(&t).unwrap(), "漢字漢字");
+}
+
 #[test]
 fn a_full_screen_programs_rows_do_not_wrap() {
     let mut t = term(40, 6, "\x1b[?1049h\x1b[2;1Hshort\x1b[3;1Hanother one here");
@@ -163,6 +184,12 @@ fn random_selections_survive_random_sizes() {
         let mut end = || (top + rnd((bottom - top + 1) as u64) as i32, rnd(cols as u64) as usize, if rnd(2) == 0 { L } else { R });
         let (a, b) = (end(), end());
         select(&mut t, SelectionType::Simple, a, b);
+        // Ending on the blank of a wide character that did not fit, the emulator's own copy adds a
+        // character from elsewhere: nothing to compare with.
+        let on_blank = |p: Point| t.term().grid()[p].flags.contains(csm_term::alacritty_terminal::term::cell::Flags::LEADING_WIDE_CHAR_SPACER);
+        if t.term().selection.as_ref().and_then(|s| s.to_range(t.term())).is_some_and(|r| on_blank(r.end)) {
+            continue;
+        }
         let Some(want) = copied(&t).map(|s| solid(&s)).filter(|s| !s.is_empty()) else { continue };
         for _ in 0..4 {
             let (c, r) = (4 + rnd(60) as u16, 3 + rnd(20) as u16);

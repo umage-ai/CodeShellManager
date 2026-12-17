@@ -363,7 +363,15 @@ fn drag_and_copy(during: impl Fn(&Rec), after: impl Fn(&Rec)) -> (Vec<String>, V
     h.event(Event::Copy);
     h.step();
     let keys = h.state().source.keys.lock().unwrap().clone();
-    (copied(&h), keys)
+    let got = copied(&h);
+    // Once more, where the first did nothing at all.
+    if got.is_empty() && keys.is_empty() {
+        h.event(Event::Copy);
+        h.step();
+        assert!(copied(&h).is_empty());
+        return (vec!["nothing".into()], h.state().source.keys.lock().unwrap().clone());
+    }
+    (got, keys)
 }
 
 /// The size the office gives the terminal when a click makes this pane the one that types.
@@ -391,10 +399,48 @@ fn a_resize_after_the_drag_does_not_lose_the_selection() {
     assert!(keys.is_empty(), "Ctrl+C copied, it did not interrupt: {keys:?}");
 }
 
-/// Output that clears the highlight gives Ctrl+C back to the program.
+/// Output that clears the highlight gives Ctrl+C back to the program, but not the press that was
+/// meant for the text highlighted a moment ago.
 #[test]
-fn ctrl_c_interrupts_once_output_cleared_the_selection() {
-    let (copied, keys) = drag_and_copy(|_| {}, |s| s.term.lock().unwrap().advance(b"\x1b[H\x1b[2Kother"));
-    assert!(copied.is_empty(), "{copied:?}");
-    assert_eq!(keys, [vec![0x03]]);
+fn ctrl_c_interrupts_again_after_output_cleared_the_selection_but_not_at_once() {
+    let repaint = |s: &Rec| {
+        office_resizes(s);
+        s.term.lock().unwrap().advance(b"\x1b[2J\x1b[3J\x1b[Hhello world\r\n");
+    };
+    for after in [(|s: &Rec| s.term.lock().unwrap().advance(b"\x1b[H\x1b[2Kother")) as fn(&Rec), repaint] {
+        let (copied, keys) = drag_and_copy(|_| {}, after);
+        assert_eq!(copied, ["nothing"], "the first press");
+        assert_eq!(keys, [vec![0x03]], "the second");
+    }
+}
+
+/// A click whose pointer slips over a cell's edge selects nothing: Ctrl+C is the program's.
+#[test]
+fn ctrl_c_interrupts_after_a_drag_that_covers_nothing() {
+    let (mut h, cw, ch) = small(b"hello world\r\n");
+    let at = |x: f32| cell_pos(cw, ch, 3.0, 0.0) + vec2(cw * x, 0.0);
+    for e in [Event::PointerMoved(at(0.3)), left(at(0.3), true), Event::PointerMoved(at(0.7)), left(at(0.7), false), Event::Copy] {
+        h.event(e);
+        h.step();
+    }
+    assert_eq!(h.state().source.keys.lock().unwrap().clone(), [vec![0x03]]);
+}
+
+/// Text highlighted through another pane on the same session copies here too.
+#[test]
+fn a_selection_made_in_another_pane_copies() {
+    let (mut h, ..) = small(b"hello world\r\n");
+    {
+        use csm_term::alacritty_terminal::index::{Column, Line, Point, Side};
+        use csm_term::alacritty_terminal::selection::{Selection, SelectionType};
+        let mut t = h.state().source.term.lock().unwrap();
+        let mut s = Selection::new(SelectionType::Simple, Point::new(Line(0), Column(0)), Side::Left);
+        s.update(Point::new(Line(0), Column(4)), Side::Right);
+        t.term_mut().selection = Some(s);
+        t.touch();
+    }
+    h.step();
+    h.event(Event::Copy);
+    h.step();
+    assert_eq!(copied(&h), ["hello"]);
 }
