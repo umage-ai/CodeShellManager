@@ -790,8 +790,10 @@ impl Worker {
         match s.follower.on_frame(frame) {
             Ok(TermUpdate::Attached(a)) => {
                 let mut t = lock(&s.term);
-                *t = new_terminal(a.cols, a.rows);
-                feed(&mut t, &a.vt);
+                let mut fresh = new_terminal(a.cols, a.rows);
+                feed(&mut fresh, &a.vt);
+                fresh.take_selection_from(&t);
+                *t = fresh;
                 s.mode.store(t.mode().bits(), Ordering::Release);
                 s.state.store(RUNNING, Ordering::Release);
             }

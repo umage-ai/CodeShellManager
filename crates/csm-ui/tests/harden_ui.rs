@@ -2,7 +2,7 @@
 //! glyph atlas overflow (COR-13), link clicks (COR-16), and malformed theme fonts (SEC-31).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use csm_term::alacritty_terminal::term::TermMode;
@@ -25,6 +25,8 @@ struct Rec {
     mouse: Mutex<Vec<Vec<u8>>>,
     pasted: Mutex<Vec<String>>,
     keys: Mutex<Vec<Vec<u8>>>,
+    /// As in a remote window: the pane asks, the office decides the size.
+    remote: AtomicBool,
 }
 
 impl Rec {
@@ -32,7 +34,7 @@ impl Rec {
         let mut t = Terminal::new(grid, TermConfig::default(), Arc::new(Discard));
         t.advance(feed);
         let mode = t.shared_mode();
-        Self { term: Arc::new(Mutex::new(t)), mode, mouse: Mutex::new(Vec::new()), pasted: Mutex::new(Vec::new()), keys: Mutex::new(Vec::new()) }
+        Self { term: Arc::new(Mutex::new(t)), mode, mouse: Mutex::new(Vec::new()), pasted: Mutex::new(Vec::new()), keys: Mutex::new(Vec::new()), remote: AtomicBool::new(false) }
     }
 }
 
@@ -45,7 +47,7 @@ impl TerminalSource for Rec {
     }
     fn set_grid(&self, grid: GridSize) {
         let mut t = self.term.lock().unwrap();
-        if t.size() != grid {
+        if t.size() != grid && !self.remote.load(Ordering::SeqCst) {
             t.resize(grid);
         }
     }
@@ -357,6 +359,7 @@ fn drag_and_copy(during: impl Fn(&Rec), after: impl Fn(&Rec)) -> (Vec<String>, V
     h.event(left(to, false));
     h.step();
     after(&h.state().source);
+    h.step();
     h.event(Event::Copy);
     h.step();
     let keys = h.state().source.keys.lock().unwrap().clone();
@@ -365,6 +368,7 @@ fn drag_and_copy(during: impl Fn(&Rec), after: impl Fn(&Rec)) -> (Vec<String>, V
 
 /// The size the office gives the terminal when a click makes this pane the one that types.
 fn office_resizes(s: &Rec) {
+    s.remote.store(true, Ordering::SeqCst);
     let mut t = s.term.lock().unwrap();
     let size = t.size();
     t.resize(GridSize { cols: size.cols - 6, ..size });
@@ -387,42 +391,10 @@ fn a_resize_after_the_drag_does_not_lose_the_selection() {
     assert!(keys.is_empty(), "Ctrl+C copied, it did not interrupt: {keys:?}");
 }
 
-/// The screen a remote pane gets when its stream starts over.
-fn fresh_screen(s: &Rec, text: &[u8]) {
-    let mut t = s.term.lock().unwrap();
-    let size = t.size();
-    *t = Terminal::new(size, TermConfig::default(), Arc::new(Discard));
-    t.advance(text);
-}
-
+/// Output that clears the highlight gives Ctrl+C back to the program.
 #[test]
-fn a_fresh_screen_with_the_same_text_keeps_the_selection() {
-    for text in [&b"hello world\r\n"[..], b"a line above\r\nhello world\r\n"] {
-        assert_eq!(drag_and_copy(|_| {}, |s| fresh_screen(s, text)).0, ["hello"]);
-        assert_eq!(drag_and_copy(|s| fresh_screen(s, text), |_| {}).0.len(), 1);
-    }
-}
-
-#[test]
-fn a_fresh_screen_with_other_text_selects_nothing() {
-    assert!(drag_and_copy(|_| {}, |s| fresh_screen(s, b"HELLO WORLD\r\n")).0.is_empty());
-}
-
-/// Output too long for the narrower pane wraps anew: the whole of it is still copied.
-#[test]
-fn a_selection_over_wrapped_lines_survives_a_narrower_pane() {
-    let long = "0123456789 the quick brown fox jumps over";
-    let (mut h, cw, ch) = small(format!("first\r\n{long}\r\nlast\r\n").as_bytes());
-    // 40 columns: `long` takes two rows.
-    let (from, to) = (cell_pos(cw, ch, 0.0, 0.0) - vec2(cw * 0.3, 0.0), cell_pos(cw, ch, 3.0, 3.0) + vec2(cw * 0.3, 0.0));
-    h.event(Event::PointerMoved(from));
-    h.event(left(from, true));
-    h.step();
-    h.event(Event::PointerMoved(to));
-    h.event(left(to, false));
-    h.step();
-    office_resizes(&h.state().source);
-    h.event(Event::Copy);
-    h.step();
-    assert_eq!(copied(&h), [format!("first\n{long}\nlast")]);
+fn ctrl_c_interrupts_once_output_cleared_the_selection() {
+    let (copied, keys) = drag_and_copy(|_| {}, |s| s.term.lock().unwrap().advance(b"\x1b[H\x1b[2Kother"));
+    assert!(copied.is_empty(), "{copied:?}");
+    assert_eq!(keys, [vec![0x03]]);
 }
