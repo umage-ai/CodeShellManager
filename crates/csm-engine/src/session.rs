@@ -227,6 +227,9 @@ pub(crate) struct SessionIo {
     cells: AtomicU32,
     /// See [`TerminalHandle::claim_size`].
     size_claims: AtomicU64,
+    /// Held over a whole resize: the office and a device resize from threads of their own, and the
+    /// terminal and the PTY must end at the same size.
+    resizing: Mutex<()>,
 }
 
 /// Columns and rows in one word ([`SessionIo::cells`]).
@@ -274,6 +277,7 @@ impl SessionIo {
             resizes: Mutex::new(ResizeLog::default()),
             cells: AtomicU32::new(pack_cells(size)),
             size_claims: AtomicU64::new(0),
+            resizing: Mutex::new(()),
         })
     }
 
@@ -600,6 +604,7 @@ impl TerminalHandle {
     /// The pane's measured grid. The first call starts the PTY at exactly this size; later calls
     /// resize the terminal and the PTY.
     pub fn resize(&self, size: GridSize) {
+        let _one_at_a_time = self.0.resizing.lock().unwrap_or_else(PoisonError::into_inner);
         {
             let mut t = self.0.lock_terminal();
             let changed = t.size() != size;
