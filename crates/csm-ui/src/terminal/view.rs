@@ -837,7 +837,10 @@ impl TerminalView {
         let mut open_link = None;
         let mut typed = false;
         let mut pressed_here = false;
-        if focused && self.paste.step(&events, ui.input(|i| i.modifiers)) {
+        if !focused {
+            // What happens to a V meanwhile is not seen: nothing of it may stand when the keys return.
+            self.paste = PasteWatch::default();
+        } else if self.paste.step(&events, ui.input(|i| i.modifiers), ui.input(|i| i.time)) {
             // A paste of something that isn't text (an image): send the program's own image-paste
             // key (`image_paste_key`), so it (Claude Code) reads the clipboard itself. A remote
             // pane cannot: the office would read its own clipboard, so nothing is sent.
@@ -1117,33 +1120,45 @@ fn link_opens(uri: &str) -> bool {
 
 /// Ctrl+V (Cmd+V) with no text on the clipboard: egui-winit turns the shortcut into a text paste
 /// and drops the key press when there is no text, so a copied image never shows up as an event.
-/// The release still does: a V released with Ctrl held, with no press egui saw and no text
-/// pasted, is a paste of something else. (After craft-anything's `ui-egui/src/paste.rs`.)
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// The release still does: a V released with Ctrl held (or let go a moment before, as fingers do),
+/// with no press egui saw and no text pasted, is a paste of something else. (After
+/// craft-anything's `ui-egui/src/paste.rs`.)
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct PasteWatch {
+    /// egui saw the V go down: it is a key, not a paste.
     down: bool,
     text_pasted: bool,
-    command: bool,
+    /// Ctrl (Cmd) was held last frame, and when it was last seen held. Frames are drawn on input
+    /// only, so the frame that sees it go up counts as held too.
+    held: bool,
+    command_at: Option<f64>,
 }
 
+/// How long after Ctrl goes up the V may follow, in seconds.
+const PASTE_RELEASE_GAP: f64 = 0.5;
+
 impl PasteWatch {
-    fn step(&mut self, events: &[Event], held: egui::Modifiers) -> bool {
-        self.command |= held.command;
+    /// The events of a frame drawn at `now` (seconds), with the modifiers held at its end. Returns
+    /// whether they hold an image paste.
+    fn step(&mut self, events: &[Event], held: egui::Modifiers, now: f64) -> bool {
+        if held.command || self.held {
+            self.command_at = Some(now);
+        }
+        self.held = held.command;
         let mut wanted = false;
         for e in events {
             match e {
-                Event::Key { key: egui::Key::V, pressed: true, .. } | Event::Copy | Event::Cut => self.down = true,
+                Event::Key { key: egui::Key::V, pressed: true, .. } => self.down = true,
                 Event::Paste(_) => self.text_pasted = true,
                 Event::Key { key: egui::Key::V, pressed: false, modifiers, .. } => {
-                    wanted |= (self.command || modifiers.command) && !self.down && !self.text_pasted;
-                    *self = PasteWatch::default();
+                    let command = modifiers.command || self.command_at.is_some_and(|t| now - t <= PASTE_RELEASE_GAP);
+                    wanted |= command && !self.down && !self.text_pasted;
+                    self.down = false;
+                    self.text_pasted = false;
                 }
-                Event::Key { modifiers, .. } => self.command |= modifiers.command,
+                Event::Key { modifiers, .. } | Event::ModifiersChanged(modifiers) if modifiers.command => self.command_at = Some(now),
                 _ => {}
             }
-        }
-        if !held.command && !self.down {
-            self.command = false;
         }
         wanted
     }
@@ -1236,10 +1251,35 @@ mod tests {
     fn image_paste_is_a_release_without_press_or_text() {
         let mut w = PasteWatch::default();
         // Text on the clipboard: egui saw the paste; no raw ^V.
-        assert!(!w.step(&[Event::Paste("x".into()), key(false, true)], egui::Modifiers::COMMAND));
+        assert!(!w.step(&[Event::Paste("x".into()), key(false, true)], egui::Modifiers::COMMAND, 0.0));
         // Image on the clipboard: only the release arrives.
-        assert!(w.step(&[key(false, true)], egui::Modifiers::COMMAND));
+        assert!(w.step(&[key(false, true)], egui::Modifiers::COMMAND, 0.0));
         // Typing a plain v is no paste.
-        assert!(!w.step(&[key(true, false), key(false, false)], egui::Modifiers::NONE));
+        assert!(!w.step(&[key(true, false), key(false, false)], egui::Modifiers::NONE, 10.0));
+        // Nor is one typed right after a shortcut.
+        assert!(!w.step(&[], egui::Modifiers::COMMAND, 11.0));
+        assert!(!w.step(&[key(true, false)], egui::Modifiers::NONE, 11.1));
+        assert!(!w.step(&[key(false, false)], egui::Modifiers::NONE, 11.2));
+    }
+
+    #[test]
+    fn an_image_paste_counts_when_ctrl_goes_up_before_the_v() {
+        let mut w = PasteWatch::default();
+        assert!(!w.step(&[], egui::Modifiers::COMMAND, 0.0));
+        // Ctrl was held for a while with nothing drawn; it is up, the V is still down.
+        assert!(!w.step(&[], egui::Modifiers::NONE, 3.0));
+        assert!(w.step(&[key(false, false)], egui::Modifiers::NONE, 3.1));
+        // A V that comes up long after belongs to something else.
+        assert!(!w.step(&[key(false, false)], egui::Modifiers::NONE, 9.0));
+    }
+
+    #[test]
+    fn an_image_paste_counts_after_a_copy_or_a_cut() {
+        for e in [Event::Copy, Event::Cut] {
+            let mut w = PasteWatch::default();
+            assert!(!w.step(&[e], egui::Modifiers::COMMAND, 0.0));
+            assert!(!w.step(&[], egui::Modifiers::NONE, 0.0));
+            assert!(w.step(&[key(false, true)], egui::Modifiers::COMMAND, 0.0));
+        }
     }
 }
