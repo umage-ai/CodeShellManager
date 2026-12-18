@@ -510,6 +510,30 @@ fn a_typed_command_starts_this_session_only_unless_saved() {
     assert_eq!(set.params["value"], json!(["claude", "pwsh -NoLogo", "htop"]));
 }
 
+/// The engine leaves a slept session the active one: a second Ctrl+W, or the key held down, must not
+/// take it out of the sidebar.
+#[test]
+fn ctrl_w_pressed_twice_only_sleeps_the_session_when_the_setting_says_sleep() {
+    let mut r = rig(true);
+    let id = r.new_session(0);
+    r.until("the session", |r| r.h.state().model.active.as_deref() == Some(id.as_str()) && r.pty(0).is_some());
+    r.h.state_mut().prefs.close_button_sleeps = true;
+    r.h.state_mut().prefs.warn_on_close_when_busy = false;
+    let ctrl_w = |r: &mut Rig| {
+        r.h.key_press_modifiers(egui::Modifiers::CTRL | egui::Modifiers::COMMAND, egui::Key::W);
+        for _ in 0..20 {
+            r.h.step();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    ctrl_w(&mut r);
+    r.until("it to sleep", |r| r.h.state().model.session(&id).is_some_and(|s| !s.status.is_live()));
+    assert_eq!(r.h.state().model.active.as_deref(), Some(id.as_str()), "still the active session");
+    ctrl_w(&mut r);
+    ctrl_w(&mut r);
+    assert_eq!(r.engine.view().sessions.len(), 1, "it stays in the sidebar");
+}
+
 #[test]
 fn force_close_now_stops_waiting_for_a_wedged_claude() {
     // A Claude that ignores the console close, and a 30 s budget: without force, the board

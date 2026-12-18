@@ -298,3 +298,109 @@ fn dropping_a_selection_on_the_tab_it_is_in_moves_nothing() {
     assert!(calls_since(&h, before, "session_move_many").is_empty());
     assert_eq!(order(&h), o);
 }
+
+fn group_order(h: &H) -> Vec<String> {
+    h.state().model.groups.iter().map(|g| g.id.clone()).collect()
+}
+
+/// Press on `from`, move to `to` in steps, release there.
+fn drag(h: &mut H, from: egui::Pos2, to: egui::Pos2) {
+    h.event(Event::PointerMoved(from));
+    h.step();
+    h.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.step();
+    for i in 1..=6 {
+        h.event(Event::PointerMoved(from + (to - from) * (i as f32 / 6.0)));
+        h.step();
+    }
+    h.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.step();
+    settle(h);
+}
+
+#[test]
+fn dragging_a_rail_tab_moves_the_group_in_the_order() {
+    let mut h = h();
+    assert_eq!(group_order(&h), ["odulodo", "umage", "ops"]);
+    let before = h.state().submitted().len();
+    // Odulodo's tab onto the lower half of Ops' tab: it goes last.
+    let from = h.get_by_label("Group tab: Odulodo").rect().center();
+    let ops = h.get_by_label("Group tab: Ops").rect();
+    drag(&mut h, from, egui::pos2(ops.center().x, ops.max.y - 2.0));
+    assert_eq!(calls_since(&h, before, "group_move"), vec![json!({"group_id": "odulodo", "index": 2})]);
+    assert_eq!(group_order(&h), ["umage", "ops", "odulodo"]);
+    assert!(h.state().ui.drags.group.is_none(), "the drag ends on release");
+    // And back to the top, above Umage.
+    let before = h.state().submitted().len();
+    let from = h.get_by_label("Group tab: Odulodo").rect().center();
+    let umage = h.get_by_label("Group tab: Umage").rect();
+    drag(&mut h, from, egui::pos2(umage.center().x, umage.min.y + 2.0));
+    assert_eq!(calls_since(&h, before, "group_move"), vec![json!({"group_id": "odulodo", "index": 0})]);
+    assert_eq!(group_order(&h), ["odulodo", "umage", "ops"]);
+}
+
+#[test]
+fn a_rail_tab_let_go_outside_the_rail_or_dragged_with_the_right_button_moves_nothing() {
+    let mut h = h();
+    let before = h.state().submitted().len();
+    let from = h.get_by_label("Group tab: Odulodo").rect().center();
+    drag(&mut h, from, egui::pos2(900.0, 600.0));
+    let ops = h.get_by_label("Group tab: Ops").rect();
+    for (pos, pressed) in [(from, true), (egui::pos2(ops.center().x, ops.max.y - 2.0), false)] {
+        h.event(Event::PointerMoved(pos));
+        h.step();
+        h.event(Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+        h.step();
+    }
+    settle(&mut h);
+    assert!(calls_since(&h, before, "group_move").is_empty());
+    assert_eq!(group_order(&h), ["odulodo", "umage", "ops"]);
+}
+
+#[test]
+fn dropping_a_rail_tab_where_it_was_moves_nothing() {
+    let mut h = h();
+    let before = h.state().submitted().len();
+    let umage = h.get_by_label("Group tab: Umage").rect();
+    drag(&mut h, umage.center(), egui::pos2(umage.center().x + 1.0, umage.center().y + 3.0));
+    assert!(calls_since(&h, before, "group_move").is_empty());
+    assert_eq!(group_order(&h), ["odulodo", "umage", "ops"]);
+}
+
+#[test]
+fn the_group_slot_counts_the_other_tabs_above_the_pointer() {
+    use csm_ui::screens::sidebar::group_slot;
+    let tab = |id: &str, y: f32| (id.to_string(), egui::Rect::from_min_size(egui::pos2(0.0, y), egui::vec2(40.0, 40.0)));
+    let tabs = [tab("a", 0.0), tab("b", 44.0), tab("c", 88.0)];
+    assert_eq!(group_slot(&tabs, "a", 10.0), 0);
+    assert_eq!(group_slot(&tabs, "a", 70.0), 1, "past b's middle");
+    assert_eq!(group_slot(&tabs, "a", 500.0), 2, "below the last");
+    assert_eq!(group_slot(&tabs, "c", -10.0), 0, "above the first");
+    assert_eq!(group_slot(&tabs, "c", 50.0), 1, "between a and b's middle");
+}
+
+#[test]
+fn the_group_menu_moves_a_group_up_and_down_in_the_headers_view() {
+    let mut b = backend(ThemeKind::Mocha);
+    b.model_mut().group_mode = csm_ui::model::GroupMode::Headers;
+    let mut h = harness(app_with(b));
+    settle(&mut h);
+    let open = |h: &mut H, name: &str| {
+        h.get_by_label(&format!("Group: {name}")).click_secondary();
+        settle(h);
+        assert!(matches!(h.state().ui.menu, Some(Menu::Group { .. })), "the group menu opened");
+    };
+    // The first group can only go down; the last only up.
+    open(&mut h, "Odulodo");
+    assert!(!has(&h, "Move group up"));
+    h.get_by_label("Move group down").click();
+    settle(&mut h);
+    assert_eq!(group_order(&h), ["umage", "odulodo", "ops"]);
+    open(&mut h, "Ops");
+    assert!(!has(&h, "Move group down"));
+    h.get_by_label("Move group up").click();
+    settle(&mut h);
+    assert_eq!(group_order(&h), ["umage", "ops", "odulodo"]);
+    let moves: Vec<_> = h.state().submitted().iter().filter(|c| c.id == "group_move").map(|c| c.params.clone()).collect();
+    assert_eq!(moves, vec![json!({"group_id": "odulodo", "index": 1}), json!({"group_id": "ops", "index": 1})]);
+}

@@ -74,9 +74,13 @@ pub enum Action {
         tray: bool,
         remember: bool,
     },
-    /// Close one session from the UI (a pane's ✕, its ⋯ menu, the sidebar menu, Ctrl+W):
-    /// `session_close`, asking first when it is busy unless that warning is off.
+    /// Close one session from the UI (its ⋯ menu, the sidebar menu; the ✕ and Ctrl+W through
+    /// [`Action::CloseButton`]): `session_close`, asking first when it is busy unless that
+    /// warning is off.
     CloseSession(SessionId),
+    /// A pane's ✕ or the close shortcut (Ctrl+W): puts a live session to sleep when
+    /// `CloseButtonSleeps` is on, else (and for a session already asleep) [`Action::CloseSession`].
+    CloseButton(SessionId),
     /// A consent card was answered.
     Consent {
         request_id: u64,
@@ -371,6 +375,8 @@ pub struct Prefs {
     pub theme_dark: String,
     pub theme_light: String,
     pub warn_on_close_when_busy: bool,
+    /// `CloseButtonSleeps`: the pane's ✕ and Ctrl+W put the session to sleep (off by default).
+    pub close_button_sleeps: bool,
     pub terminal_font_size: Option<f32>,
     /// `TerminalFontFamily`: an installed family, or empty for the built-in font
     /// (`csm_core::terminal_font::family_choice`).
@@ -404,6 +410,7 @@ impl Default for Prefs {
             theme_dark: "mocha".into(),
             theme_light: "latte".into(),
             warn_on_close_when_busy: true,
+            close_button_sleeps: false,
             terminal_font_size: None,
             terminal_font_family: String::new(),
             terminal_slashed_zero: None,
@@ -622,6 +629,8 @@ pub struct Drags {
     pub float: Option<(SessionId, [f32; 4])>,
     /// A sidebar row being dragged (onto a rail tab, a group header, or between rows).
     pub row: Option<SessionId>,
+    /// A group tab being dragged along the rail, to another place in the group order.
+    pub group: Option<String>,
     /// A Free-mode pane header being dragged onto another pane's edge.
     pub pane: Option<SessionId>,
 }
@@ -791,6 +800,8 @@ pub struct PaneHost {
     pub shift_enter_newline: bool,
     /// `OptionAsMeta` (macOS): Option+letter in a pane sends ESC+letter.
     pub option_as_meta: bool,
+    /// `CloseButtonSleeps`: the pane's ✕ sleeps the session (its tooltip says so).
+    pub close_button_sleeps: bool,
 }
 
 impl PaneHost {
@@ -891,6 +902,7 @@ impl CsmApp {
                 clean_claude_copies: true,
                 shift_enter_newline: true,
                 option_as_meta: false,
+                close_button_sleeps: false,
             })),
             ui: UiState::default(),
             model,
@@ -1338,6 +1350,9 @@ impl CsmApp {
         if let Some(w) = s.bool("WarnOnCloseWhenBusy") {
             p.warn_on_close_when_busy = w;
         }
+        if let Some(b) = s.bool("CloseButtonSleeps") {
+            p.close_button_sleeps = b;
+        }
         if let Some(b) = s.bool("ShowToastNotifications") {
             p.notifications = b;
         }
@@ -1553,6 +1568,7 @@ impl CsmApp {
         host.clean_claude_copies = self.prefs.clean_claude_copies;
         host.shift_enter_newline = self.prefs.shift_enter_newline;
         host.option_as_meta = self.prefs.option_as_meta;
+        host.close_button_sleeps = self.prefs.close_button_sleeps;
         if host.renderer.fonts.coverage != want {
             host.renderer.fonts.coverage = want;
             if let Some(atlas) = host.renderer.atlas.as_mut() {
@@ -1922,6 +1938,24 @@ impl CsmApp {
                 self.ui.menu = None;
                 let Some(s) = self.model.session(&id) else { return };
                 let next = screens::panes::close_action(s, !self.prefs.warn_on_close_when_busy);
+                self.run(ctx, next);
+            }
+            Action::CloseButton(id) => {
+                self.ui.menu = None;
+                let Some(s) = self.model.session(&id) else { return };
+                let next = if self.prefs.close_button_sleeps && s.status.is_live() {
+                    // A remote window sees only what a session says of itself: a plain shell says
+                    // nothing, and the office does not refuse a sleep as it does a close.
+                    let unseen = self.remote.is_some() && self.backend.busy_sessions().is_none() && !s.is_claude();
+                    let cut_off = match () {
+                        () if self.busy_session_ids().contains(&id) => screens::panes::CutOff::Printing,
+                        () if unseen => screens::panes::CutOff::Unseen,
+                        () => screens::panes::CutOff::Nothing,
+                    };
+                    screens::panes::sleep_action(s, cut_off, !self.prefs.warn_on_close_when_busy)
+                } else {
+                    Action::CloseSession(id)
+                };
                 self.run(ctx, next);
             }
             Action::AskQuit if self.remote.is_some() => {
@@ -2615,8 +2649,11 @@ impl CsmApp {
             } else if self.bound(ctx, "run_start") {
                 self.run(ctx, Action::Tool("run_start", json!({"session_id": a})));
             }
-            if self.bound(ctx, "session_close") {
-                self.run(ctx, Action::CloseSession(a));
+            // A session that sleeps stays the active one: with Ctrl+W putting sessions to sleep, a
+            // second press (or the key held down) must not take it out of the sidebar.
+            let asleep = self.model.session(&a).is_some_and(|s| !s.status.is_live());
+            if self.bound(ctx, "session_close") && !(self.prefs.close_button_sleeps && asleep) {
+                self.run(ctx, Action::CloseButton(a));
             }
         }
         // Keyboard focus (docs/design/keyboard.md, sections 2 and 6). A mouse press leaves the
@@ -3085,6 +3122,7 @@ impl CsmApp {
         if !ctx.input(|i| i.pointer.any_down()) {
             self.ui.drags.row = None;
             self.ui.drags.pane = None;
+            self.ui.drags.group = None;
         }
 
         for a in actions {

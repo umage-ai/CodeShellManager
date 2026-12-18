@@ -231,6 +231,19 @@ fn worktree_new_opens_a_sibling_session_and_the_list_maps_sessions() {
     // Both sessions share one repo root (one busy slot).
     assert_eq!(v.session(&id).unwrap().repo_root.as_deref().map(str::to_lowercase), ns.repo_root.as_deref().map(str::to_lowercase));
 
+    // And one colour, which each keeps when it sleeps (git is not asked about a sleeping session).
+    let accent = |h: &H, id: &str| h.engine.view().session(id).unwrap().accent.clone();
+    assert_eq!(accent(&h, &id), csm_core::color::hex_color(&s(&r.a)), "the main checkout's own colour");
+    assert_eq!(accent(&h, &nid), accent(&h, &id));
+    // A worktree opened by its folder gets it as well, once git has answered.
+    let by_hand = session_in(&h, &path, "pwsh");
+    view_of(&h, &by_hand, "the worktree's repository", |s| s.worktree_of.is_some());
+    assert_eq!(accent(&h, &by_hand), accent(&h, &id));
+    h.ok("session_sleep", json!({"session_id": by_hand}));
+    h.wait_status(&by_hand, csm_engine::Status::Asleep);
+    assert_eq!(accent(&h, &by_hand), accent(&h, &id));
+    h.ok("session_close", json!({"session_id": by_hand, "force": true}));
+
     // The same branch again: git refuses (the folder exists / branch checked out).
     assert!(h.ui("worktree_new", json!({"session_id": id, "branch": "feat/x"})).is_err());
     // An existing branch with a base is a params error.

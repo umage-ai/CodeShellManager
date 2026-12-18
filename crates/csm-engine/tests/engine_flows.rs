@@ -180,6 +180,24 @@ fn unsubmitted_text_into_a_program_without_bracketed_paste_never_carries_an_ente
 }
 
 #[test]
+fn background_work_counts_when_the_app_cannot_tell_a_subagent_from_a_site() {
+    // No transcript is followed here, as for Claude over SSH or in WSL: the working child may be a
+    // subagent, so the session stays working and a close still asks.
+    let h = H::new();
+    let id = h.session("claude");
+    let pty = h.pty(0);
+    pty.emit(&osc7501("state=working"));
+    h.wait_status(&id, Status::Working);
+    pty.emit(&osc7501("state=working:id=agent"));
+    pty.emit(&osc7501("state=done"));
+    h.wait_until("both reports", |_| h.ok("session_get", json!({"session_id": id})).data["program_status"]["records"] == 2);
+    assert_eq!(h.engine.view().session(&id).unwrap().status, Status::Working);
+    assert!(matches!(h.ui("session_close", json!({"session_id": id})), Err(ToolError::Refused(_))));
+    pty.emit(&osc7501("state=done:id=agent"));
+    h.wait_status(&id, Status::DoneUnseen);
+}
+
+#[test]
 fn close_refuses_a_busy_session_without_force_and_reopen_brings_it_back() {
     let h = H::new();
     let id = h.session("claude");
@@ -424,6 +442,23 @@ fn move_to_group_uses_anchors_and_lands_where_asked() {
     let v = h.engine.view();
     assert_eq!(v.sessions.len(), 4);
     assert!(v.sessions.iter().all(|s| s.group_id.is_empty()));
+}
+
+#[test]
+fn group_move_reorders_the_groups() {
+    let h = H::new();
+    let ids: Vec<String> = ["A", "B", "C"].iter().map(|n| h.ok("group_new", json!({"name": n})).data["group_id"].as_str().unwrap().to_owned()).collect();
+    let order = |h: &H| -> Vec<String> { h.engine.view().groups.iter().map(|g| g.name.clone()).collect() };
+    h.ok("group_move", json!({"group_id": ids[0], "index": 2}));
+    assert_eq!(order(&h), ["B", "C", "A"]);
+    h.ok("group_move", json!({"group_id": ids[2], "index": 0}));
+    assert_eq!(order(&h), ["C", "B", "A"]);
+    // An index past the end means last; an unknown group is refused.
+    h.ok("group_move", json!({"group_id": ids[2], "index": 99}));
+    assert_eq!(order(&h), ["B", "A", "C"]);
+    assert!(h.ui("group_move", json!({"group_id": "nope", "index": 0})).is_err());
+    let listed: Vec<String> = h.ok("group_list", json!({})).data.as_array().unwrap().iter().map(|g| g["name"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(listed, ["B", "A", "C"]);
 }
 
 #[test]
@@ -1678,4 +1713,13 @@ fn a_claude_launch_waiting_an_extra_stagger_says_when_it_now_starts() {
     for i in 0..6 {
         h.wait_status(&format!("c{i}"), Status::Idle);
     }
+}
+
+#[test]
+fn close_button_sleeps_is_listed_off_by_default_and_only_the_person_changes_it() {
+    let h = H::new();
+    assert_eq!(h.ok("settings_get", json!({})).data["CloseButtonSleeps"], json!(false));
+    h.ok("settings_set", json!({"key": "CloseButtonSleeps", "value": true}));
+    assert_eq!(h.ok("settings_get", json!({})).data["CloseButtonSleeps"], json!(true));
+    assert!(matches!(h.engine.call(ext(None), "settings_set", json!({"key": "CloseButtonSleeps", "value": false})), Err(ToolError::Refused(_))));
 }

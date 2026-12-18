@@ -165,6 +165,8 @@ pub(crate) struct Shared {
     pub context: HashMap<String, LiveContext>,
     /// Each followed session's main transcript, as last found (`claude_reply_get` reads it).
     pub transcripts: HashMap<String, PathBuf>,
+    /// When each of those was last written (epoch ms).
+    pub written: HashMap<String, i64>,
 }
 
 /// The history reader's progress, for `usage_report`.
@@ -734,13 +736,18 @@ impl Tailer {
 
     /// Where a followed session's main transcript is (or that none was found), for the engine.
     fn publish_transcript(&self, link: &Link, path: Option<&PathBuf>) {
+        let written = path.and_then(|p| tail::stat_meta(p).ok()).map(|(_, mtime)| mtime);
         let mut sh = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
-        if sh.transcripts.get(&link.csm_session) == path {
+        if sh.transcripts.get(&link.csm_session) == path && sh.written.get(&link.csm_session) == written.as_ref() {
             return;
         }
         match path {
             Some(p) => sh.transcripts.insert(link.csm_session.clone(), p.clone()),
             None => sh.transcripts.remove(&link.csm_session),
+        };
+        match written {
+            Some(at) => sh.written.insert(link.csm_session.clone(), at),
+            None => sh.written.remove(&link.csm_session),
         };
         sh.generation += 1;
     }
@@ -1011,6 +1018,7 @@ impl Tailer {
         sh.records.retain(|k, _| links.iter().any(|l| &l.csm_session == k));
         sh.context.retain(|k, _| links.iter().any(|l| &l.csm_session == k));
         sh.transcripts.retain(|k, _| links.iter().any(|l| &l.csm_session == k));
+        sh.written.retain(|k, _| links.iter().any(|l| &l.csm_session == k));
         self.agent_usage.retain(|k, _| links.iter().any(|l| &l.csm_session == k));
         if sh.map.len() + sh.remote.len() + sh.records.len() + sh.context.len() + sh.transcripts.len() != before {
             sh.generation += 1;
@@ -1196,11 +1204,13 @@ fn take_subagents(state: &mut State) {
     let records = sh.records.clone();
     let context = sh.context.clone();
     let transcripts = sh.transcripts.clone();
+    let written = sh.written.clone();
     drop(sh);
     state.rt.subagents = map;
     state.rt.live_context = context;
     adopt_conversations(state, &transcripts);
     state.rt.claude_transcripts = transcripts;
+    state.rt.claude_written = written;
     apply_remote_control(state, &remote, &records);
     state.rt.dirty = true;
 }

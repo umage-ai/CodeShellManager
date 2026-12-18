@@ -13,7 +13,7 @@ for one); `docs/design/keyboard.md` has the current list of gaps.
 | `Ctrl+T` | New session |
 | `Ctrl+Alt+T` | Duplicate the active session |
 | `Ctrl+Shift+T` | Reopen the last closed session |
-| `Ctrl+W` | Close the active session |
+| `Ctrl+W` | Close the active session, or put it to sleep when the setting for the ✕ button says so |
 | `Ctrl+Shift+R` | Restart the active session |
 | `F2` | Rename the active session (or the focused row or group) |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous session in this group |

@@ -96,6 +96,12 @@ pub struct Tiles {
     pub order: Vec<SessionId>,
     /// The session that was active then (the focused pane).
     pub active: Option<SessionId>,
+    /// The pane that was focused last. It outlives the focus: after its session went to sleep, or
+    /// while another group is shown, the next session to show still goes there.
+    pub slot: Option<usize>,
+    /// A session dropped on a pane (a sidebar row), and that pane: it goes there when it becomes
+    /// the active one.
+    pub aim: Option<(SessionId, usize)>,
 }
 
 /// Which sessions a tiled layout shows, in pane order. The rules, and nothing cleverer:
@@ -104,8 +110,8 @@ pub struct Tiles {
 ///   first `cap` live sessions of the list. Swapping two shown sessions in the list (a pane
 ///   dragged onto another, Move left / right) swaps their panes.
 /// - A session that goes (closed, asleep, minimized) leaves its pane to the next one in the list.
-/// - An active session that is not shown (a click in the sidebar) takes the pane that was focused
-///   before it; every other pane stays where it is.
+/// - An active session that is not shown (a click in the sidebar) takes the pane it was dropped on,
+///   else the pane that was focused last; every other pane stays where it is.
 pub fn tiles(prev: &Tiles, live: &[SessionId], active: Option<&str>, cap: usize) -> Tiles {
     let cap = cap.max(1);
     let rank = |id: &SessionId| live.iter().position(|l| l == id).unwrap_or(usize::MAX);
@@ -141,10 +147,13 @@ pub fn tiles(prev: &Tiles, live: &[SessionId], active: Option<&str>, cap: usize)
     if in_order {
         shown.sort_by_key(|s| rank(s));
     }
-    // The active session is always shown: in the pane that was focused, else the last one.
+    // The active session is always shown: in the pane it was dropped on, else the one focused last,
+    // else (none was yet) the last one.
     if let Some(a) = active.filter(|a| live.iter().any(|l| l == a) && !shown.iter().any(|s| s == a)) {
+        let last = shown.len().checked_sub(1);
+        let aimed = prev.aim.as_ref().filter(|(id, _)| id == a).map(|(_, i)| *i);
         let focused = prev.active.as_ref().and_then(|p| shown.iter().position(|s| s == p));
-        match focused.or(shown.len().checked_sub(1)) {
+        match aimed.or(focused).or(prev.slot).zip(last).map(|(i, last)| i.min(last)).or(last) {
             Some(i) => {
                 if let Some(slot) = shown.get_mut(i) {
                     *slot = a.to_owned();
@@ -153,7 +162,15 @@ pub fn tiles(prev: &Tiles, live: &[SessionId], active: Option<&str>, cap: usize)
             None => shown.push(a.to_owned()),
         }
     }
-    Tiles { shown, order: live.to_vec(), active: active.map(str::to_owned) }
+    let slot = active.and_then(|a| shown.iter().position(|s| s == a)).or(prev.slot);
+    // A drop waits for its session to become active; any other change of focus forgets it.
+    let aim = prev.aim.clone().filter(|_| prev.active.as_deref() == active);
+    Tiles { shown, order: live.to_vec(), active: active.map(str::to_owned), slot, aim }
+}
+
+/// Where [`Tiles`] is kept between frames, per scope.
+fn tiles_id(scope: &Scope) -> Id {
+    Id::new(("tiles", scope.key()))
 }
 
 /// Which sessions a layout shows, and where. `tiled` is what a tiled layout (Side by side, Grid)
@@ -404,7 +421,7 @@ pub fn workspace(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     // Side by side and Grid keep their panes from one frame to the next (UI-only state, per
     // scope; `tiles`).
     let tiled = tile_cap(&layout).map(|cap| {
-        let id = Id::new(("tiles", scope.key()));
+        let id = tiles_id(&scope);
         let prev: Tiles = ui.ctx().data(|d| d.get_temp(id)).unwrap_or_default();
         let next = tiles(&prev, &live, model.active.as_deref(), cap);
         ui.ctx().data_mut(|d| d.insert_temp(id, next.clone()));
@@ -498,6 +515,8 @@ pub fn workspace(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         }
         // A header being dragged onto another pane: swap (Free: split on an edge).
         pane_drag(ui, app, &layout, &planned, &scope, actions);
+        // A sidebar row being dragged onto a pane: that session shows there.
+        row_drop(ui, app, &layout, &planned, &scope, actions);
         // Free: the dividers, then the floating panes on top.
         if layout.mode == LayoutMode::Free && !maxed {
             dividers(ui, app, &layout, inner, &scope, actions);
@@ -1160,6 +1179,46 @@ pub fn close_action(s: &SessionView, quiet: bool) -> Action {
     }
 }
 
+/// What ending a session now may cut off that its status does not show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CutOff {
+    Nothing,
+    /// It is printing: a build in a plain shell.
+    Printing,
+    /// A remote window's plain shell: only the office knows.
+    Unseen,
+}
+
+/// What the ✕ and Ctrl+W do to a live `s` when `CloseButtonSleeps` is on: `session_sleep`, asking
+/// first when it is busy (sleeping ends the process as closing does) unless that warning is off.
+/// `cut_off`: work its status does not show (see `CsmApp::busy_session_ids`). `session_sleep` has no guard of its own, as `session_close` has.
+pub fn sleep_action(s: &SessionView, cut_off: CutOff, quiet: bool) -> Action {
+    let by_status = matches!(s.status, Status::Working | Status::Approval | Status::Question);
+    let busy = by_status || cut_off != CutOff::Nothing;
+    let state = match cut_off {
+        _ if by_status => format!("is busy ({})", s.status_text().to_lowercase()),
+        CutOff::Unseen => "may be busy: a remote window cannot see that of a plain shell".to_owned(),
+        CutOff::Printing | CutOff::Nothing => "is busy (producing output)".to_owned(),
+    };
+    let sleep = Action::Tool("session_sleep", json!({"session_id": s.id}));
+    if busy && !quiet {
+        Action::Confirm(crate::app::ConfirmState {
+            safe_default: false,
+            also: None,
+            title: format!("Put {} to sleep?", s.name),
+            body: format!(
+                "{} {state}. Sleeping ends the process and cuts off what it does; the session stays in the sidebar to wake later.",
+                s.name
+            ),
+            yes_label: "Sleep anyway".into(),
+            no_label: "Keep it running".into(),
+            yes: Box::new(sleep),
+        })
+    } else {
+        sleep
+    }
+}
+
 /// Where a pane may draw: its own rect, within the clip it is drawn in (the panes area).
 pub fn pane_clip(rect: Rect, outer: Rect) -> Rect {
     rect.intersect(outer)
@@ -1367,8 +1426,9 @@ pub fn pane(
     let sleep_on = !o.mini && s.status.is_live() && take_room(&mut room, icon_w);
 
     // The window bar.
-    if ctl(ui, "x", false, "Close session", &mut x) {
-        actions.push(Action::CloseSession(s.id.clone()));
+    let close_tip = if host.close_button_sleeps && s.status.is_live() { "Sleep session (Close is in Actions)" } else { "Close session" };
+    if ctl(ui, "x", false, close_tip, &mut x) {
+        actions.push(Action::CloseButton(s.id.clone()));
     }
     let toggle_max = || {
         let id = if o.maximized { "pane_restore" } else { "pane_maximize" };
@@ -1687,6 +1747,56 @@ pub fn move_action(app: &CsmApp, id: &str, dir: crate::focus::Dir) -> Option<Act
     Some(swap_action(layout.mode, &layout, app.ui.pane_tree.as_ref(), &scope, id, other))
 }
 
+/// While a sidebar row is dragged over a tiled layout (Side by side, Grid): the pane under the
+/// pointer lights up, and on release the session shows there. One the panes already show trades
+/// places with it, as a dragged header does; a hidden one takes the pane and the focus.
+fn row_drop(ui: &Ui, app: &CsmApp, layout: &Layout, planned: &[(SessionId, Rect, PaneOpts)], scope: &Scope, actions: &mut Vec<Action>) {
+    let Some(src) = app.ui.drags.row.as_deref().filter(|_| tile_cap(layout).is_some()) else { return };
+    let Some(p) = ui.ctx().pointer_latest_pos() else { return };
+    // The sidebar of a narrow window lies over the panes: a drop on it is the sidebar's.
+    if ui.ctx().layer_id_at(p).is_some_and(|l| l.order == egui::Order::Foreground) {
+        return;
+    }
+    let model = &app.model;
+    let here = model.scope_sessions(scope).iter().any(|s| s.id == src && s.status.is_live()) && !layout.torn.iter().any(|t| t == src);
+    // A dragged selection goes to a group, not to one pane.
+    let order: Vec<&str> = model.sessions.iter().map(|s| s.id.as_str()).collect();
+    if !here || app.ui.selection.targets(src, &order).len() > 1 {
+        return;
+    }
+    let Some((PaneDrop::Swap(target), r)) = pane_drop(layout.mode, planned, src, p) else { return };
+    let shown = planned.iter().any(|(id, _, _)| id == src);
+    let name = model.session(&target).map_or("", |s| s.name.as_str());
+    drop_highlight(ui, r, &if shown { format!("Swap with {name}") } else { format!("Show here instead of {name}") });
+    if !ui.input(|i| i.pointer.any_released()) {
+        return;
+    }
+    if shown {
+        actions.push(swap_action(layout.mode, layout, None, scope, src, &target));
+    } else if let Some(slot) = planned.iter().position(|(id, _, _)| *id == target) {
+        ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<Tiles>(tiles_id(scope)).aim = Some((src.to_owned(), slot)));
+        actions.push(Action::Tool("session_focus", json!({"session_id": src})));
+    }
+}
+
+/// A label in the middle of a drop target.
+fn drop_chip(ui: &Ui, at: egui::Pos2, label: &str) {
+    let t = Tokens::get(ui.ctx());
+    let lw = widgets::text_width(ui, label, theme::medium(text::CAPTION)) + space::LG;
+    let lr = Rect::from_center_size(at, vec2(lw, size::CHIP));
+    ui.painter().rect_filled(lr, CornerRadius::same(radius::pill()), t.blue);
+    ui.painter().text(lr.center(), Align2::CENTER_CENTER, label, theme::medium(text::CAPTION), t.on_accent);
+}
+
+/// A whole pane lit up as the drop target, with what the drop does.
+fn drop_highlight(ui: &Ui, pane: Rect, label: &str) {
+    let t = Tokens::get(ui.ctx());
+    let z = pane.shrink(space::XS);
+    ui.painter().rect_filled(z, CornerRadius::same(radius::md()), Tokens::tint(t.blue, alpha::DROP * 2.0));
+    ui.painter().rect_stroke(z, CornerRadius::same(radius::md()), Stroke::new(size::RING, t.blue), StrokeKind::Inside);
+    drop_chip(ui, pane.center(), label);
+}
+
 /// While a pane header is dragged: the pane under the pointer lights up as the drop (a swap, or
 /// in Free a split on its edge), and the release makes it.
 fn pane_drag(ui: &mut Ui, app: &mut CsmApp, layout: &Layout, planned: &[(SessionId, Rect, PaneOpts)], scope: &Scope, actions: &mut Vec<Action>) {
@@ -1696,12 +1806,6 @@ fn pane_drag(ui: &mut Ui, app: &mut CsmApp, layout: &Layout, planned: &[(Session
     ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
     let painter = ui.painter().clone();
     let drop = pane_drop(layout.mode, planned, &src, p);
-    let chip = |ui: &Ui, at: egui::Pos2, label: &str| {
-        let lw = widgets::text_width(ui, label, theme::medium(text::CAPTION)) + space::LG;
-        let lr = Rect::from_center_size(at, vec2(lw, size::CHIP));
-        painter.rect_filled(lr, CornerRadius::same(radius::pill()), t.blue);
-        painter.text(lr.center(), Align2::CENTER_CENTER, label, theme::medium(text::CAPTION), t.on_accent);
-    };
     match &drop {
         Some((PaneDrop::Split(_, lit), r)) => {
             // Every edge of the pane under the pointer is a zone; the one it would take is lit.
@@ -1719,15 +1823,12 @@ fn pane_drag(ui: &mut Ui, app: &mut CsmApp, layout: &Layout, planned: &[(Session
                     );
                 }
             }
-            chip(ui, lit.zone(*r).center(), "Split here");
+            drop_chip(ui, lit.zone(*r).center(), "Split here");
         }
         Some((PaneDrop::Swap(tid), r)) => {
             // The whole pane lights up: the two trade places on release.
-            let z = r.shrink(space::XS);
-            painter.rect_filled(z, CornerRadius::same(radius::md()), Tokens::tint(t.blue, alpha::DROP * 2.0));
-            painter.rect_stroke(z, CornerRadius::same(radius::md()), Stroke::new(size::RING, t.blue), StrokeKind::Inside);
             let name = app.model.session(tid).map_or_else(String::new, |s| s.name.clone());
-            chip(ui, r.center(), &format!("Swap with {name}"));
+            drop_highlight(ui, *r, &format!("Swap with {name}"));
         }
         None => {}
     }
@@ -2031,6 +2132,43 @@ mod tests {
         assert_eq!(step(&on_e, &list, "f", 4).shown, ids(&["a", "b", "f", "d"]));
         // Nothing is shuffled by itself: the same frame again is the same panes.
         assert_eq!(step(&on_e, &list, "e", 4).shown, on_e.shown);
+    }
+
+    #[test]
+    fn the_pane_focused_last_is_remembered_when_nothing_shown_has_the_focus() {
+        let list = ["a", "b", "c", "d", "e", "f"];
+        let on_b = step(&step(&Tiles::default(), &list, "a", 4), &list, "b", 4);
+        // Another group's session has the focus, then f of this one is clicked: b's pane.
+        let away = step(&on_b, &list, "elsewhere", 4);
+        assert_eq!(away.shown, on_b.shown);
+        assert_eq!(step(&away, &list, "f", 4).shown, ids(&["a", "f", "c", "d"]));
+        // b goes to sleep, which clears the focus: the next pick still goes to the second pane.
+        let slept = tiles(&on_b, &ids(&["a", "c", "d", "e", "f"]), None, 4);
+        assert_eq!(slept.shown, ids(&["a", "c", "d", "e"]));
+        assert_eq!(step(&slept, &["a", "c", "d", "e", "f"], "f", 4).shown, ids(&["a", "f", "d", "e"]));
+        // The remembered pane is gone (a smaller grid): the last one there is.
+        let on_d = step(&on_b, &list, "d", 4);
+        let small = tiles(&on_d, &ids(&list), None, 2);
+        assert_eq!(step(&small, &list, "f", 2).shown, ids(&["a", "f"]));
+        // Nothing was focused yet: the last pane.
+        assert_eq!(step(&Tiles::default(), &list, "f", 4).shown, ids(&["a", "b", "c", "f"]));
+    }
+
+    #[test]
+    fn a_dropped_session_takes_the_pane_it_was_dropped_on() {
+        let list = ["a", "b", "c", "d", "e", "f"];
+        let mut t = step(&Tiles::default(), &list, "d", 4);
+        t.aim = Some(("e".into(), 0));
+        // It waits for the focus to arrive, then lands there and is done.
+        let waiting = step(&t, &list, "d", 4);
+        assert_eq!(waiting.shown, t.shown);
+        let landed = step(&waiting, &list, "e", 4);
+        assert_eq!(landed.shown, ids(&["e", "b", "c", "d"]));
+        assert_eq!(landed.aim, None);
+        // Another session took the focus instead: the drop is forgotten.
+        let other = step(&waiting, &list, "f", 4);
+        assert_eq!(other.shown, ids(&["a", "b", "c", "f"]));
+        assert_eq!(other.aim, None);
     }
 
     #[test]

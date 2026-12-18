@@ -9,6 +9,25 @@ Release notes for 0.x (the WPF app, up to 0.11) are on the
 - **A pane no longer stays cut off after you used its session from another computer.** The session
   kept the other window's width, so long lines ran out of the pane until you resized it. Now a
   click or a key in a pane gives the session that pane's size, on either computer.
+- **The close button can put a session to sleep instead** (Settings, Starting and closing; off by
+  default). A pane's ✕ and Ctrl+W then end the process but keep the session in the sidebar. Close in
+  the Actions and right-click menus still closes it.
+- **Choose which pane a session shows in.** In Side by side and Grid, drag a session from the
+  sidebar onto a pane to show it there; one that is already on screen swaps places with it.
+- **A session you click goes to the pane you focused last**, also after that pane's session went
+  to sleep or you switched groups. Before, it went to the last pane (lower right) in those cases.
+- **A Claude session that left a site (or another background command) running no longer shows as
+  working forever.** When its turn ends it shows done, then idle, and turns up in Needs you like
+  any other. It still shows working while a subagent of it runs. This is for Claude on this
+  computer: over SSH and in WSL the app can't tell a site from a subagent, so there the session
+  stays working until the command ends.
+- **A repository's worktrees share its colour again**, as in 0.x, so sessions that belong together
+  look it. 2.0.0 coloured each by its own folder. A session that was asleep when you upgraded gets
+  the shared colour the next time it wakes, and keeps it.
+- **Sort your groups.** Drag a group's tab up or down the rail, or right-click a group for Move
+  group up / Move group down.
+- **A one-time "Star on GitHub" card** shows at the bottom right after seven days of use. It never takes
+  the keyboard; *Later* asks again after seven more days of use, *Don't ask again* never does.
 - **`--clean` works when a group tab was selected.** It starts without your groups but kept that tab
   selected, so changing the view and starting a session failed with "no group …".
 - **Windows: Ctrl+V pastes an image into Claude**, as it already did in a remote window. Claude

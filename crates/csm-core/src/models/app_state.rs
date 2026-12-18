@@ -323,6 +323,10 @@ pub struct AppSettings {
     /// written only when on.
     #[serde(skip_serializing_if = "is_false")]
     pub option_as_meta: bool,
+    /// A pane's ✕ and the close shortcut (Ctrl+W) put the session to sleep instead of closing it;
+    /// Close in the Actions and right-click menus still closes. Off by default; written only when on.
+    #[serde(skip_serializing_if = "is_false")]
+    pub close_button_sleeps: bool,
     /// The person's keyboard overrides (`csm_core::keymap`): action id to chords. Changed by the
     /// `keymap_*` tools; written only while some binding differs from its default. A damaged entry
     /// is dropped on load, entry by entry.
@@ -478,6 +482,7 @@ impl Default for AppSettings {
             reopen_remote_windows: t(),
             shift_enter_newline: t(),
             option_as_meta: false,
+            close_button_sleeps: false,
             keymap: crate::keymap::Overrides::new(),
             start_minimized: false,
             start_minimized_to_tray: false,
@@ -721,6 +726,16 @@ mod tests {
         let json = serde_json::to_string(&AppSettings { option_as_meta: true, ..Default::default() }).unwrap();
         assert!(json.contains(r#""OptionAsMeta":true"#), "{json}");
         assert!(serde_json::from_str::<AppSettings>(&json).unwrap().option_as_meta);
+    }
+
+    #[test]
+    fn close_button_sleeps_is_off_by_default_written_only_when_on_and_round_trips() {
+        let d = AppSettings::default();
+        assert!(!d.close_button_sleeps);
+        assert!(!serde_json::to_string(&d).unwrap().contains("CloseButtonSleeps"));
+        let json = serde_json::to_string(&AppSettings { close_button_sleeps: true, ..Default::default() }).unwrap();
+        assert!(json.contains(r#""CloseButtonSleeps":true"#), "{json}");
+        assert!(serde_json::from_str::<AppSettings>(&json).unwrap().close_button_sleeps);
     }
 
     #[test]

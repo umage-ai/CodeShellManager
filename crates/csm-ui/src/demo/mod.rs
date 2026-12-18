@@ -90,6 +90,8 @@ pub struct DemoBackend {
     restoring: Option<Instant>,
     /// The stand-in link for uploads, when a test gives one (`set_fake_upload_link`).
     upload_link: Option<Arc<Mutex<FakeUploadLink>>>,
+    /// Sessions a test says are producing output (`busy_sessions`, beside those busy by status).
+    pub printing: Vec<SessionId>,
     /// The session last focused per group, as the engine's `UiState::group_focus` (#137).
     group_focus: HashMap<String, SessionId>,
     /// Add-on screens as a test or a screenshot set them up (see [`DemoBackend::screens_handle`]).
@@ -438,6 +440,7 @@ impl DemoBackend {
             started: Instant::now(),
             quitting: None,
             restoring: None,
+            printing: Vec::new(),
             group_focus: HashMap::new(),
             screens: Arc::default(),
             remote: None,
@@ -1258,6 +1261,16 @@ impl DemoBackend {
                 }
                 vec![]
             }
+            "group_move" => {
+                if let Some(p) = parse::<GroupMoveParams>(call)
+                    && let Some(i) = self.model.groups.iter().position(|g| g.id == p.group_id)
+                {
+                    let g = self.model.groups.remove(i);
+                    let at = p.index.min(self.model.groups.len());
+                    self.model.groups.insert(at, g);
+                }
+                vec![]
+            }
             "group_collapse" => {
                 if let Some(p) = parse::<CollapseParams>(call)
                     && let Some(g) = self.model.groups.iter_mut().find(|g| g.id == p.group_id)
@@ -1415,6 +1428,12 @@ impl DemoBackend {
 impl Backend for DemoBackend {
     fn model(&self) -> Arc<UiModel> {
         self.snap.clone()
+    }
+
+    fn busy_sessions(&self) -> Option<Vec<String>> {
+        let mut ids = crate::app::busy_by_status(&self.model.sessions);
+        ids.extend(self.printing.iter().cloned());
+        Some(ids)
     }
 
     fn upload_files(&mut self, session: &str, paths: Vec<String>) -> Result<u64, String> {

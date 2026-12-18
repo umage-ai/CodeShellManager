@@ -249,3 +249,54 @@ fn a_free_tree_that_lost_its_panes_gets_them_back() {
     assert!(header(&h, &a).min.x > header(&h, &b).min.x, "{:?} {:?}", calls_since(&h, before, "layout_set"), reading_order(&h));
     assert_eq!(list_order(&h), list_before);
 }
+
+#[test]
+fn dragging_a_sidebar_row_onto_a_pane_shows_it_there() {
+    let mut h = h();
+    all_tab(&mut h);
+    run(&mut h, Action::Tool("layout_set", json!({"group": "all", "preset": "2x2"})));
+    let shown = reading_order(&h);
+    let list = list_order(&h);
+    assert_eq!(shown, list[..4].to_vec());
+    // A hidden session onto each pane in turn: it lands there, and nothing else moves.
+    let mut want = shown.clone();
+    for (slot, hidden) in [(0, list[4].clone()), (2, list[5].clone())] {
+        let before = h.state().submitted().len();
+        let from = h.get_by_label(&format!("Session: {hidden}")).rect().center();
+        let to = header(&h, &want[slot]).center() + vec2(0.0, 80.0);
+        drag(&mut h, from, to);
+        want[slot] = hidden;
+        assert_eq!(reading_order(&h), want);
+        assert_eq!(calls_since(&h, before, "session_focus").len(), 1);
+        assert!(calls_since(&h, before, "session_swap").is_empty());
+        assert!(calls_since(&h, before, "session_move_to_group").is_empty());
+    }
+    assert_eq!(list_order(&h), list, "the list is untouched");
+    // One that is shown already trades places with the pane it is dropped on.
+    let before = h.state().submitted().len();
+    let from = h.get_by_label(&format!("Session: {}", want[1])).rect().center();
+    let to = header(&h, &want[3]).center() + vec2(0.0, 80.0);
+    drag(&mut h, from, to);
+    want.swap(1, 3);
+    assert_eq!(calls_since(&h, before, "session_swap").len(), 1);
+    assert_eq!(reading_order(&h), want);
+}
+
+#[test]
+fn after_the_focused_pane_sleeps_the_next_pick_goes_to_the_same_place() {
+    let mut h = h();
+    all_tab(&mut h);
+    run(&mut h, Action::Tool("layout_set", json!({"group": "all", "preset": "2x2"})));
+    let first = reading_order(&h)[0].clone();
+    h.get_by_label(&format!("Pane: {first}")).click();
+    settle(&mut h);
+    let id = h.state().model.sessions.iter().find(|s| s.name == first).unwrap().id.clone();
+    run(&mut h, Action::Tool("session_sleep", json!({"session_id": id})));
+    let shown = reading_order(&h);
+    let hidden = list_order(&h).into_iter().find(|n| !shown.contains(n)).unwrap();
+    h.get_by_label(&format!("Session: {hidden}")).click();
+    settle(&mut h);
+    let now = reading_order(&h);
+    assert_eq!(now[0], hidden, "the upper left pane, where the focus was: {now:?}");
+    assert_eq!(now[1..], shown[1..]);
+}
