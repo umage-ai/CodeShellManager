@@ -310,6 +310,8 @@ pub struct TerminalView {
     ops: Vec<Op>,
     was_focused: bool,
     has_selection: bool,
+    /// When output, not the person, took the selection away.
+    selection_lost: Option<Instant>,
     mouse_down: Option<MouseButton>,
     /// Whether the press that began the current drag was reported to the program (as opposed to
     /// selecting locally). Latched at press: the release and the drag follow it even if Shift
@@ -467,6 +469,7 @@ impl TerminalView {
             ops: Vec::new(),
             was_focused: false,
             has_selection: false,
+            selection_lost: None,
             mouse_down: None,
             mouse_reported: false,
             drag_origin: None,
@@ -874,8 +877,11 @@ impl TerminalView {
                     if self.has_selection {
                         self.ops.push(Op::Copy { raw: m.alt });
                     } else {
+                        let just_lost = self.selection_lost.take().is_some_and(|t| t.elapsed() < LOST_SELECTION_GRACE);
                         match copy_on_nothing(cfg!(target_os = "macos"), self.claude, m.shift) {
                             CopyOnNothing::Reply => self.copy_reply = true,
+                            // Meant for the text that was highlighted until a moment ago.
+                            CopyOnNothing::Interrupt if just_lost => {}
                             CopyOnNothing::Interrupt => {
                                 source.send_key(&[0x03]);
                                 typed = true;
@@ -1087,8 +1093,21 @@ impl TerminalView {
                 }
             }
         }
+        // What is highlighted decides what Ctrl+C does. The emulator knows: output clears a selection,
+        // a drag may cover nothing, and another pane on the same session may have made one.
+        if self.has_selection && t.term().selection.is_none() {
+            self.selection_lost = Some(Instant::now());
+        }
+        self.has_selection = t.term().selection.as_ref().is_some_and(|s| s.to_range(t.term()).is_some());
+        if self.has_selection {
+            self.selection_lost = None;
+        }
     }
 }
+
+/// How long after output took the selection away one Ctrl+C is ignored instead of interrupting the
+/// program: it was meant to copy.
+const LOST_SELECTION_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Whether `open_url` would open it (the tooltip says so up front; the engine decides).
 fn link_opens(uri: &str) -> bool {

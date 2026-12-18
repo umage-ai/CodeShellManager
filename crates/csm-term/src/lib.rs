@@ -14,6 +14,7 @@
 
 #![forbid(unsafe_code)]
 
+mod carry;
 pub mod colors;
 mod guard;
 pub mod input;
@@ -333,8 +334,25 @@ impl Terminal {
         }
         self.size = size;
         *self.shared.window.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = window_size(size);
+        // A new width drops the selection, though its text stays.
+        let carried = if usize::from(size.cols) == self.term.columns() { None } else { carry::Carried::of(self) };
         self.term.resize(size);
+        self.select_carried(carried);
         self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// Takes over the selection of `old`, the emulator this one replaces on the same session, if
+    /// the same text stands at the same place here.
+    pub fn take_selection_from(&mut self, old: &Terminal) {
+        self.select_carried(carry::Carried::of(old));
+        // On from the old one's count: a renderer that cached the old screen must not take this for it.
+        self.generation = self.generation.max(old.generation).wrapping_add(1);
+    }
+
+    fn select_carried(&mut self, carried: Option<carry::Carried>) {
+        if let Some(s) = carried.and_then(|c| c.find(self)) {
+            self.term.selection = Some(s);
+        }
     }
 
     pub fn size(&self) -> GridSize {
