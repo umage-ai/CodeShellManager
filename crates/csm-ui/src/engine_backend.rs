@@ -935,6 +935,16 @@ impl EngineTerminal {
     pub fn reported_grid(&self) -> Option<GridSize> {
         *lock(&self.grid)
     }
+
+    /// Resizes the terminal and the PTY, off the UI thread.
+    fn submit(&self, grid: GridSize) {
+        self.resizer
+            .get_or_init(|| {
+                let handle = self.handle.clone();
+                crate::terminal::resize::Coalescer::spawn("csm-session-resize", move |g: GridSize| handle.resize(g))
+            })
+            .submit(grid);
+    }
 }
 
 impl TerminalSource for EngineTerminal {
@@ -962,12 +972,19 @@ impl TerminalSource for EngineTerminal {
             self.handle.resize(grid);
             return;
         }
-        let handle = &self.handle;
-        self.resizer.get_or_init(|| {
-            let handle = handle.clone();
-            crate::terminal::resize::Coalescer::spawn("csm-session-resize", move |g: GridSize| handle.resize(g))
-        })
-        .submit(grid);
+        self.submit(grid);
+    }
+
+    fn claim_size(&self) {
+        if !self.handle.is_started() {
+            return;
+        }
+        self.handle.claim_size();
+        if let Some(grid) = self.reported_grid()
+            && self.handle.cells() != (grid.cols, grid.rows)
+        {
+            self.submit(grid);
+        }
     }
 
     fn write(&self, bytes: &[u8]) {
@@ -1166,6 +1183,46 @@ mod tests {
         fn pid(&self) -> Option<u32> {
             Some(1)
         }
+    }
+
+    /// A session used from a laptop keeps the laptop's width. Back at the office the pane's own size
+    /// has not changed, so only using it can bring the width back.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn a_used_pane_takes_its_size_back_from_a_remote_viewer() {
+        use csm_engine::{Caller, State, StateOptions};
+        let options = StateOptions {
+            pty: Arc::new(|_| Ok(Arc::new(FeedPty::default()) as Arc<dyn csm_pty::Pty>)),
+            first_size_timeout: Duration::from_millis(10),
+            restore_on_start: false,
+            ..StateOptions::default()
+        };
+        let engine = Engine::start(State::new(csm_core::models::AppState::default(), options), crate::app_tools()).unwrap();
+        let folder = std::env::temp_dir().display().to_string();
+        let out = engine.call(Caller::Ui, "session_new", serde_json::json!({"folder": folder, "command": "pwsh"})).unwrap();
+        let handle = engine.terminal(out.data["id"].as_str().unwrap()).unwrap();
+        let reach = |what: &str, want: (u16, u16)| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while handle.cells() != want {
+                assert!(Instant::now() < deadline, "{what}: {:?}, not {want:?}", handle.cells());
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!((handle.grid_size().cols, handle.grid_size().rows), want);
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !handle.is_started() {
+            assert!(Instant::now() < deadline, "the session starts");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let pane = EngineTerminal::new(handle.clone());
+        let office = GridSize { cols: 80, rows: 30, cell_width: 8, cell_height: 16 };
+        pane.set_grid(office);
+        reach("the pane's size", (80, 30));
+        handle.resize_cells(160, 40);
+        pane.set_grid(office);
+        assert_eq!(handle.cells(), (160, 40), "being drawn takes nothing from the laptop");
+        pane.claim_size();
+        reach("the pane's size again", (80, 30));
     }
 
     #[test]

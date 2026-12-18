@@ -244,6 +244,42 @@ fn a_dropped_connection_resumes_the_terminal_where_it_left_off() {
     assert!(text_of(&shown).contains("output while the laptop was away"), "the gap is filled in");
 }
 
+/// The office took its size back; the person then uses the laptop's pane, whose own size and focus
+/// never changed: a click, and after a reconnect a key, each give the session the laptop's size.
+#[test]
+fn using_the_laptops_pane_gives_it_its_size_back_also_after_a_reconnect() {
+    let office = Office::new();
+    let (id, pty, handle) = office.session();
+    let proxy = Proxy::start(office.server.local_addr().unwrap());
+    let (mut b, _me) = connect(&office, Some(proxy.port()), "Laptop");
+    settle(&mut b, "the session list", |b| live(b) && b.model().sessions.iter().any(|s| s.id == id));
+    b.show_panes(std::slice::from_ref(&id), Some(&id));
+    let pane = b.terminal(&id).unwrap();
+    pane.set_grid(GridSize::new(160, 40));
+    wait_for("the laptop's size", || (pty.size() == (160, 40)).then_some(()));
+    let office_claims = |b: &mut RemoteBackend| {
+        handle.claim_size();
+        handle.resize_cells(80, 30);
+        settle(b, "the office's size on the laptop", |b| !live(b) || b.terminal(&id).is_some_and(|t| t.terminal().unwrap().lock().unwrap().size().cols == 80));
+        assert_eq!(pty.size(), (80, 30));
+    };
+
+    office_claims(&mut b);
+    pane.claim_size();
+    wait_for("the laptop's size after a click", || (pty.size() == (160, 40)).then_some(()));
+
+    proxy.cut();
+    settle(&mut b, "the laptop to notice the drop", |b| !live(b));
+    office_claims(&mut b);
+    settle(&mut b, "the laptop to reconnect", live);
+    settle(&mut b, "the office's size on the laptop", |b| b.terminal(&id).is_some_and(|t| t.terminal().unwrap().lock().unwrap().size().cols == 80));
+    assert_eq!(pty.size(), (80, 30), "reconnecting is not using it");
+    // What the view does for a key.
+    pane.send_key(b"x");
+    pane.claim_size();
+    wait_for("the laptop's size after a key", || (pty.size() == (160, 40)).then_some(()));
+}
+
 #[test]
 fn a_revoked_device_ends_the_window_as_refused() {
     let office = Office::new();

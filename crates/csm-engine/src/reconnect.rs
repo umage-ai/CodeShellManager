@@ -220,6 +220,7 @@ pub(crate) fn attempt(ctx: &mut Ctx<'_>, id: &str) -> Result<(), String> {
         {
             let mut t = new.lock_terminal();
             t.resize(size);
+            new.note_size(size);
             t.advance(&vt);
             // A replayed title or status report is not news from the new process.
             let _ = t.take_events();

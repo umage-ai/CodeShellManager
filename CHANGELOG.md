@@ -6,6 +6,9 @@ Release notes for 0.x (the WPF app, up to 0.11) are on the
 
 ## Unreleased
 
+- **A pane no longer stays cut off after you used its session from another computer.** The session
+  kept the other window's width, so long lines ran out of the pane until you resized it. Now a
+  click or a key in a pane gives the session that pane's size, on either computer.
 - **The close button can put a session to sleep instead** (Settings, Starting and closing; off by
   default). A pane's ✕ and Ctrl+W then end the process but keep the session in the sidebar. Close in
   the Actions and right-click menus still closes it.

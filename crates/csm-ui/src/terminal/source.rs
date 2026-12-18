@@ -62,6 +62,11 @@ pub trait TerminalSource: Send + Sync {
         self.write(bytes);
     }
 
+    /// The person clicked or typed in this pane: the terminal takes the size this pane measured.
+    /// Another viewer of the session (a paired laptop) may have given it its own meanwhile, and
+    /// [`set_grid`](Self::set_grid) alone would not notice: this pane's size never changed.
+    fn claim_size(&self) {}
+
     /// Clipboard text or a drop: untrusted, bracketed when the program asked for it.
     fn paste(&self, text: &str) {
         self.write(&input::paste(Untrusted(text), self.mode()));

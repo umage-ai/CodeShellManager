@@ -23,7 +23,8 @@
 //!
 //! **Size.** One PTY has one size. The device that last typed, focused its pane or said it is the
 //! `driver` decides it; a device that is not the driver only records what size it would like and
-//! gets it when it becomes the driver. The office window does not fight back.
+//! gets it when it becomes the driver. The office window does not fight back by being open, but a
+//! click or a key in its pane takes the size back, until the device is used again.
 //!
 //! Input from a device goes to the session as typed input (`TerminalHandle::send_key`,
 //! `send_mouse`, `paste`, `focus_changed`), so "the person answered" and bracketed paste keep
@@ -49,8 +50,14 @@ use serde_json::json;
 use crate::audit::{Audit, clean};
 use crate::link::{Link, LinkError, Outbox};
 
-/// Which connection drives each session's size.
-pub(crate) type Drivers = Arc<Mutex<HashMap<String, u64>>>;
+/// Which connection drives each session's size, and since which of the office's claims
+/// ([`TerminalHandle::size_claims`]): once the office claims the size, the device has lost it.
+pub(crate) type Drivers = Arc<Mutex<HashMap<String, (u64, u64)>>>;
+
+/// Whether connection `conn` decides the size of `session` now.
+fn drives(drivers: &Drivers, session: &str, conn: u64, handle: &TerminalHandle) -> bool {
+    drivers.lock().unwrap_or_else(PoisonError::into_inner).get(session) == Some(&(conn, handle.size_claims()))
+}
 
 /// The numbers a server is tuned with.
 #[derive(Debug, Clone)]
@@ -340,7 +347,7 @@ impl Serving {
         for s in &streams {
             s.stop.store(true, Ordering::Release);
         }
-        self.drivers.lock().unwrap_or_else(PoisonError::into_inner).retain(|_, c| *c != self.conn_id);
+        self.drivers.lock().unwrap_or_else(PoisonError::into_inner).retain(|_, (c, _)| *c != self.conn_id);
         self.writer.lock().unwrap_or_else(PoisonError::into_inner).take();
         // Approvals last as long as the connection; a card still up for it is taken down.
         self.typing.lock().unwrap_or_else(PoisonError::into_inner).clear();
@@ -495,7 +502,7 @@ impl Serving {
             let still_shown = self.lock_streams().values().any(|o| o.session == s.session);
             if !still_shown {
                 let mut d = self.drivers.lock().unwrap_or_else(PoisonError::into_inner);
-                if d.get(&s.session) == Some(&self.conn_id) {
+                if d.get(&s.session).is_some_and(|(c, _)| *c == self.conn_id) {
                     d.remove(&s.session);
                 }
             }
@@ -522,8 +529,11 @@ impl Serving {
     fn drive(&self, stream: u32) {
         let found = self.lock_streams().get(&stream).map(|s| (s.session.clone(), s.handle.clone(), s.want));
         let Some((session, handle, want)) = found else { return };
-        let changed = self.drivers.lock().unwrap_or_else(PoisonError::into_inner).insert(session, self.conn_id) != Some(self.conn_id);
-        if changed && let Some(size) = want {
+        self.drivers.lock().unwrap_or_else(PoisonError::into_inner).insert(session, (self.conn_id, handle.size_claims()));
+        // The office may have resized it since this device last drove.
+        if let Some(size) = want
+            && size != handle.cells()
+        {
             self.apply_resize(stream, &handle, size);
         }
     }
@@ -552,10 +562,9 @@ impl Serving {
         };
         let Some((session, handle)) = found else { return };
         if driver {
-            self.drivers.lock().unwrap_or_else(PoisonError::into_inner).insert(session.clone(), self.conn_id);
+            self.drivers.lock().unwrap_or_else(PoisonError::into_inner).insert(session.clone(), (self.conn_id, handle.size_claims()));
         }
-        let drives = self.drivers.lock().unwrap_or_else(PoisonError::into_inner).get(&session) == Some(&self.conn_id);
-        if drives {
+        if drives(&self.drivers, &session, self.conn_id, &handle) {
             self.apply_resize(stream, &handle, (cols, rows));
         }
     }
@@ -1064,7 +1073,7 @@ impl Run {
     fn apply_due_resize(&self) {
         let due = self.chan.gate().due(Instant::now());
         if let Some((cols, rows)) = due
-            && self.drivers.lock().unwrap_or_else(PoisonError::into_inner).get(&self.session) == Some(&self.conn_id)
+            && drives(&self.drivers, &self.session, self.conn_id, &self.handle)
         {
             self.handle.resize_cells(cols, rows);
         }

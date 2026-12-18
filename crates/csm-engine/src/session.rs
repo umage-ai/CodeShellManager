@@ -225,6 +225,19 @@ pub(crate) struct SessionIo {
     term_offset: AtomicU64,
     /// Every size change of this session's terminal, with the output offset it takes effect at.
     resizes: Mutex<ResizeLog>,
+    /// The terminal's size (columns in the high half), written with it under its lock, so a viewer
+    /// can compare it with its own without taking the lock.
+    cells: AtomicU32,
+    /// See [`TerminalHandle::claim_size`].
+    size_claims: AtomicU64,
+    /// Held over a whole resize: the office and a device resize from threads of their own, and the
+    /// terminal and the PTY must end at the same size.
+    resizing: Mutex<()>,
+}
+
+/// Columns and rows in one word ([`SessionIo::cells`]).
+fn pack_cells(size: GridSize) -> u32 {
+    (u32::from(size.cols) << 16) | u32::from(size.rows)
 }
 
 impl SessionIo {
@@ -265,7 +278,20 @@ impl SessionIo {
             output: Arc::new(OutputTap::new()),
             term_offset: AtomicU64::new(0),
             resizes: Mutex::new(ResizeLog::default()),
+            cells: AtomicU32::new(pack_cells(size)),
+            size_claims: AtomicU64::new(0),
+            resizing: Mutex::new(()),
         })
+    }
+
+    /// Records the size just given to the terminal (call it with the terminal locked).
+    pub(crate) fn note_size(&self, size: GridSize) {
+        self.cells.store(pack_cells(size), Ordering::Release);
+    }
+
+    pub(crate) fn cells(&self) -> (u16, u16) {
+        let [a, b, c, d] = self.cells.load(Ordering::Acquire).to_be_bytes();
+        (u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d]))
     }
 
     pub(crate) fn detector(&self) -> std::sync::MutexGuard<'_, AlertDetector> {
@@ -451,6 +477,23 @@ impl TerminalHandle {
         self.0.generation.load(Ordering::Acquire)
     }
 
+    /// The person at this computer uses the session here: a remote device that decided the
+    /// terminal's size no longer does, until it is used again.
+    pub fn claim_size(&self) {
+        self.0.size_claims.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// How often [`claim_size`](Self::claim_size) was called: a device that took the size at an
+    /// earlier count has lost it.
+    pub fn size_claims(&self) -> u64 {
+        self.0.size_claims.load(Ordering::Acquire)
+    }
+
+    /// The terminal's columns and rows now, lock-free.
+    pub fn cells(&self) -> (u16, u16) {
+        self.0.cells()
+    }
+
     /// The terminal modes (bracketed paste, mouse reporting…), lock-free.
     pub fn mode(&self) -> TermMode {
         self.0.mode()
@@ -564,10 +607,12 @@ impl TerminalHandle {
     /// The pane's measured grid. The first call starts the PTY at exactly this size; later calls
     /// resize the terminal and the PTY.
     pub fn resize(&self, size: GridSize) {
+        let _one_at_a_time = self.0.resizing.lock().unwrap_or_else(PoisonError::into_inner);
         {
             let mut t = self.0.lock_terminal();
             let changed = t.size() != size;
             t.resize(size);
+            self.0.note_size(size);
             if changed {
                 // Under the terminal lock: the offset is the one the grid has reached.
                 let at = self.0.term_offset.load(Ordering::Acquire);
