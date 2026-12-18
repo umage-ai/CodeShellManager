@@ -47,6 +47,16 @@ Release notes for 0.x (the WPF app, up to 0.11) are on the
   the same app id as its Start-menu shortcut, so its window shows on the pinned button rather
   than on a second button next to it. If a pin made with 2.0.0 still shows a second button, unpin it
   and pin again from the Start menu or the running window.
+- **Move between sessions without the mouse**: from anywhere, the terminal included,
+  `Ctrl+Shift+Up`/`Ctrl+Shift+Down` focus the session above or below in the sidebar, across groups;
+  `Ctrl+Shift+PgUp`/`Ctrl+Shift+PgDn` jump to the group above or below (to the session you last
+  used there); `Ctrl+Shift+Left`/`Ctrl+Shift+Right` go back and forward through the sessions you
+  focused, as a browser does. The keyboard stays in the session's terminal, so you can type at once.
+  Sleeping sessions are skipped, never woken. Tools: `session_focus_next`, `session_focus_prev`,
+  `group_focus_next`, `group_focus_prev`, `session_back`, `session_forward`.
+- **Scroll the terminal by keyboard**: `Shift+PgUp`/`Shift+PgDn` page through the scrollback,
+  `Ctrl+Shift+Home`/`Ctrl+Shift+End` jump to its top and bottom. A full-screen program (vim, less)
+  gets the keys.
 
 ## 2.0.0 (2026-12-13)
 

@@ -251,11 +251,13 @@ fn close_dialog(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>
 
 /// Keys the keyboard map does not hold: the mouse, the dialogs, the lists and the terminal. Tokens
 /// are separated by two spaces, one key cap each.
-pub const FIXED_SHORTCUTS: [(&str, &str); 12] = [
+pub const FIXED_SHORTCUTS: [(&str, &str); 14] = [
     ("Ctrl click", "Select sessions in the sidebar"),
     ("Shift click", "Select a range of sessions"),
     ("Ctrl click", "Open a link in a terminal"),
     ("Ctrl Alt C", "Copy a selection from Claude as shown"),
+    ("Shift PgUp  Shift PgDn", "Scroll the terminal a page"),
+    ("Ctrl Shift Home  Ctrl Shift End", "Go to the top or the bottom of the terminal's scrollback"),
     ("Arrows  Home  End", "Move through a list, a menu or a tab strip"),
     ("Space", "Select the focused session row"),
     ("Left  Right", "On the quick-open command row: the previous or next command"),

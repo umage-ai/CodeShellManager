@@ -65,6 +65,12 @@ pub const MODELLED_UI: &[&str] = &[
 /// The rail tab steps: [`Route::RailTab`], like `view_set` with a `rail_tab`.
 const RAIL_STEPS: &[&str] = &["rail_tab_next", "rail_tab_prev"];
 
+/// The session, group and back/forward steps: [`Route::Step`].
+const NAV_STEPS: &[&str] = &["session_focus_next", "session_focus_prev", "group_focus_next", "group_focus_prev", "session_back", "session_forward"];
+
+/// Most sessions the back list remembers (the engine's own).
+const FOCUS_HISTORY_MAX: usize = 100;
+
 /// UI tools the engine answers for itself: the pane steps pick the next awake session, so the
 /// client forwards them.
 const FORWARDED_UI: &[&str] = &["pane_focus_next", "pane_focus_prev"];
@@ -83,6 +89,10 @@ pub enum Route {
     /// to the overlay, which may focus a session in the group ([`Applied::Focused`]); the caller
     /// then sends `session_focus` for it, never the rail call (the host keeps its own rail tab).
     RailTab,
+    /// A step to another awake session (`session_focus_next`, `group_focus_next`, `session_back` and
+    /// the like). The overlay picks it from the client's own focus and history; the caller sends
+    /// `session_focus` for it, never the step (the host keeps its own focus).
+    Step,
     /// Sent to the server: every call that is not UI-only.
     Forward,
     /// UI-only, but its state is not in the overlay (the window's own OS actions, add-on screens,
@@ -110,6 +120,9 @@ pub fn route(tool: &ToolInfo, params: &Value) -> Route {
     }
     if (tool.id == "view_set" && params.get("rail_tab").is_some_and(|tab| !tab.is_null())) || RAIL_STEPS.contains(&tool.id.as_str()) {
         return Route::RailTab;
+    }
+    if NAV_STEPS.contains(&tool.id.as_str()) {
+        return Route::Step;
     }
     if FORWARDED_UI.contains(&tool.id.as_str()) {
         return Route::Forward;
@@ -223,6 +236,12 @@ pub struct ViewOverlay {
     /// The session last focused in each group: the group's rail tab brings it back (issue #137).
     /// The snapshot does not carry it, so a client seeds it from the server's state.
     pub group_focus: BTreeMap<String, String>,
+    /// The sessions focused before this one, newest last (`session_back`). Not saved, as in the engine.
+    #[serde(skip)]
+    pub focus_back: Vec<String>,
+    /// The sessions `session_back` left, newest last (`session_forward`); a new focus clears it.
+    #[serde(skip)]
+    pub focus_forward: Vec<String>,
     /// The client's theme mode (`dark`, `light` or `system`); `None` until the client chooses
     /// (it then draws its own default). Themes are per client, not the server's setting.
     pub theme: Option<String>,
@@ -247,6 +266,8 @@ impl Default for ViewOverlay {
             collapsed: BTreeSet::new(),
             torn_off: BTreeSet::new(),
             group_focus: BTreeMap::new(),
+            focus_back: Vec::new(),
+            focus_forward: Vec::new(),
             theme: None,
             theme_dark: None,
             theme_light: None,
@@ -271,6 +292,8 @@ impl ViewOverlay {
             collapsed: snap.groups.iter().filter(|g| !g.expanded).map(|g| g.id.clone()).collect(),
             torn_off: snap.groups.iter().filter(|g| g.torn_off).map(|g| g.id.clone()).collect(),
             group_focus: BTreeMap::new(),
+            focus_back: Vec::new(),
+            focus_forward: Vec::new(),
             theme: None,
             theme_dark: None,
             theme_light: None,
@@ -301,6 +324,19 @@ impl ViewOverlay {
     /// session, the group's memory, the layouts' reveal and the rail tab. Waking is the caller's.
     /// The caller must restore its clone if the wake fails (see the module docs: ordering).
     fn focus(&mut self, fact: &SessionFact) {
+        if let Some(left) = self.focused.clone().filter(|l| *l != fact.id) {
+            self.focus_back.retain(|x| *x != left);
+            self.focus_back.push(left);
+            if self.focus_back.len() > FOCUS_HISTORY_MAX {
+                self.focus_back.remove(0);
+            }
+            self.focus_forward.clear();
+        }
+        self.show(fact);
+    }
+
+    /// [`Self::focus`] without the history: a step back or forward moves the lists itself.
+    fn show(&mut self, fact: &SessionFact) {
         self.focused = Some(fact.id.clone());
         let group = fact.group.as_str();
         if !group.is_empty() {
@@ -311,6 +347,51 @@ impl ViewOverlay {
         }
         if self.view == GroupView::Rail && self.rail_tab.as_deref().is_some_and(|tab| tab != group) {
             self.rail_tab = (!group.is_empty()).then(|| group.to_owned());
+        }
+    }
+
+    /// One of [`NAV_STEPS`], as the engine does it, from the overlay's own focus, group memory and
+    /// history. Returns the session focused, or `None` at an end. Never a sleeping session.
+    fn nav_step(&mut self, facts: &ViewFacts, id: &str, params: Value) -> Result<Option<String>, ToolError> {
+        if matches!(id, "session_back" | "session_forward") {
+            return Ok(self.history_step(facts, id == "session_back"));
+        }
+        let p: OrderParams = parse_params(params)?;
+        let order = nav_order(facts, p.order);
+        let forward = matches!(id, "session_focus_next" | "group_focus_next");
+        let fact = if matches!(id, "session_focus_next" | "session_focus_prev") {
+            let at = self.focused.as_deref().and_then(|f| order.iter().position(|s| s.id == f));
+            steps(at, order.len(), forward).into_iter().filter_map(|i| order.get(i).copied()).find(|s| !s.asleep)
+        } else {
+            let groups: Vec<&str> = facts.groups.iter().map(String::as_str).chain(std::iter::once("")).collect();
+            let here = self.focused.as_deref().and_then(|f| facts.session(f)).map(|s| nav_group(facts, s));
+            let at = here.and_then(|h| groups.iter().position(|g| *g == h));
+            steps(at, groups.len(), forward).into_iter().filter_map(|i| groups.get(i).copied()).find_map(|g| {
+                let inside = |s: &&SessionFact| !s.asleep && nav_group(facts, s) == g;
+                let last = self.group_focus.get(g).and_then(|id| order.iter().copied().filter(inside).find(|s| s.id == *id));
+                last.or_else(|| order.iter().copied().find(inside))
+            })
+        };
+        Ok(fact.cloned().map(|f| {
+            self.focus(&f);
+            f.id
+        }))
+    }
+
+    /// One step through the focus history, as the engine's `session_back` and `session_forward`:
+    /// sessions that are gone or asleep are dropped on the way.
+    fn history_step(&mut self, facts: &ViewFacts, back: bool) -> Option<String> {
+        loop {
+            let id = if back { self.focus_back.pop() } else { self.focus_forward.pop() }?;
+            if self.focused.as_deref() == Some(id.as_str()) {
+                continue;
+            }
+            let Some(fact) = facts.session(&id).filter(|s| !s.asleep).cloned() else { continue };
+            if let Some(left) = self.focused.clone() {
+                if back { self.focus_forward.push(left) } else { self.focus_back.push(left) }
+            }
+            self.show(&fact);
+            return Some(id);
         }
     }
 
@@ -516,8 +597,45 @@ pub enum Applied {
     NotInOverlay,
 }
 
-/// Runs a call against the overlay when its [`route`] is [`Route::Local`], [`Route::Focus`] or
-/// [`Route::RailTab`].
+/// The group a session sits in for the steps: "" when it has none, or one that no longer exists.
+fn nav_group<'a>(facts: &ViewFacts, s: &'a SessionFact) -> &'a str {
+    if facts.has_group(&s.group) { s.group.as_str() } else { "" }
+}
+
+/// The sessions in the steps' order: `order` (known ids, the first time each), else each group in
+/// order, then the ungrouped. The sleeping ones too: a step may start from one.
+fn nav_order(facts: &ViewFacts, order: Option<Vec<String>>) -> Vec<&SessionFact> {
+    let mut seen = BTreeSet::new();
+    match order {
+        Some(ids) => ids.iter().filter_map(|id| facts.session(id)).filter(|s| seen.insert(s.id.as_str())).collect(),
+        None => {
+            let groups = facts.groups.iter().map(String::as_str).chain(std::iter::once(""));
+            groups.flat_map(|g| facts.sessions.iter().filter(move |s| nav_group(facts, s) == g)).collect()
+        }
+    }
+}
+
+/// The places to try after (or before) `at` among `n`, nearest first, with no wrap; from nowhere, all
+/// of them from the first (or the last).
+fn steps(at: Option<usize>, n: usize, forward: bool) -> Vec<usize> {
+    if forward { (at.map_or(0, |a| a + 1)..n).collect() } else { (0..at.unwrap_or(n)).rev().collect() }
+}
+
+/// One of the steps between sessions as the client runs it when the host does not list it (an office
+/// on 2.0.0): the overlay needs nothing of the host but `session_focus`.
+pub fn own_step(id: &str) -> Option<ToolInfo> {
+    NAV_STEPS.contains(&id).then(|| ToolInfo {
+        id: id.to_owned(),
+        title: String::new(),
+        summary: String::new(),
+        toolset: csm_engine::Toolset::Core,
+        effects: Effects::CHANGES_UI_STATE,
+        input_schema: Value::Null,
+    })
+}
+
+/// Runs a call against the overlay when its [`route`] is [`Route::Local`], [`Route::Focus`],
+/// [`Route::RailTab`] or [`Route::Step`].
 /// A forwarded call, and a UI-only call the overlay does not model, return
 /// [`Applied::NotInOverlay`] and change nothing.
 ///
@@ -532,6 +650,12 @@ pub fn apply(overlay: &mut ViewOverlay, facts: &ViewFacts, tool: &ToolInfo, para
         }
         Route::RailTab => {
             return Ok(match overlay.rail_tab_call(facts, &tool.id, params)? {
+                Some(session_id) => Applied::Focused { session_id, wake: false },
+                None => Applied::Local,
+            });
+        }
+        Route::Step => {
+            return Ok(match overlay.nav_step(facts, &tool.id, params)? {
                 Some(session_id) => Applied::Focused { session_id, wake: false },
                 None => Applied::Local,
             });
@@ -606,6 +730,13 @@ const MAX_THEME_ID: usize = 128;
 
 /// The largest `free` layout accepted, serialized (the engine's limit).
 const MAX_FREE_BYTES: usize = 64 * 1024;
+
+/// The `session_focus_next` family's params.
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct OrderParams {
+    order: Option<Vec<String>>,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -812,6 +943,9 @@ mod tests {
     const FIXED_FORWARD: &[&str] = &["inbox_next", "remote_window_open", "pane_focus_next", "pane_focus_prev"];
     /// The rail tab steps: applied to the overlay, which focuses a session; the host's rail is kept.
     const FIXED_RAIL: &[&str] = &["rail_tab_next", "rail_tab_prev"];
+    /// The session, group and back/forward steps: the same, from the client's own focus and history.
+    const FIXED_STEPS: &[&str] =
+        &["session_focus_next", "session_focus_prev", "group_focus_next", "group_focus_prev", "session_back", "session_forward"];
     const FIXED_NOT_MODELLED: &[&str] = &[
         // The connect dialog belongs to the laptop's own window: a remote window never offers it,
         // and the app opens it before any port sees the call.
@@ -847,6 +981,8 @@ mod tests {
             Some(Route::Local)
         } else if FIXED_RAIL.contains(&id) {
             Some(Route::RailTab)
+        } else if FIXED_STEPS.contains(&id) {
+            Some(Route::Step)
         } else if FIXED_FORWARD.contains(&id) {
             Some(Route::Forward)
         } else if FIXED_NOT_MODELLED.contains(&id) {
@@ -898,6 +1034,54 @@ mod tests {
         assert_eq!(route(&info(SESSION_FOCUS, Effects::UI), &none), Route::Forward);
         assert_eq!(route(&info("inbox_next", Effects::UI.union(Effects::LAUNCHES_PROCESS)), &none), Route::Forward);
         assert_eq!(route(&info("theme_set", Effects::UI | Effects::IDEMPOTENT), &none), Route::Local, "themes are per client");
+    }
+
+    /// A laptop's steps move its own focus and leave the office's alone.
+    #[test]
+    fn the_steps_follow_the_clients_own_focus_and_history() {
+        let facts = world();
+        let mut o = ViewOverlay::default();
+        let mut go = |id: &str, params: Value| match apply(&mut o, &facts, &tool(id), params).unwrap() {
+            Applied::Focused { session_id, wake: false } => Some(session_id),
+            Applied::Local => None,
+            other => panic!("{id}: {other:?}"),
+        };
+        let none = || json!({});
+        // Work (a; b sleeps), home (d), then the ungrouped (c); no wrap at either end.
+        assert_eq!(go("session_focus_next", none()).as_deref(), Some("a"), "from nowhere: the first");
+        assert_eq!(go("session_focus_prev", none()), None);
+        assert_eq!(go("session_focus_next", none()).as_deref(), Some("d"), "b is asleep: skipped");
+        assert_eq!(go("group_focus_next", none()).as_deref(), Some("c"));
+        assert_eq!(go("group_focus_next", none()), None);
+        // The order given wins: unknown, repeated and sleeping ids are skipped.
+        assert_eq!(go("session_focus_next", json!({"order": ["c", "nope", "b", "c", "a"]})).as_deref(), Some("a"));
+        assert_eq!(go("session_back", none()).as_deref(), Some("c"));
+        assert_eq!(go("session_back", none()).as_deref(), Some("d"));
+        assert_eq!(go("session_forward", none()).as_deref(), Some("c"));
+        assert_eq!(go("group_focus_prev", none()).as_deref(), Some("d"));
+        assert_eq!(go("session_forward", none()), None, "a new focus clears Forward");
+        assert!(apply(&mut o, &facts, &tool("session_focus_next"), json!({"order": "a"})).is_err());
+        assert_eq!(o.focused.as_deref(), Some("d"), "a refused step changes nothing");
+    }
+
+    /// Sleep the session you are in and press Down: the one below it, not the top of the list.
+    #[test]
+    fn the_steps_start_from_a_sleeping_session_and_from_a_group_with_none_awake() {
+        let mut facts = world();
+        facts.sessions.push(SessionFact { id: "e".into(), group: "work".into(), asleep: false });
+        let from = |facts: &ViewFacts, at: &str, id: &str| {
+            let mut o = ViewOverlay { focused: Some(at.into()), ..ViewOverlay::default() };
+            match apply(&mut o, facts, &own_step(id).unwrap(), json!({})).unwrap() {
+                Applied::Focused { session_id, .. } => Some(session_id),
+                _ => None,
+            }
+        };
+        assert_eq!(from(&facts, "b", "session_focus_next").as_deref(), Some("e"));
+        assert_eq!(from(&facts, "b", "session_focus_prev").as_deref(), Some("a"));
+        facts.sessions.iter_mut().filter(|s| s.group == "home").for_each(|s| s.asleep = true);
+        assert_eq!(from(&facts, "d", "group_focus_next").as_deref(), Some("c"));
+        assert_eq!(from(&facts, "d", "group_focus_prev").as_deref(), Some("a"));
+        assert!(own_step("session_close").is_none());
     }
 
     #[test]
@@ -955,7 +1139,7 @@ mod tests {
             }
         }
         // No stale rows: every id in the fixed table is a UI-only tool of the registry.
-        for id in FIXED_LOCAL.iter().chain(FIXED_FORWARD).chain(FIXED_RAIL).chain(FIXED_NOT_MODELLED).chain([&SESSION_FOCUS]) {
+        for id in FIXED_LOCAL.iter().chain(FIXED_FORWARD).chain(FIXED_RAIL).chain(FIXED_STEPS).chain(FIXED_NOT_MODELLED).chain([&SESSION_FOCUS]) {
             assert!(seen.contains(*id), "`{id}` is in the fixed table but is not a UI-only registry tool");
         }
         // The module's lists are the fixed ones.

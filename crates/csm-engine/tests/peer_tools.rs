@@ -147,6 +147,17 @@ fn the_tools_that_open_a_way_in_are_refused_for_every_caller_but_the_ui() {
 }
 
 #[test]
+fn a_paired_device_cannot_step_the_offices_focus() {
+    let (h, _rec) = rig();
+    for tool in ["session_focus_next", "session_focus_prev", "group_focus_next", "group_focus_prev", "session_back", "session_forward"] {
+        match h.engine.call(peer(Level::Full), tool, json!({})) {
+            Err(ToolError::Refused(m)) => assert!(m.contains("session_focus"), "{m}"),
+            other => panic!("{tool} must be refused, got {other:?}"),
+        }
+    }
+}
+
+#[test]
 fn a_refusal_comes_before_any_consent_card() {
     let (h, rec) = rig();
     let events = h.engine.subscribe();

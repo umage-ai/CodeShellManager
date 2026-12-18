@@ -7,7 +7,8 @@
 //!   back as it was. A rail tab switch (`view_set` with a `rail_tab`, `rail_tab_next`, `rail_tab_prev`)
 //!   is applied to the overlay the same way, but the host never sees it: it only gets the
 //!   `session_focus` for the session the switch focused, if any, so the office's own rail tab does
-//!   not follow a laptop.
+//!   not follow a laptop. The steps between sessions (`session_focus_next`, `group_focus_next`,
+//!   `session_back` and the like) go the same way, from the laptop's own focus and history.
 //! - State: the mirrored snapshot is rebuilt into a [`UiModel`] whenever it or the overlay changes.
 //! - Terminals: [`RemoteBackend::show_terminals`] subscribes the panes the UI shows and drops the
 //!   others.
@@ -416,7 +417,7 @@ impl ToolPort for RemoteBackend {
             return;
         }
         let call = Call { id: id.to_owned(), params: params.clone() };
-        let tool = self.tools.iter().find(|t| t.id == id).cloned();
+        let tool = self.tools.iter().find(|t| t.id == id).cloned().or_else(|| view_overlay::own_step(id));
         let Some(tool) = tool else {
             // Not in the host's list (yet): the host answers with its own error.
             self.forward(call, None);
@@ -431,15 +432,15 @@ impl ToolPort for RemoteBackend {
                 self.log_call(&call);
                 self.ready.push((call, result.map(|_| ToolOutput::message(""))));
             }
-            Route::Focus | Route::RailTab => {
+            Route::Focus | Route::RailTab | Route::Step => {
                 let facts = self.facts();
                 let before = self.overlay.clone();
                 match view_overlay::apply(&mut self.overlay, &facts, &tool, params.clone()) {
                     Ok(Applied::Focused { session_id, .. }) => {
                         self.dirty = true;
-                        // A rail tab call is the overlay's alone: the host only hears of the session it
-                        // focused (to acknowledge it), so its own rail tab stays where it is.
-                        if route == Route::RailTab {
+                        // A rail tab call or a step is the overlay's alone: the host only hears of the
+                        // session it focused (to acknowledge it), so its own rail tab and focus stay put.
+                        if matches!(route, Route::RailTab | Route::Step) {
                             let sent = Call { id: view_overlay::SESSION_FOCUS.to_owned(), params: serde_json::json!({ "session_id": session_id }) };
                             self.forward_as(call, sent, Some(before));
                         } else {
