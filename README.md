@@ -1,6 +1,5 @@
 # CodeShellManager
 
-[![CI](https://github.com/umage-ai/CodeShellManager/actions/workflows/ci.yml/badge.svg)](https://github.com/umage-ai/CodeShellManager/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/umage-ai/CodeShellManager?label=download&cacheSeconds=3600)](https://github.com/umage-ai/CodeShellManager/releases/latest)
 [![winget](https://img.shields.io/winget/v/UmageAI.CodeShellManager?label=winget)](https://winstall.app/apps/UmageAI.CodeShellManager)
 [![Chocolatey](https://img.shields.io/chocolatey/v/codeshellmanager?label=chocolatey)](https://community.chocolatey.org/packages/codeshellmanager)
