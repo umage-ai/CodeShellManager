@@ -4,46 +4,63 @@ All notable changes to CodeShellManager. Versions follow [Semantic Versioning](h
 Release notes for 0.x (the WPF app, up to 0.11) are on the
 [Releases page](https://github.com/umage-ai/CodeShellManager/releases).
 
-## Unreleased
+## 2.0.1 (unreleased)
 
-- **A pane no longer stays cut off after you used its session from another computer.** The session
-  kept the other window's width, so long lines ran out of the pane until you resized it. Now a
-  click or a key in a pane gives the session that pane's size, on either computer.
+### New
+
+- **Move between sessions without the mouse**: from anywhere in the main window, the terminal
+  included, `Ctrl+Shift+Up`/`Ctrl+Shift+Down` focus the session above or below in the sidebar, across
+  groups; `Ctrl+Shift+PgUp`/`Ctrl+Shift+PgDn` jump to the group above or below (to the session you
+  last used there); `Ctrl+Shift+Left`/`Ctrl+Shift+Right` go back and forward through the sessions you
+  focused, as a browser does. The keyboard stays in the session's terminal, so you can type at once.
+  Sleeping sessions are skipped, never woken. PowerShell's own Ctrl+Shift+Left/Right (select a word)
+  no longer reaches it; rebind *Back* and *Forward* in Settings › Keyboard if you need it. Tools:
+  `session_focus_next`, `session_focus_prev`, `group_focus_next`, `group_focus_prev`, `session_back`,
+  `session_forward`.
+- **Scroll the terminal by keyboard**: `Shift+PgUp`/`Shift+PgDn` page through the scrollback,
+  `Ctrl+Shift+Home`/`Ctrl+Shift+End` jump to its top and bottom. A full-screen program (vim, less)
+  gets the keys.
+- **Sort your groups.** Drag a group's tab up or down the rail, or right-click a group for Move
+  group up / Move group down.
 - **The close button can put a session to sleep instead** (Settings, Starting and closing; off by
   default). A pane's ✕ and Ctrl+W then end the process but keep the session in the sidebar. Close in
   the Actions and right-click menus still closes it.
 - **Choose which pane a session shows in.** In Side by side and Grid, drag a session from the
   sidebar onto a pane to show it there; one that is already on screen swaps places with it.
-- **A session you click goes to the pane you focused last**, also after that pane's session went
-  to sleep or you switched groups. Before, it went to the last pane (lower right) in those cases.
+- **The pane header's editor button shows your editor's own icon** instead of `{ }`, so it is
+  easier to spot. The icon is read from the installed program (Windows: the program's icon
+  resource; Linux: the PNG its `.desktop` file names in the icon theme), never bundled.
+  `{ }` stays while it is being read, and for a program without one (a `.cmd` or `.bat`, an
+  unreadable file, macOS for now).
+- **A one-time "Star on GitHub" card** shows at the bottom right after seven days of use. It never takes
+  the keyboard; *Later* asks again after seven more days of use, *Don't ask again* never does.
+
+### Fixed
+
 - **A Claude session that left a site (or another background command) running no longer shows as
   working forever.** When its turn ends it shows done, then idle, and turns up in Needs you like
   any other. It still shows working while a subagent of it runs. This is for Claude on this
   computer: over SSH and in WSL the app can't tell a site from a subagent, so there the session
   stays working until the command ends.
-- **A repository's worktrees share its colour again**, as in 0.x, so sessions that belong together
-  look it. 2.0.0 coloured each by its own folder. A session that was asleep when you upgraded gets
-  the shared colour the next time it wakes, and keeps it.
-- **Sort your groups.** Drag a group's tab up or down the rail, or right-click a group for Move
-  group up / Move group down.
-- **A one-time "Star on GitHub" card** shows at the bottom right after seven days of use. It never takes
-  the keyboard; *Later* asks again after seven more days of use, *Don't ask again* never does.
-- **`--clean` works when a group tab was selected.** It starts without your groups but kept that tab
-  selected, so changing the view and starting a session failed with "no group …".
-- **Windows: Ctrl+V pastes an image into Claude**, as it already did in a remote window. Claude
-  Code on Windows reads an image from the clipboard on Alt+V, not Ctrl+V, so Ctrl+V with a
-  screenshot did nothing. Alt+V still works. Sessions in WSL and over SSH are unchanged.
+- **A session you click goes to the pane you focused last**, also after that pane's session went
+  to sleep or you switched groups. Before, it went to the last pane (lower right) in those cases.
+- **A pane no longer stays cut off after you used its session from another computer.** The session
+  kept the other window's width, so long lines ran out of the pane until you resized it. Now a
+  click or a key in a pane gives the session that pane's size, on either computer.
 - **Copying from a remote window no longer comes up empty.** A click in a remote pane makes the
   office fit the session to it, which could drop the text being selected: Ctrl+C then copied nothing
   and said nothing. A pane now keeps its selection when its width changes, unless the program
   then draws its screen anew. With nothing highlighted, Ctrl+C goes to the program again instead of
   doing nothing; one pressed within a second of the program clearing the highlight is ignored, so it
   does not interrupt by accident.
-- **The pane header's editor button shows your editor's own icon** instead of `{ }`, so it is
-  easier to spot. The icon is read from the installed program (Windows: the program's icon
-  resource; Linux: the PNG its `.desktop` file names in the icon theme), never bundled.
-  `{ }` stays while it is being read, and for a program without one (a `.cmd` or `.bat`, an
-  unreadable file, macOS for now).
+- **A repository's worktrees share its colour again**, as in 0.x, so sessions that belong together
+  look it. 2.0.0 coloured each by its own folder. A session that was asleep when you upgraded gets
+  the shared colour the next time it wakes, and keeps it.
+- **Windows: Ctrl+V pastes an image into Claude**, as it already did in a remote window. Claude
+  Code on Windows reads an image from the clipboard on Alt+V, not Ctrl+V, so Ctrl+V with a
+  screenshot did nothing. Alt+V still works. Sessions in WSL and over SSH are unchanged.
+- **`--clean` works when a group tab was selected.** It starts without your groups but kept that tab
+  selected, so changing the view and starting a session failed with "no group …".
 - **Windows: the taskbar and Start-menu icon no longer turns into a blank page.** The shortcuts
   now take their icon from `codeshell.exe`. Before, they pointed at an icon file without an
   extension in the Windows Installer folder, which Windows sometimes failed to read (often after
@@ -53,16 +70,6 @@ Release notes for 0.x (the WPF app, up to 0.11) are on the
   the same app id as its Start-menu shortcut, so its window shows on the pinned button rather
   than on a second button next to it. If a pin made with 2.0.0 still shows a second button, unpin it
   and pin again from the Start menu or the running window.
-- **Move between sessions without the mouse**: from anywhere, the terminal included,
-  `Ctrl+Shift+Up`/`Ctrl+Shift+Down` focus the session above or below in the sidebar, across groups;
-  `Ctrl+Shift+PgUp`/`Ctrl+Shift+PgDn` jump to the group above or below (to the session you last
-  used there); `Ctrl+Shift+Left`/`Ctrl+Shift+Right` go back and forward through the sessions you
-  focused, as a browser does. The keyboard stays in the session's terminal, so you can type at once.
-  Sleeping sessions are skipped, never woken. Tools: `session_focus_next`, `session_focus_prev`,
-  `group_focus_next`, `group_focus_prev`, `session_back`, `session_forward`.
-- **Scroll the terminal by keyboard**: `Shift+PgUp`/`Shift+PgDn` page through the scrollback,
-  `Ctrl+Shift+Home`/`Ctrl+Shift+End` jump to its top and bottom. A full-screen program (vim, less)
-  gets the keys.
 
 ## 2.0.0 (2026-12-13)
 

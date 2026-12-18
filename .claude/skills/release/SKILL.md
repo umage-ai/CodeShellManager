@@ -1,12 +1,12 @@
 ---
 name: release
-description: Prepares a CodeShellManager 2 release candidate or final release from `v2`: runs the full gate, works through the CSM 2 Test Guide and tests what can be tested without a person, reviews every user document against the code (README, What's new, CHANGELOG, upgrade guide, comparison, CLI/tools/keyboard docs, screenshots), drafts the release notes, and stops with a report. It never tags, publishes or dispatches anything. Use when preparing `v2.0.0-rc.N`, `v2.0.0` or a later CSM 2 release, or when the user says "release", "prepare the release", "release check" or "are we ready to ship".
+description: Prepares a CodeShellManager 2 release candidate or final release from `main`: runs the full gate, works through the CSM 2 Test Guide and tests what can be tested without a person, reviews every user document against the code (README, What's new, CHANGELOG, upgrade guide, comparison, CLI/tools/keyboard docs, screenshots), drafts the release notes, and stops with a report. It never tags, publishes or dispatches anything. Use when preparing `v2.0.1-rc.N`, `v2.0.1` or a later CSM 2 release, or when the user says "release", "prepare the release", "release check" or "are we ready to ship".
 ---
 
 # Release preparation (CodeShellManager 2)
 
-Prepares a release and stops. Tags, GitHub releases, `winget.yml`/`chocolatey.yml` dispatches, the
-merge of `v2` into `main` and any Actions run happen only on Allan's explicit say-so, each time.
+Prepares a release and stops. Tags, GitHub releases, `winget.yml`/`chocolatey.yml` dispatches, merges
+into `main` and any Actions run happen only on Allan's explicit say-so, each time.
 
 ## Inputs
 
@@ -15,7 +15,8 @@ merge of `v2` into `main` and any Actions run happen only on Allan's explicit sa
 
 ## Standing rules (from the user; do not relax)
 
-- Work on a branch `release/<version>` in a worktree of `C:\Github\umage\CSM-v2`; never commit to `main`.
+- Work on a branch `release/<version>` in a worktree under `C:\Github\umage\csm-wt\` (from `origin/main`);
+  never commit to `main` directly: it reaches `main` by a pull request.
   Push nothing until Allan has seen the report.
 - At most 2 cargo builds at once; `CARGO_INCREMENTAL=0`; one task target dir, deleted at the end.
 - Never run `cargo fmt` on the whole workspace (rustfmt on changed files only).
@@ -25,7 +26,7 @@ merge of `v2` into `main` and any Actions run happen only on Allan's explicit sa
 
 ## Workflow (copy this checklist into the task list)
 
-1. **Preflight**: `v2` up to date and clean; no open PR meant for this release left unmerged
+1. **Preflight**: `origin/main` fetched, the release branch clean; no open PR meant for this release left unmerged
    (`gh pr list`); read `docs/release.md` and the CHANGELOG's unreleased section.
 2. **Gate**: `cargo +1.97 test --workspace --no-fail-fast`,
    `cargo +1.97 clippy --workspace --all-targets -- -D warnings`, `cargo +1.97 xtask ci`,
@@ -37,7 +38,7 @@ merge of `v2` into `main` and any Actions run happen only on Allan's explicit sa
    `CSM_SCREENS_OUT="$PWD/docs/screens" cargo +1.97 test -p csm-ui --test screenshots --test board_subagents`;
    look at every changed image before committing it; a screenshot that shows a bug is a finding, not a commit.
 6. **Release notes**: write `docs/release-notes/<version>.md` from the CHANGELOG and
-   `git log <since>..v2` (user-visible changes only, grouped New / Changed / Fixed / Security / Known
+   `git log <since>..origin/main` (user-visible changes only, grouped New / Changed / Fixed / Security / Known
    issues, plus "Upgrading" linking `docs/upgrading.md`). Same plain style as the CHANGELOG.
 7. **Test Guide meta**: update `meta/guide` (build, note) only if a build for this version exists.
 8. **Report** (below) and stop.
