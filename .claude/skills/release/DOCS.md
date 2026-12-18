@@ -1,6 +1,6 @@
 # Documentation review
 
-Every claim a user reads must be true of the code on `v2` at the release commit. Check claims against
+Every claim a user reads must be true of the code on `main` at the release commit. Check claims against
 the code, not against other docs. For each fix, note the claim, the truth and where in the code it is.
 
 ## The documents
@@ -8,7 +8,7 @@ the code, not against other docs. For each fix, note the claim, the truth and wh
 | Document | Check |
 |---|---|
 | `README.md` | Feature tour, "What's new in 2.0", requirements (platforms: what is *published*, not only built), install routes, flags (vs `apps/codeshell/src/main.rs` `USAGE`), keyboard table (vs the keymap), FAQ, comparison table matches `docs/comparison.md` |
-| `CHANGELOG.md` | Every user-visible change since the last release is in it (`git log <since>..v2`); nothing listed that was reverted; the heading carries the version and date at release |
+| `CHANGELOG.md` | Every user-visible change since the last release is in it (`git log <since>..origin/main`); nothing listed that was reverted; the heading carries the version and date at release |
 | `docs/upgrading.md` | Still matches `installer/CodeShellManager2.wxs`, `crates/csm-engine/src/persist.rs` and the 0.x import (`import_wpf_on_first_run`, `state_import_wpf`, `notes_import_wpf`) |
 | `docs/comparison.md` | CSM's own column is true; the "last reviewed" date. Competitor columns older than about 2 months: re-check from primary sources (repos, docs, release notes), cite each claim, `?` when unconfirmed |
 | `docs/tools.md` | Generated: `cargo +1.97 xtask tools` must leave it unchanged |
