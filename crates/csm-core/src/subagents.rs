@@ -15,6 +15,9 @@ use serde_json::Value;
 
 /// A subagent with no transcript growth for this long and no "finished" mark is stale (idle).
 pub const STALE_MS: i64 = 5 * 60_000;
+/// An unfinished subagent quiet for up to this long may still be at work (a long build writes
+/// nothing to its transcript); quiet for longer, it was most likely stopped without a word.
+pub const MAYBE_AT_WORK_MS: i64 = 60 * 60_000;
 /// Agents listed in a report; the rest are only counted (`omitted`).
 pub const MAX_AGENTS: usize = 48;
 /// Phases listed per run, and runs per report.
@@ -246,6 +249,13 @@ pub struct SubagentsReport {
 impl SubagentsReport {
     pub fn total(&self) -> usize {
         self.running + self.stale + self.done
+    }
+
+    /// Subagents that may still be at work: the running ones, and the quiet ones that are not
+    /// finished and wrote something within [`MAYBE_AT_WORK_MS`].
+    pub fn maybe_at_work(&self, now_ms: i64) -> usize {
+        let quiet = self.agents.iter().filter(|a| a.state == AgentState::Stale && a.last_ms.is_some_and(|l| now_ms.saturating_sub(l) <= MAYBE_AT_WORK_MS));
+        self.running + quiet.count()
     }
 }
 

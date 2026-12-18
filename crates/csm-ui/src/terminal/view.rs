@@ -140,10 +140,29 @@ const LOCK_RETRY: std::time::Duration = std::time::Duration::from_millis(25);
 /// layout changing (moved, zoomed, restyled, atlas evicted) still rebuilds at once.
 const PREVIEW_REBUILD: f64 = 0.2;
 
+/// The scrollback op a key asks for, or `None` when the key goes to the program: Shift+PgUp /
+/// PgDn scroll a page (less one line, so a line of context stays), Ctrl+Shift+Home / End jump to
+/// the top / bottom. On the alternate screen (vim, less, htop) there is no scrollback and the
+/// program gets the key.
+fn scrollback_key(key: egui::Key, m: egui::Modifiers, mode: TermMode, rows: u16) -> Option<Op> {
+    if mode.contains(TermMode::ALT_SCREEN) || !m.shift || m.alt {
+        return None;
+    }
+    let page = i32::from(rows.saturating_sub(1).max(1));
+    match (key, m.ctrl || m.command) {
+        (egui::Key::PageUp, false) => Some(Op::Scroll(page)),
+        (egui::Key::PageDown, false) => Some(Op::Scroll(-page)),
+        (egui::Key::Home, true) => Some(Op::ScrollTop),
+        (egui::Key::End, true) => Some(Op::ScrollBottom),
+        _ => None,
+    }
+}
+
 /// UI → terminal changes, applied when the view next gets the emulator's lock.
 #[derive(Debug, Clone)]
 enum Op {
     Scroll(i32),
+    ScrollTop,
     ScrollBottom,
     SelStart {
         col: usize,
@@ -817,6 +836,7 @@ impl TerminalView {
         let to_cell = |pos: Pos2| cell_of(pos, origin, ppp, cell_w, cell_h, cols, rows);
         let mut open_link = None;
         let mut typed = false;
+        let mut pressed_here = false;
         if focused && self.paste.step(&events, ui.input(|i| i.modifiers)) {
             // A paste of something that isn't text (an image): send the program's own image-paste
             // key (`image_paste_key`), so it (Claude Code) reads the clipboard itself. A remote
@@ -839,7 +859,11 @@ impl TerminalView {
                     }
                 }
                 Event::Key { key, pressed: true, modifiers, .. } if focused => {
-                    if let Some((k, km)) = map_key(key, modifiers, self.alt_meta)
+                    // Shift+PgUp / PgDn page through the scrollback, Ctrl+Shift+Home / End jump to
+                    // its top / bottom. A full-screen program (vim, less) gets them as keys.
+                    if let Some(op) = scrollback_key(key, modifiers, mode, rows) {
+                        self.ops.push(op);
+                    } else if let Some((k, km)) = map_key(key, modifiers, self.alt_meta)
                         && let Some(bytes) = input::encode_key_with(k, km, mode, self.shift_enter_newline)
                     {
                         source.send_key(&bytes.0);
@@ -895,6 +919,7 @@ impl TerminalView {
                     };
                     let report = input::mouse_reporting(mode) && !modifiers.shift;
                     let (col, row, right_half) = to_cell(pos);
+                    pressed_here |= pressed && hovered && body.contains(pos);
                     // Ctrl+click (Cmd+click) on a link opens it, even where the program reads
                     // the mouse; it starts no selection and reaches no program.
                     if pressed
@@ -1006,6 +1031,9 @@ impl TerminalView {
                 _ => {}
             }
         }
+        if typed || pressed_here {
+            source.claim_size();
+        }
         if typed {
             self.ops.push(Op::ScrollBottom);
             if self.has_selection {
@@ -1022,6 +1050,7 @@ impl TerminalView {
             let point = |col: usize, row: usize| Point::new(Line(row as i32 - offset), Column(col));
             match op {
                 Op::Scroll(n) => t.scroll(n),
+                Op::ScrollTop => t.scroll_to_top(),
                 Op::ScrollBottom => t.scroll_to_bottom(),
                 Op::SelStart { col, row, right_half, clicks } => {
                     let ty = match clicks {
@@ -1123,6 +1152,23 @@ impl PasteWatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shift_page_keys_scroll_the_scrollback_but_a_full_screen_program_keeps_them() {
+        use egui::{Key as K, Modifiers as M};
+        let ctrl_shift = M { ctrl: true, shift: true, ..M::NONE };
+        let main = TermMode::empty();
+        assert!(matches!(scrollback_key(K::PageUp, M::SHIFT, main, 30), Some(Op::Scroll(29))));
+        assert!(matches!(scrollback_key(K::PageDown, M::SHIFT, main, 30), Some(Op::Scroll(-29))));
+        assert!(matches!(scrollback_key(K::Home, ctrl_shift, main, 30), Some(Op::ScrollTop)));
+        assert!(matches!(scrollback_key(K::End, ctrl_shift, main, 30), Some(Op::ScrollBottom)));
+        assert!(matches!(scrollback_key(K::PageUp, M::SHIFT, main, 1), Some(Op::Scroll(1))), "a page is at least a line");
+        // Shift+Home selects to the line start in a shell; plain PgUp and Alt chords are the program's.
+        assert!(scrollback_key(K::Home, M::SHIFT, main, 30).is_none());
+        assert!(scrollback_key(K::PageUp, M::NONE, main, 30).is_none());
+        assert!(scrollback_key(K::PageUp, M { alt: true, shift: true, ..M::NONE }, main, 30).is_none());
+        assert!(scrollback_key(K::PageUp, M::SHIFT, TermMode::ALT_SCREEN, 30).is_none(), "vim and less get the key");
+    }
 
     fn key(pressed: bool, command: bool) -> Event {
         let modifiers = if command { egui::Modifiers::COMMAND } else { egui::Modifiers::NONE };

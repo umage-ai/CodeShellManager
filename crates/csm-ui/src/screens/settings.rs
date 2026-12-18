@@ -338,6 +338,14 @@ fn general(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         "Ask before quitting while a session is working or waiting on you.",
         actions,
     );
+    bool_setting(
+        ui,
+        app,
+        "CloseButtonSleeps",
+        "Close button puts the session to sleep",
+        "A pane's ✕ and Ctrl+W end the process but keep the session in the sidebar, to wake later. Close in the Actions and right-click menus still closes it.",
+        actions,
+    );
     number_setting(ui, app, "ClaudeLaunchStaggerMs", "Claude launch stagger", 0..=10_000, "ms", actions);
     caption(
         ui,

@@ -352,7 +352,8 @@ A click runs the tool as you, with no further question, because you approved the
 you enabled the add-on. That is why the tools a command may name are limited: read-only tools, and
 `session_new`, `session_focus`, `session_wake`, `session_recent`, `layout_set`, `theme_set`,
 `view_set`, `window_show`, `inspector_show`, `inbox_next`, `pane_focus_next`, `pane_focus_prev`,
-`rail_tab_next` and `rail_tab_prev`. A command that names anything else (a tool that types into a
+`rail_tab_next`, `rail_tab_prev`, `session_focus_next`, `session_focus_prev`, `group_focus_next`,
+`group_focus_prev`, `session_back` and `session_forward`. A command that names anything else (a tool that types into a
 session, `settings_set`, an `addon_*` tool, a tool that does not exist) is dropped and listed as a
 problem, for example ``command `x`: `settings_set` is not one of the tools a palette command may
 call (it could change settings or what runs); ignored``.

@@ -358,6 +358,10 @@ pub(crate) struct Runtime {
     pub(crate) addons: crate::addons::Catalogue,
     pub sessions: HashMap<String, SessionRt>,
     pub focused: Option<String>,
+    /// The sessions focused before the focused one, newest last (`session_back`).
+    pub(crate) focus_back: Vec<String>,
+    /// The sessions `session_back` left, newest last (`session_forward`); a new focus clears it.
+    pub(crate) focus_forward: Vec<String>,
     /// Sessions being restarted: their old PTY is going, the new one not started yet.
     pub restarting: HashSet<String>,
     /// Restore loop: sessions still to start.
@@ -416,6 +420,8 @@ pub(crate) struct Runtime {
     /// Each followed local Claude session's main transcript, as the reader last found it
     /// (`claude_reply_get` and `claude_code_block_get` read Claude's replies from it).
     pub(crate) claude_transcripts: HashMap<String, std::path::PathBuf>,
+    /// When each of those was last written (epoch ms).
+    pub(crate) claude_written: HashMap<String, i64>,
     /// When the index is pruned next (`tools::storage`); `None` until the first tick.
     pub(crate) storage_next_prune: Option<Instant>,
     /// The Board's tasks (`tasks.json`; loaded and saved only when the state is).

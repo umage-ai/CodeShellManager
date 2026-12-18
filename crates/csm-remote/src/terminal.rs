@@ -155,6 +155,17 @@ impl TerminalSource for RemoteTerminal {
         self.send(Cmd::Resize { stream: self.stream, cols: want.0, rows: want.1, driver: self.driver.load(Ordering::Acquire) });
     }
 
+    /// Asks for this pane's size again when the mirror has another one: the office took the size
+    /// back meanwhile, or the link was away when this pane asked (nothing is queued for it).
+    fn claim_size(&self) {
+        let Some((cols, rows)) = *lock(&self.requested) else { return };
+        // A busy mirror counts as different: asking for the size it has changes nothing.
+        let same = self.term.try_lock().is_ok_and(|t| (t.size().cols, t.size().rows) == (cols, rows));
+        if !same {
+            self.send(Cmd::Resize { stream: self.stream, cols, rows, driver: true });
+        }
+    }
+
     fn write(&self, bytes: &[u8]) {
         self.input(Input::Key(bytes.to_vec()));
     }

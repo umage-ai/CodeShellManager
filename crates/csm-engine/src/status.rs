@@ -144,8 +144,38 @@ pub(crate) fn is_busy(status: Status, live: bool, reports_status: bool, last_out
     status == Status::Working || csm_core::busy_rules::reason(false, None, None, 0, last_output_ms, now_ms).is_some()
 }
 
+/// What the program says it is doing. A task left running in the background after the turn (a dev
+/// server) is not work in progress; a subagent is, and `subagents_running` tells them apart.
+/// `None` (see [`subagents_running`]): nothing can, so whatever is reported working counts.
+pub(crate) fn program_summary(rt: &SessionRt, subagents_running: Option<usize>) -> csm_core::program_status_records::ProgramStatusSummary {
+    if subagents_running == Some(0) { rt.records.summarize_turn() } else { rt.records.summarize() }
+}
+
+/// The prompt may reach the transcript a moment before the program reports the turn.
+const TURN_SLACK_MS: i64 = 2_000;
+
+/// How many subagents session `id` may have at work now, or `None` when the app cannot tell: only a
+/// Claude session whose transcript is followed (a local one) shows its subagents on disk. A session
+/// over SSH or in WSL, or another program, does not. Nor does one whose followed transcript was not
+/// written since its last turn began: after a `/clear` in a folder two sessions share, the app still
+/// follows the old conversation.
+pub(crate) fn subagents_running(state: &crate::state::State, id: &str) -> Option<usize> {
+    let written = *state.rt.claude_written.get(id)?;
+    let began = state.rt.sessions.get(id).and_then(|rt| rt.turn_began_ms);
+    if began.is_some_and(|b| written < b - TURN_SLACK_MS) {
+        return None;
+    }
+    Some(state.rt.subagents.get(id).map_or(0, |r| r.maybe_at_work(crate::session::now_ms())))
+}
+
 /// The unified status of a session plus its progress and message.
-pub(crate) fn derive(is_dormant: bool, restarting: bool, rt: Option<&SessionRt>, mark: Option<&crate::plugins::PluginMark>) -> (Status, Option<u8>, Option<String>) {
+pub(crate) fn derive(
+    is_dormant: bool,
+    restarting: bool,
+    rt: Option<&SessionRt>,
+    mark: Option<&crate::plugins::PluginMark>,
+    subagents_running: Option<usize>,
+) -> (Status, Option<u8>, Option<String>) {
     if is_dormant {
         return (Status::Asleep, None, None);
     }
@@ -160,7 +190,7 @@ pub(crate) fn derive(is_dormant: bool, restarting: bool, rt: Option<&SessionRt>,
     if let Some(s) = mark.and_then(|m| m.status).filter(|_| !matches!(rt.phase, Phase::Exited { .. })) {
         return (s, None, None);
     }
-    let sum = rt.records.summarize();
+    let sum = program_summary(rt, subagents_running);
     // A process that has ended is not working, blocked or waiting, whatever it last said: a
     // Working/Blocked record, an add-on rule match or a heuristic alert left from before it died
     // must not outlive it (they would keep an exited session "busy" and "needing you" forever).

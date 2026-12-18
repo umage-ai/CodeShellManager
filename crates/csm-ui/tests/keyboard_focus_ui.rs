@@ -181,3 +181,31 @@ fn tab_out_of_the_sidebar_ends_its_region_and_the_terminal_keeps_escape() {
     assert_eq!(h.state().ui.region, region, "Escape is left to the focused program");
     assert_eq!(h.state().ui.overlay, Overlay::None);
 }
+
+/// The session steps are for typing in the session they land on: from the sidebar (F6) they give the
+/// keyboard to its terminal. The order sent is the sidebar's, with the active session in it even when
+/// its group is collapsed: the step starts there.
+#[test]
+fn the_session_steps_leave_the_sidebar_region_and_send_the_sidebars_order() {
+    let mut h = h();
+    let active = h.state().model.active.clone().unwrap();
+    let group = h.state().model.session(&active).unwrap().group.clone().unwrap();
+    for collapsed in [false, true] {
+        let model = std::sync::Arc::make_mut(&mut h.state_mut().model);
+        model.group_mode = csm_ui::model::GroupMode::Headers;
+        model.groups.iter_mut().filter(|g| g.id == group).for_each(|g| g.collapsed = collapsed);
+        let order = h.state().nav_order();
+        let of_group: Vec<_> = order.iter().filter(|id| h.state().model.session(id).unwrap().group.as_ref() == Some(&group)).collect();
+        assert!(of_group.contains(&&active));
+        assert_eq!(of_group.len() == 1, collapsed, "a collapsed group's other sessions are passed over: {of_group:?}");
+    }
+    for (key, tool) in [(Key::ArrowDown, "session_focus_next"), (Key::ArrowUp, "session_focus_prev"), (Key::ArrowLeft, "session_back")] {
+        h.state_mut().ui.region = Some(FocusRegion::SidebarList);
+        h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, key);
+        settle(&mut h);
+        let call = h.state().submitted().iter().rev().find(|c| c.id == tool).cloned();
+        let call = call.unwrap_or_else(|| panic!("{tool} was not called"));
+        assert_eq!(h.state().ui.region, None, "{tool} gives the keyboard to the terminal");
+        assert_eq!(call.params.get("order").is_some(), tool != "session_back");
+    }
+}

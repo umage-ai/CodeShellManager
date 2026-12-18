@@ -9,9 +9,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use common::{H, test_app};
+use common::{H, osc7501, test_app};
 use csm_engine::csm_index::{Index, IndexOptions};
-use csm_engine::{ClaudeRoots, IndexSetting, ToolError, ToolOutput};
+use csm_engine::{ClaudeRoots, IndexSetting, Status, ToolError, ToolOutput};
 use serde_json::{Value, json};
 
 fn now_ms() -> i64 {
@@ -168,6 +168,99 @@ fn usage_tools_refuse_what_they_cannot_answer() {
     let c = plain.session("claude");
     assert!(matches!(plain.ui("usage_session", json!({"session_id": c})), Err(ToolError::Refused(_))));
     assert!(matches!(plain.ui("usage_summary", json!({})), Err(ToolError::Refused(_))));
+}
+
+#[test]
+fn a_site_left_running_does_not_keep_a_followed_session_working_but_a_subagent_does() {
+    let root = tempfile::tempdir().unwrap();
+    let h = usage_harness(root.path());
+    let id = h.session("claude");
+    let v = h.wait_until("an id", |v| v.session(&id).is_some_and(|s| s.claude_session_id.is_some()));
+    let cid = v.session(&id).unwrap().claude_session_id.clone().unwrap();
+    let path = transcript_for(root.path(), &cid);
+    let t0 = now_ms() - 1_000;
+    std::fs::write(&path, asst("m1", t0, "claude-opus-5-5", json!({"input_tokens": 10, "output_tokens": 5}), json!({}))).unwrap();
+    let pty = h.pty(0);
+    pty.emit(&osc7501("state=working"));
+    h.wait_status(&id, Status::Working);
+    pty.emit(&osc7501("state=working:id=server"));
+    pty.emit(&osc7501("state=done"));
+    let v = h.wait_status(&id, Status::DoneUnseen);
+    assert_eq!(v.inbox, vec![id.clone()], "the finished turn is reported");
+    h.ok("session_focus", json!({"session_id": id}));
+    h.wait_status(&id, Status::Idle);
+    assert_eq!(h.ok("session_get", json!({"session_id": id})).data["busy"], Value::Null);
+
+    // A subagent shows up on disk: the same reports now mean work in progress.
+    let sub = path.with_extension("").join("subagents");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(sub.join("agent-a1.jsonl"), asst("a1m", now_ms(), "claude-opus-5-5", json!({"input_tokens": 1}), json!({"agentId": "a1"}))).unwrap();
+    h.wait_status(&id, Status::Working);
+    assert_eq!(h.ok("session_get", json!({"session_id": id})).data["busy"], "working");
+    std::fs::write(sub.join("agent-a1.meta.json"), r#"{"agentType":"Explore","description":"Look","finished":true}"#).unwrap();
+    h.wait_status(&id, Status::Idle);
+
+    // The next turn, and one that asks, show as always.
+    pty.emit(&osc7501("state=working"));
+    h.wait_status(&id, Status::Working);
+    pty.emit(&osc7501("state=blocked:kind=permission"));
+    h.wait_status(&id, Status::NeedsYouApproval);
+}
+
+/// Gives a file the age of one last written `ago` ago.
+fn age(path: &Path, ago: Duration) {
+    std::fs::File::options().write(true).open(path).unwrap().set_modified(std::time::SystemTime::now() - ago).unwrap();
+}
+
+#[test]
+fn a_quiet_unfinished_subagent_still_counts_as_work_for_an_hour() {
+    for (minutes, status) in [(6, Status::Working), (90, Status::DoneUnseen)] {
+        let root = tempfile::tempdir().unwrap();
+        let h = usage_harness(root.path());
+        let id = h.session("claude");
+        let v = h.wait_until("an id", |v| v.session(&id).is_some_and(|s| s.claude_session_id.is_some()));
+        let path = transcript_for(root.path(), v.session(&id).unwrap().claude_session_id.as_deref().unwrap());
+        let line = |agent: Value| asst("m1", now_ms() - minutes * 60_000, "claude-opus-5-5", json!({"input_tokens": 1}), agent);
+        let sub = path.with_extension("").join("subagents");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("agent-a1.jsonl"), line(json!({"agentId": "a1"}))).unwrap();
+        age(&sub.join("agent-a1.jsonl"), Duration::from_secs(minutes as u64 * 60));
+        std::fs::write(&path, line(json!({}))).unwrap();
+        h.wait_until("the subagent", |v| v.session(&id).is_some_and(|s| s.subagents_total == 1));
+        let pty = h.pty(0);
+        pty.emit(&osc7501("state=working"));
+        pty.emit(&osc7501("state=working:id=child"));
+        pty.emit(&osc7501("state=done"));
+        pty.emit(b"turn over");
+        std::thread::sleep(Duration::from_millis(400));
+        h.wait_status(&id, status);
+        assert_eq!(h.engine.view().session(&id).unwrap().status, status, "quiet for {minutes} minutes");
+    }
+}
+
+/// Two Claude sessions in one folder: after a `/clear` the app keeps following the old conversation,
+/// which says nothing about the new one's subagents. What is reported working then counts.
+#[test]
+fn a_transcript_this_turn_did_not_write_says_nothing_about_subagents() {
+    let root = tempfile::tempdir().unwrap();
+    let h = usage_harness(root.path());
+    let id = h.session("claude");
+    let v = h.wait_until("an id", |v| v.session(&id).is_some_and(|s| s.claude_session_id.is_some()));
+    let path = transcript_for(root.path(), v.session(&id).unwrap().claude_session_id.as_deref().unwrap());
+    let old = asst("m1", now_ms() - 60_000, "claude-opus-5-5", json!({"input_tokens": 1}), json!({}));
+    std::fs::write(&path, &old).unwrap();
+    age(&path, Duration::from_secs(60));
+    until(&h, "usage_session", json!({"session_id": id}), "the transcript", |o| o.data["total"]["requests"] == 1);
+    let pty = h.pty(0);
+    for s in ["state=working", "state=working:id=child", "state=done"] {
+        pty.emit(&osc7501(s));
+    }
+    std::thread::sleep(Duration::from_millis(400));
+    h.wait_status(&id, Status::Working);
+    assert_eq!(h.ok("session_get", json!({"session_id": id})).data["busy"], "working", "closing it asks");
+    // Written in this turn: it is this conversation's, and it has no subagent.
+    age(&path, Duration::ZERO);
+    h.wait_status(&id, Status::DoneUnseen);
 }
 
 #[test]

@@ -503,6 +503,28 @@ fn the_device_that_types_decides_the_pty_size_and_the_other_follows_in_stream_or
 }
 
 #[test]
+fn the_office_takes_the_size_back_and_the_device_gets_it_again_by_typing() {
+    let rig = Rig::new();
+    rig.enable();
+    let laptop = rig.device("Laptop");
+    let (id, pty, handle) = rig.session();
+    let mut a = laptop.connect();
+    a.conn.subscribe(STREAM, &id, None).unwrap();
+    a.until("laptop attach", |v| v.attaches == 1);
+    a.conn.resize(STREAM, 160, 40, true).unwrap();
+    wait_for("the laptop's size", || (pty.size() == (160, 40)).then_some(()));
+    // The person uses the pane at the office: its size, and the laptop only follows from here.
+    handle.claim_size();
+    handle.resize_cells(80, 30);
+    a.conn.resize(STREAM, 150, 40, false).unwrap();
+    a.settle(300);
+    assert_eq!(pty.size(), (80, 30), "a laptop nobody types on takes nothing back");
+    // Typing on the laptop: its size again, as last asked for.
+    a.conn.input(STREAM, Input::Key(b"x".to_vec())).unwrap();
+    wait_for("the laptop's size again", || (pty.size() == (150, 40)).then_some(()));
+}
+
+#[test]
 fn a_dropped_connection_resumes_from_its_offset_without_a_new_attach() {
     let rig = Rig::new();
     rig.enable();

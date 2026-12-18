@@ -27,6 +27,7 @@ struct Rec {
     keys: Mutex<Vec<Vec<u8>>>,
     /// As in a remote window: the pane asks, the office decides the size.
     remote: AtomicBool,
+    claims: AtomicU32,
 }
 
 impl Rec {
@@ -34,7 +35,7 @@ impl Rec {
         let mut t = Terminal::new(grid, TermConfig::default(), Arc::new(Discard));
         t.advance(feed);
         let mode = t.shared_mode();
-        Self { term: Arc::new(Mutex::new(t)), mode, mouse: Mutex::new(Vec::new()), pasted: Mutex::new(Vec::new()), keys: Mutex::new(Vec::new()), remote: AtomicBool::new(false) }
+        Self { term: Arc::new(Mutex::new(t)), mode, mouse: Mutex::new(Vec::new()), pasted: Mutex::new(Vec::new()), keys: Mutex::new(Vec::new()), claims: AtomicU32::new(0), remote: AtomicBool::new(false) }
     }
 }
 
@@ -52,6 +53,9 @@ impl TerminalSource for Rec {
         }
     }
     fn write(&self, _: &[u8]) {}
+    fn claim_size(&self) {
+        self.claims.fetch_add(1, Ordering::SeqCst);
+    }
     fn send_key(&self, bytes: &[u8]) {
         self.keys.lock().unwrap().push(bytes.to_vec());
     }
@@ -171,6 +175,26 @@ fn the_view_holds_a_multi_line_paste_back_for_a_yes() {
     h.step();
     assert_eq!(h.state().source.pasted.lock().unwrap().len(), 1);
     assert!(h.state().pastes.is_empty());
+}
+
+/// A laptop may have given the session its own width: the pane takes its own back when the person
+/// uses it, not by being drawn or focused.
+#[test]
+fn typing_and_clicking_in_a_pane_claim_its_size() {
+    let (mut h, _, _) = small(b"$ ");
+    h.step();
+    let claims = |h: &Harness<'static, Ui>| h.state().source.claims.load(Ordering::SeqCst);
+    assert_eq!(claims(&h), 0, "drawn and focused only");
+    h.event(Event::Text("a".into()));
+    h.step();
+    assert_eq!(claims(&h), 1);
+    let at = pos2(20.0, 10.0);
+    h.event(Event::PointerMoved(at));
+    h.step();
+    assert_eq!(claims(&h), 1, "the pointer passing over is no use");
+    h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.step();
+    assert_eq!(claims(&h), 2);
 }
 
 /// Ctrl+V with an image on the clipboard: egui delivers only the V's release.

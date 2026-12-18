@@ -145,6 +145,28 @@ fn a_rail_tab_switches_the_laptops_rail_and_the_office_only_hears_the_focus() {
 }
 
 #[test]
+fn the_session_steps_move_the_laptops_focus_and_the_office_only_hears_where_it_landed() {
+    let office = Office::new();
+    let (one, _p1, _h1) = office.session();
+    let (two, _p2, _h2) = office.session();
+    office.ui("session_focus", json!({"session_id": two})).unwrap();
+    let (mut b, _me) = connect(&office, None, "Laptop");
+    settle(&mut b, "both sessions", |b| live(b) && b.model().sessions.len() == 2);
+    settle(&mut b, "the host's tool list", |b| !b.tools().is_empty());
+    call(&mut b, "session_focus", json!({"session_id": one})).unwrap();
+
+    for (step, lands) in [("session_focus_next", &two), ("session_back", &one), ("session_forward", &two), ("session_focus_prev", &one)] {
+        let sent_before = b.submitted().len();
+        call(&mut b, step, json!({})).unwrap();
+        settle(&mut b, "the office's answer", |b| !b.busy());
+        assert_eq!(b.model().active.as_deref(), Some(lands.as_str()), "{step}");
+        let sent: Vec<_> = b.submitted()[sent_before..].iter().map(|c| (c.id.clone(), c.params.clone())).collect();
+        assert_eq!(sent, vec![("session_focus".to_owned(), json!({"session_id": lands}))], "{step}: only the focus was sent");
+        assert_eq!(office.engine.view().focused.as_deref(), Some(two.as_str()), "{step}: the office keeps its own session in front");
+    }
+}
+
+#[test]
 fn a_terminal_follows_the_office_types_pastes_and_resizes() {
     let office = Office::new();
     let (id, pty, handle) = office.session();
@@ -242,6 +264,42 @@ fn a_dropped_connection_resumes_the_terminal_where_it_left_off() {
     assert_lockstep(&mut b, &office, &handle, &id, "the emulators to agree after the resume");
     let shown = screen_of_pane(b.terminal(&id).unwrap().as_ref());
     assert!(text_of(&shown).contains("output while the laptop was away"), "the gap is filled in");
+}
+
+/// The office took its size back; the person then uses the laptop's pane, whose own size and focus
+/// never changed: a click, and after a reconnect a key, each give the session the laptop's size.
+#[test]
+fn using_the_laptops_pane_gives_it_its_size_back_also_after_a_reconnect() {
+    let office = Office::new();
+    let (id, pty, handle) = office.session();
+    let proxy = Proxy::start(office.server.local_addr().unwrap());
+    let (mut b, _me) = connect(&office, Some(proxy.port()), "Laptop");
+    settle(&mut b, "the session list", |b| live(b) && b.model().sessions.iter().any(|s| s.id == id));
+    b.show_panes(std::slice::from_ref(&id), Some(&id));
+    let pane = b.terminal(&id).unwrap();
+    pane.set_grid(GridSize::new(160, 40));
+    wait_for("the laptop's size", || (pty.size() == (160, 40)).then_some(()));
+    let office_claims = |b: &mut RemoteBackend| {
+        handle.claim_size();
+        handle.resize_cells(80, 30);
+        settle(b, "the office's size on the laptop", |b| !live(b) || b.terminal(&id).is_some_and(|t| t.terminal().unwrap().lock().unwrap().size().cols == 80));
+        assert_eq!(pty.size(), (80, 30));
+    };
+
+    office_claims(&mut b);
+    pane.claim_size();
+    wait_for("the laptop's size after a click", || (pty.size() == (160, 40)).then_some(()));
+
+    proxy.cut();
+    settle(&mut b, "the laptop to notice the drop", |b| !live(b));
+    office_claims(&mut b);
+    settle(&mut b, "the laptop to reconnect", live);
+    settle(&mut b, "the office's size on the laptop", |b| b.terminal(&id).is_some_and(|t| t.terminal().unwrap().lock().unwrap().size().cols == 80));
+    assert_eq!(pty.size(), (80, 30), "reconnecting is not using it");
+    // What the view does for a key.
+    pane.send_key(b"x");
+    pane.claim_size();
+    wait_for("the laptop's size after a key", || (pty.size() == (160, 40)).then_some(()));
 }
 
 #[test]

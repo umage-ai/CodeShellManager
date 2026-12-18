@@ -166,6 +166,13 @@ pub struct ShellSession {
     /// in the WPF format; written only when set.
     #[serde(default, deserialize_with = "nd", skip_serializing_if = "std::ops::Not::not")]
     pub remote_control_seeded: bool,
+
+    /// The main working tree's root of the repository `working_folder` is in, as git last said
+    /// (empty: not known, or not a repository). Kept so a repository and its worktrees share an
+    /// accent ([`Self::accent_key`]), asleep and before git was asked too. Not in the WPF format;
+    /// written only when set.
+    #[serde(default, deserialize_with = "nd", skip_serializing_if = "String::is_empty")]
+    pub repo_root: String,
 }
 
 impl Default for ShellSession {
@@ -213,6 +220,7 @@ impl Default for ShellSession {
             claude_session_id: None,
             remote_control_was_on: false,
             remote_control_seeded: false,
+            repo_root: String::new(),
             resume_rerun: false,
             owner_addon: String::new(),
         }
@@ -350,10 +358,12 @@ impl ShellSession {
         }
     }
 
-    /// Key `crate::color::hex_color` hashes to pick the accent: `user@host` for SSH,
-    /// `wsl://<distro><linux-folder>` for WSL, the working folder otherwise.
+    /// Key `crate::color::hex_color` hashes to pick the accent: `user@host` for SSH; else the
+    /// repository's main root when known, so its worktrees share its colour; else
+    /// `wsl://<distro><linux-folder>` for WSL and the working folder for a local session.
     pub fn accent_key(&self) -> String {
         match self.kind {
+            SessionKind::Local | SessionKind::Wsl if !self.repo_root.is_empty() => self.repo_root.clone(),
             SessionKind::Ssh => {
                 if self.ssh_user.trim().is_empty() {
                     self.ssh_host.clone()
@@ -458,6 +468,22 @@ mod tests {
         let local = ShellSession { working_folder: "/proj".into(), ..Default::default() };
         assert_ne!(wsl.accent_key(), local.accent_key());
         assert_eq!(wsl.accent_key(), "wsl://Ubuntu/proj");
+    }
+
+    #[test]
+    fn accent_key_is_the_repositorys_root_so_worktrees_share_it() {
+        let root = r"C:\src\app";
+        let s = |kind, folder: &str, repo: &str| ShellSession { kind, working_folder: folder.into(), repo_root: repo.into(), ..Default::default() };
+        let main = s(SessionKind::Local, root, root);
+        let wt = s(SessionKind::Local, r"C:\src\app-feat-x", root);
+        assert_eq!(wt.accent_key(), main.accent_key());
+        // The main checkout keeps the colour its folder had before git was asked.
+        assert_eq!(main.accent_key(), s(SessionKind::Local, root, "").accent_key());
+        // An SSH session's folder is on another machine: never by repository.
+        assert_eq!(ShellSession { ssh_host: "dev".into(), ..s(SessionKind::Ssh, root, root) }.accent_key(), "dev");
+        // Written only when known.
+        assert!(!s(SessionKind::Local, root, "").to_json().unwrap().contains("RepoRoot"));
+        assert_eq!(serde_json::from_str::<ShellSession>(&wt.to_json().unwrap()).unwrap().repo_root, root);
     }
 
     #[test]

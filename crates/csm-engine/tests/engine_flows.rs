@@ -180,6 +180,24 @@ fn unsubmitted_text_into_a_program_without_bracketed_paste_never_carries_an_ente
 }
 
 #[test]
+fn background_work_counts_when_the_app_cannot_tell_a_subagent_from_a_site() {
+    // No transcript is followed here, as for Claude over SSH or in WSL: the working child may be a
+    // subagent, so the session stays working and a close still asks.
+    let h = H::new();
+    let id = h.session("claude");
+    let pty = h.pty(0);
+    pty.emit(&osc7501("state=working"));
+    h.wait_status(&id, Status::Working);
+    pty.emit(&osc7501("state=working:id=agent"));
+    pty.emit(&osc7501("state=done"));
+    h.wait_until("both reports", |_| h.ok("session_get", json!({"session_id": id})).data["program_status"]["records"] == 2);
+    assert_eq!(h.engine.view().session(&id).unwrap().status, Status::Working);
+    assert!(matches!(h.ui("session_close", json!({"session_id": id})), Err(ToolError::Refused(_))));
+    pty.emit(&osc7501("state=done:id=agent"));
+    h.wait_status(&id, Status::DoneUnseen);
+}
+
+#[test]
 fn close_refuses_a_busy_session_without_force_and_reopen_brings_it_back() {
     let h = H::new();
     let id = h.session("claude");
@@ -424,6 +442,23 @@ fn move_to_group_uses_anchors_and_lands_where_asked() {
     let v = h.engine.view();
     assert_eq!(v.sessions.len(), 4);
     assert!(v.sessions.iter().all(|s| s.group_id.is_empty()));
+}
+
+#[test]
+fn group_move_reorders_the_groups() {
+    let h = H::new();
+    let ids: Vec<String> = ["A", "B", "C"].iter().map(|n| h.ok("group_new", json!({"name": n})).data["group_id"].as_str().unwrap().to_owned()).collect();
+    let order = |h: &H| -> Vec<String> { h.engine.view().groups.iter().map(|g| g.name.clone()).collect() };
+    h.ok("group_move", json!({"group_id": ids[0], "index": 2}));
+    assert_eq!(order(&h), ["B", "C", "A"]);
+    h.ok("group_move", json!({"group_id": ids[2], "index": 0}));
+    assert_eq!(order(&h), ["C", "B", "A"]);
+    // An index past the end means last; an unknown group is refused.
+    h.ok("group_move", json!({"group_id": ids[2], "index": 99}));
+    assert_eq!(order(&h), ["B", "A", "C"]);
+    assert!(h.ui("group_move", json!({"group_id": "nope", "index": 0})).is_err());
+    let listed: Vec<String> = h.ok("group_list", json!({})).data.as_array().unwrap().iter().map(|g| g["name"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(listed, ["B", "A", "C"]);
 }
 
 #[test]
@@ -1185,6 +1220,128 @@ fn rail_tab_and_pane_steps_wrap_round_the_tabs_and_the_awake_sessions() {
 }
 
 #[test]
+fn session_and_group_steps_walk_the_sidebar_across_groups_without_wrapping() {
+    let h = H::new();
+    let one = h.ok("group_new", json!({"name": "One"})).data["group_id"].as_str().unwrap().to_owned();
+    let two = h.ok("group_new", json!({"name": "Two"})).data["group_id"].as_str().unwrap().to_owned();
+    let a = h.session("pwsh");
+    let b = h.session("pwsh");
+    let c = h.session("pwsh");
+    let loose = h.session("pwsh");
+    h.ok("session_move_to_group", json!({"session_id": a, "group_id": one}));
+    h.ok("session_move_to_group", json!({"session_id": b, "group_id": one}));
+    h.ok("session_move_to_group", json!({"session_id": c, "group_id": two}));
+    let focused = || h.engine.view().focused.clone();
+    // Default order: One (a, b), Two (c), then the ungrouped.
+    h.ok("session_focus", json!({"session_id": a}));
+    h.ok("session_focus_next", json!({}));
+    assert_eq!(focused().as_deref(), Some(b.as_str()));
+    h.ok("session_focus_next", json!({}));
+    assert_eq!(focused().as_deref(), Some(c.as_str()), "Next crosses into the next group");
+    h.ok("session_focus_next", json!({}));
+    assert_eq!(focused().as_deref(), Some(loose.as_str()), "the ungrouped come last");
+    let out = h.ok("session_focus_next", json!({}));
+    assert_eq!(out.data["session_id"], json!(null), "no wrap at the bottom");
+    assert_eq!(focused().as_deref(), Some(loose.as_str()));
+    // A sleeping session is skipped, never woken.
+    h.ok("session_sleep", json!({"session_id": c}));
+    h.ok("session_focus_prev", json!({}));
+    assert_eq!(focused().as_deref(), Some(b.as_str()), "Previous skips the sleeping one");
+    h.ok("session_wake", json!({"session_id": c}));
+    h.ok("session_focus", json!({"session_id": b}));
+    // The caller's order wins (the UI passes the sidebar as drawn); unknown ids are skipped.
+    h.ok("session_focus_next", json!({"order": [loose, "nope", b, a]}));
+    assert_eq!(focused().as_deref(), Some(a.as_str()));
+    // Groups: from One, Next goes to Two, then to the ungrouped, and stops there.
+    h.ok("group_focus_next", json!({}));
+    assert_eq!(focused().as_deref(), Some(c.as_str()));
+    h.ok("group_focus_next", json!({}));
+    assert_eq!(focused().as_deref(), Some(loose.as_str()));
+    assert_eq!(h.ok("group_focus_next", json!({})).data["session_id"], json!(null), "no wrap at the last group");
+    // Back into One lands on the session last focused there (a), not its first.
+    h.ok("session_focus", json!({"session_id": b}));
+    h.ok("session_focus", json!({"session_id": a}));
+    h.ok("session_focus", json!({"session_id": loose}));
+    h.ok("group_focus_prev", json!({}));
+    assert_eq!(focused().as_deref(), Some(c.as_str()));
+    h.ok("group_focus_prev", json!({}));
+    assert_eq!(focused().as_deref(), Some(a.as_str()), "the group's last-focused session");
+    assert_eq!(h.ok("group_focus_prev", json!({})).data["session_id"], json!(null), "no wrap at the first group");
+    for bad in [json!({"order": "a"}), json!({"other": 1})] {
+        assert!(matches!(h.ui("session_focus_next", bad.clone()), Err(ToolError::InvalidParams(_))), "{bad}");
+    }
+}
+
+/// The focused session may be asleep, or the only one listed of a collapsed group.
+#[test]
+fn steps_start_from_the_focused_session_even_when_it_sleeps_or_its_group_is_collapsed() {
+    let h = H::new();
+    let ids: Vec<String> = (0..5).map(|_| h.session("pwsh")).collect();
+    let step = |tool: &str, params: serde_json::Value| h.ok(tool, params).data["session_id"].as_str().map(str::to_owned);
+    for (tool, lands) in [("session_focus_next", 3), ("session_focus_prev", 1)] {
+        h.ok("session_focus", json!({"session_id": ids[2]}));
+        h.ok("session_sleep", json!({"session_id": ids[2]}));
+        assert_eq!(step(tool, json!({})).as_deref(), Some(ids[lands].as_str()), "{tool}");
+        h.ok("session_wake", json!({"session_id": ids[2]}));
+    }
+    // Groups One (0), Two (1, asleep) and the ungrouped: from Two, down is the ungrouped, up is One.
+    for (i, name) in ["One", "Two"].into_iter().enumerate() {
+        let g = h.ok("group_new", json!({"name": name})).data["group_id"].clone();
+        h.ok("session_move_to_group", json!({"session_id": ids[i], "group_id": g}));
+    }
+    for (tool, lands) in [("group_focus_next", 2), ("group_focus_prev", 0)] {
+        h.ok("session_focus", json!({"session_id": ids[1]}));
+        h.ok("session_sleep", json!({"session_id": ids[1]}));
+        assert_eq!(step(tool, json!({})).as_deref(), Some(ids[lands].as_str()), "{tool}");
+        h.ok("session_wake", json!({"session_id": ids[1]}));
+    }
+}
+
+#[test]
+fn an_mcp_client_cannot_pick_the_session_a_step_lands_on() {
+    let h = H::new();
+    let a = h.session("pwsh");
+    h.session("pwsh");
+    for tool in ["session_focus_next", "session_focus_prev", "group_focus_next", "group_focus_prev"] {
+        let got = h.engine.call(ext(None), tool, json!({"order": [a]}));
+        assert!(matches!(&got, Err(ToolError::Refused(m)) if m.contains("session_focus")), "{tool}: {got:?}");
+    }
+}
+
+#[test]
+fn back_and_forward_walk_the_focus_history_like_a_browser() {
+    let h = H::new();
+    let a = h.session("pwsh");
+    let b = h.session("pwsh");
+    let c = h.session("pwsh");
+    let focused = || h.engine.view().focused.clone();
+    for id in [&a, &b, &c] {
+        h.ok("session_focus", json!({"session_id": id}));
+    }
+    h.ok("session_back", json!({}));
+    assert_eq!(focused().as_deref(), Some(b.as_str()));
+    h.ok("session_back", json!({}));
+    assert_eq!(focused().as_deref(), Some(a.as_str()));
+    h.ok("session_forward", json!({}));
+    assert_eq!(focused().as_deref(), Some(b.as_str()));
+    h.ok("session_forward", json!({}));
+    assert_eq!(focused().as_deref(), Some(c.as_str()));
+    assert_eq!(h.ok("session_forward", json!({})).data["session_id"], json!(null), "nothing further forward");
+    // A new focus after going back clears Forward.
+    h.ok("session_back", json!({}));
+    h.ok("session_focus", json!({"session_id": a}));
+    assert_eq!(h.ok("session_forward", json!({})).data["session_id"], json!(null));
+    // Back skips a closed session and a sleeping one.
+    h.ok("session_focus", json!({"session_id": b}));
+    h.ok("session_focus", json!({"session_id": c}));
+    h.ok("session_close", json!({"session_id": b, "force": true}));
+    h.ok("session_sleep", json!({"session_id": a}));
+    let out = h.ok("session_back", json!({}));
+    assert_eq!(out.data["session_id"], json!(null), "both earlier sessions are gone or asleep");
+    assert_eq!(focused().as_deref(), Some(c.as_str()));
+}
+
+#[test]
 fn quit_claude_concurrency_is_a_setting_with_a_default_and_a_range() {
     let h = H::new();
     assert_eq!(h.ok("settings_get", json!({"key": "QuitClaudeConcurrency"})).data["value"], json!(4));
@@ -1678,4 +1835,13 @@ fn a_claude_launch_waiting_an_extra_stagger_says_when_it_now_starts() {
     for i in 0..6 {
         h.wait_status(&format!("c{i}"), Status::Idle);
     }
+}
+
+#[test]
+fn close_button_sleeps_is_listed_off_by_default_and_only_the_person_changes_it() {
+    let h = H::new();
+    assert_eq!(h.ok("settings_get", json!({})).data["CloseButtonSleeps"], json!(false));
+    h.ok("settings_set", json!({"key": "CloseButtonSleeps", "value": true}));
+    assert_eq!(h.ok("settings_get", json!({})).data["CloseButtonSleeps"], json!(true));
+    assert!(matches!(h.engine.call(ext(None), "settings_set", json!({"key": "CloseButtonSleeps", "value": false})), Err(ToolError::Refused(_))));
 }

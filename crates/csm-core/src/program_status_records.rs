@@ -55,6 +55,9 @@ pub struct ProgramStatusRecords {
     // The root record is keyed by "": ids are validated non-empty, so it cannot collide.
     records: HashMap<String, Entry>,
     seq: u64,
+    /// The root record last said its turn is over (done, error or idle). Outlives that record:
+    /// seeing a result retires it.
+    turn_over: bool,
 }
 
 impl ProgramStatusRecords {
@@ -84,6 +87,7 @@ impl ProgramStatusRecords {
         if report.state == ProgramState::Clear {
             return match report.id {
                 None => {
+                    self.turn_over = false;
                     if self.records.is_empty() {
                         (false, false)
                     } else {
@@ -96,6 +100,9 @@ impl ProgramStatusRecords {
         }
 
         let key = report.id.clone().unwrap_or_default();
+        if key.is_empty() {
+            self.turn_over = !matches!(report.state, ProgramState::Working | ProgramState::Blocked);
+        }
         let entered_attention = is_attention(report.state)
             && self.records.get(&key).is_none_or(|prev| prev.report.state != report.state || prev.report.kind != report.kind);
 
@@ -116,6 +123,7 @@ impl ProgramStatusRecords {
     /// and idle records are dropped (there is no heartbeat, so nothing else would ever retire
     /// them); done and error persist because they are results the user has not looked at yet.
     pub fn drop_transient(&mut self) -> bool {
+        self.turn_over = false;
         self.remove_where(|r| matches!(r.state, ProgramState::Working | ProgramState::Blocked | ProgramState::Idle))
     }
 
@@ -156,8 +164,25 @@ impl ProgramStatusRecords {
     /// happening right now, forever. Ties go to the root record, then to the most recently
     /// updated one.
     pub fn summarize(&self) -> ProgramStatusSummary {
+        self.summarize_where(|_, _| true)
+    }
+
+    /// [`Self::summarize`] for a program whose background tasks may outlive its turn (Claude Code
+    /// reports a child `working` for as long as a dev server it started runs). Once the root says
+    /// its turn is over, a child still `working` is left out, so the session shows its result or
+    /// idle. A blocked child still counts: it waits for the person.
+    pub fn summarize_turn(&self) -> ProgramStatusSummary {
+        self.summarize_where(|id, r| !(self.turn_over && !id.is_empty() && r.state == ProgramState::Working))
+    }
+
+    /// The root record says a turn is under way.
+    pub fn mid_turn(&self) -> bool {
+        self.records.get("").is_some_and(|e| matches!(e.report.state, ProgramState::Working | ProgramState::Blocked))
+    }
+
+    fn summarize_where(&self, keep: impl Fn(&str, &ProgramStatusReport) -> bool) -> ProgramStatusSummary {
         let mut best: Option<(&String, &Entry)> = None;
-        for kv in &self.records {
+        for kv in self.records.iter().filter(|(id, e)| keep(id, &e.report)) {
             if best.is_none_or(|b| beats(kv, b)) {
                 best = Some(kv);
             }
@@ -378,6 +403,49 @@ mod tests {
         assert_eq!(store.count(), 2);
         assert_eq!(store.summarize().state, Some(ProgramState::Error));
         assert!(!store.drop_transient()); // idempotent
+    }
+
+    #[test]
+    fn a_background_task_does_not_keep_a_finished_turn_working() {
+        let mut store = ProgramStatusRecords::new();
+        let turn = |s: &ProgramStatusRecords| s.summarize_turn().state;
+        store.apply(r(ProgramState::Working));
+        store.apply(rid(ProgramState::Working, "server"));
+        assert_eq!(turn(&store), Some(ProgramState::Working), "mid-turn");
+        store.apply(r(ProgramState::Done));
+        assert_eq!(turn(&store), Some(ProgramState::Done));
+        assert_eq!(store.summarize().state, Some(ProgramState::Working), "the plain summary still has it");
+        // Seeing the result retires the root record; the server is still not the turn.
+        assert!(store.acknowledge());
+        assert_eq!(turn(&store), None);
+        // It may restate itself; a task that needs the person still shows.
+        store.apply(rid(ProgramState::Working, "server"));
+        assert_eq!(turn(&store), None);
+        store.apply(rid(ProgramState::Blocked, "other"));
+        assert_eq!(turn(&store), Some(ProgramState::Blocked));
+        store.apply(rid(ProgramState::Clear, "other"));
+        // The next turn works again.
+        store.apply(r(ProgramState::Working));
+        assert_eq!(turn(&store), Some(ProgramState::Working));
+    }
+
+    #[test]
+    fn children_without_a_finished_root_still_count_as_working() {
+        // A build tool that only ever reports its parts.
+        let mut store = ProgramStatusRecords::new();
+        store.apply(rid(ProgramState::Working, "build"));
+        assert_eq!(store.summarize_turn().state, Some(ProgramState::Working));
+        // A finished turn before a clear, or before a new prompt, says nothing about what follows.
+        for reset in [true, false] {
+            store.apply(r(ProgramState::Idle));
+            if reset {
+                store.apply(r(ProgramState::Clear));
+            } else {
+                store.drop_transient();
+            }
+            store.apply(rid(ProgramState::Working, "build"));
+            assert_eq!(store.summarize_turn().state, Some(ProgramState::Working));
+        }
     }
 
     #[test]

@@ -114,7 +114,7 @@ are plain. The consent dialog shows that exact command line.
   wrong without it.
 - **A palette command naming a tool that does not exist** is dropped when the add-on loads (the
   registry is the authority). A command may never call an `addon_*` tool, and may not call a tool
-  that writes into a session (`session_send_text` and similar) or enables an extension. Beyond read-only tools, only these may be named: `session_new`, `session_focus`, `session_wake`, `session_recent`, `layout_set`, `theme_set`, `view_set`, `window_show`, `inspector_show`, `inbox_next`, `pane_focus_next`, `pane_focus_prev`, `rail_tab_next`, `rail_tab_prev`. Anything else (`settings_set`, `open_with_set`, `state_import` and the like) is dropped and reported.
+  that writes into a session (`session_send_text` and similar) or enables an extension. Beyond read-only tools, only these may be named: `session_new`, `session_focus`, `session_wake`, `session_recent`, `layout_set`, `theme_set`, `view_set`, `window_show`, `inspector_show`, `inbox_next`, `pane_focus_next`, `pane_focus_prev`, `rail_tab_next`, `rail_tab_prev`, `session_focus_next`, `session_focus_prev`, `group_focus_next`, `group_focus_prev`, `session_back`, `session_forward`. Anything else (`settings_set`, `open_with_set`, `state_import` and the like) is dropped and reported.
 
 ## Profiles
 

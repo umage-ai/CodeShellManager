@@ -34,7 +34,7 @@ fn calls_since(h: &Harness<'static, csm_ui::CsmApp>, before: usize) -> Vec<(Stri
 /// The keyboard map's chords that need a panel or more state than this demo has: the add-on screen
 /// tabs (none open), the group tabs 3 to 9 (the demo has fewer groups), the pane moves (one pane),
 /// and Shift+F10 (needs a focused item). Their own tests press them.
-const IN_PANEL: [&str; 27] = [
+const IN_PANEL: [&str; 31] = [
     "Shift+Enter",
     "Ctrl+Enter",
     "Shift+Tab",
@@ -64,6 +64,11 @@ const IN_PANEL: [&str; 27] = [
     "Alt+1",
     "Alt+R",
     "Alt+G",
+    // The scrollback keys: a focused terminal answers them (terminal/view.rs), not the window.
+    "Shift+PgUp",
+    "Shift+PgDn",
+    "Ctrl+Shift+Home",
+    "Ctrl+Shift+End",
 ];
 
 /// Every chord shown in a string literal in `src/` (tooltips, menu hints, the palette, the help
