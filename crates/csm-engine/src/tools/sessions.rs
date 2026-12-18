@@ -281,8 +281,9 @@ fn session_get(ctx: &mut Ctx<'_>, params: Value) -> Reply {
     let view = snap.session(&p.session_id).cloned();
     let Some(s) = ctx.state.app.sessions.get(i) else { return Err(ToolError::NotFound("gone".into())) };
     let rt = ctx.state.rt.sessions.get(&p.session_id);
+    let subagents = crate::status::subagents_running(ctx.state, &p.session_id);
     let program = rt.map(|r| {
-        let sum = r.records.summarize();
+        let sum = crate::status::program_summary(r, subagents);
         json!({
             "records": r.records.count(),
             "state": sum.state.map(|s| format!("{s:?}").to_lowercase()),
@@ -434,6 +435,7 @@ fn apply_connection(
     ssh: Option<SshParams>,
     wsl: Option<WslParams>,
 ) -> Result<(), ToolError> {
+    let before = s.working_folder.clone();
     match kind {
         KindParam::Local => {
             s.kind = SessionKind::Local;
@@ -508,6 +510,10 @@ fn apply_connection(
             }
             s.working_folder = csm_services::wsl::to_unc_path(&s.wsl_distro, &s.wsl_working_folder);
         }
+    }
+    // Another folder: its repository is for git to say.
+    if s.working_folder != before {
+        s.repo_root.clear();
     }
     Ok(())
 }

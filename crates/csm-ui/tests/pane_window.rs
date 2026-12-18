@@ -480,3 +480,112 @@ fn the_sleep_button_sleeps_that_pane_and_an_asleep_pane_has_none() {
     // An asleep session has no pane at all (Wake is in the sidebar), so no Sleep either.
     assert!(!has(&h, &format!("Pane: {name}")), "the slept pane is gone");
 }
+
+#[test]
+fn with_close_button_sleeps_the_x_and_ctrl_w_sleep_and_the_menus_close_still_closes() {
+    let mut h = h();
+    h.state_mut().prefs.close_button_sleeps = true;
+    let ctx = h.ctx.clone();
+    h.state_mut().run(&ctx, Action::Tool("demo_set_status", json!({"session_id": "webps", "status": "idle"})));
+    settle(&mut h);
+    let tip = "Sleep session (Close is in Actions)";
+    // An idle session: the ✕ sleeps it at once and closes nothing.
+    let before = h.state().submitted().len();
+    let p = control(&h, "Odulodo.Web (PS)", tip);
+    click_at(&mut h, p);
+    assert_eq!(calls_since(&h, before, "session_sleep"), vec![json!({"session_id": "webps"})]);
+    assert!(calls_since(&h, before, "session_close").is_empty());
+    assert!(h.state().model.session("webps").is_some(), "it stays in the sidebar");
+    // Already asleep: the ✕ closes it (Ctrl+W does nothing: `real_engine.rs`).
+    let before = h.state().submitted().len();
+    h.state_mut().run(&ctx, Action::CloseButton("webps".into()));
+    settle(&mut h);
+    assert_eq!(calls_since(&h, before, "session_close"), vec![json!({"session_id": "webps", "force": false})]);
+
+    // A busy session (an approval): the ✕ asks first, then sleeps.
+    let before = h.state().submitted().len();
+    let p = control(&h, "Odulodo", tip);
+    click_at(&mut h, p);
+    assert!(calls_since(&h, before, "session_sleep").is_empty(), "asked first");
+    assert_eq!(h.state().ui.overlay, csm_ui::app::Overlay::Confirm);
+    h.get_by_label_contains("Sleep anyway").click();
+    settle(&mut h);
+    assert_eq!(calls_since(&h, before, "session_sleep"), vec![json!({"session_id": "odulodo"})]);
+    assert!(calls_since(&h, before, "session_close").is_empty());
+}
+
+#[test]
+fn sleeping_by_the_close_button_asks_when_a_quiet_status_hides_a_build() {
+    for quiet in [false, true] {
+        let mut b = backend(ThemeKind::Mocha);
+        b.model_mut().sessions.iter_mut().find(|s| s.id == "webps").unwrap().status = Status::Idle;
+        b.printing = vec!["webps".into()];
+        b.publish();
+        let mut h = harness(app_with(b));
+        settle(&mut h);
+        h.state_mut().prefs.close_button_sleeps = true;
+        h.state_mut().prefs.warn_on_close_when_busy = !quiet;
+        let ctx = h.ctx.clone();
+        let before = h.state().submitted().len();
+        h.state_mut().run(&ctx, Action::CloseButton("webps".into()));
+        settle(&mut h);
+        if !quiet {
+            assert!(calls_since(&h, before, "session_sleep").is_empty(), "asked first");
+            assert!(h.query_by_label_contains("producing output").is_some(), "and says why");
+            h.get_by_label_contains("Sleep anyway").click();
+            settle(&mut h);
+        }
+        assert_eq!(calls_since(&h, before, "session_sleep"), vec![json!({"session_id": "webps"})]);
+    }
+}
+
+/// In a remote window a plain shell's work is not seen, and the office does not refuse a sleep.
+#[test]
+fn sleeping_what_this_window_cannot_judge_asks() {
+    use csm_ui::model::SessionView;
+    use csm_ui::screens::panes::{CutOff, sleep_action};
+    let s = SessionView { id: "a".into(), name: "build".into(), command: "pwsh".into(), status: Status::Idle, ..SessionView::default() };
+    let Action::Confirm(c) = sleep_action(&s, CutOff::Unseen, false) else { panic!("asks") };
+    assert!(c.body.contains("may be busy"), "{}", c.body);
+    assert!(matches!(sleep_action(&s, CutOff::Nothing, false), Action::Tool("session_sleep", _)));
+    assert!(matches!(sleep_action(&s, CutOff::Unseen, true), Action::Tool("session_sleep", _)), "the warning is off");
+}
+
+#[test]
+fn ctrl_w_follows_the_close_button_setting() {
+    for (sleeps, tool) in [(false, "session_close"), (true, "session_sleep")] {
+        let mut h = h();
+        h.state_mut().prefs.close_button_sleeps = sleeps;
+        h.state_mut().prefs.warn_on_close_when_busy = false;
+        let ctx = h.ctx.clone();
+        h.state_mut().run(&ctx, Action::Tool("session_focus", json!({"session_id": "webps"})));
+        settle(&mut h);
+        let before = h.state().submitted().len();
+        h.key_press_modifiers(Modifiers::CTRL | Modifiers::COMMAND, egui::Key::W);
+        settle(&mut h);
+        let ids: Vec<String> = h.state().submitted()[before..].iter().map(|c| c.id.clone()).collect();
+        assert!(ids.iter().any(|i| i == tool), "sleeps {sleeps}: Ctrl+W runs {tool}: {ids:?}");
+        let other = if sleeps { "session_close" } else { "session_sleep" };
+        assert!(!ids.iter().any(|i| i == other), "and not {other}: {ids:?}");
+    }
+}
+
+#[test]
+fn the_close_shortcut_hint_moves_to_sleep_when_the_close_button_sleeps() {
+    use csm_ui::screens::menus::{Entry, close_shortcut_sleeps, pane_menu};
+    let h = h();
+    let hint = |e: &[Entry], l: &str| {
+        e.iter()
+            .find_map(|x| match x {
+                Entry::Item { label, hint, .. } if label == l => Some(hint.clone()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let mut e = pane_menu(&h.state().model, "webps", &h.state().prefs.keymap);
+    let chord = hint(&e, "Close");
+    assert!(chord.is_some(), "Close shows the shortcut by default");
+    close_shortcut_sleeps(&mut e, &h.state().prefs.keymap);
+    assert_eq!(hint(&e, "Close"), None);
+    assert_eq!(hint(&e, "Sleep"), chord);
+}

@@ -50,6 +50,8 @@ pub(crate) struct SessionRt {
     pub phase: Phase,
     pub backend: Option<Backend>,
     pub records: ProgramStatusRecords,
+    /// When the program last said a turn began (epoch ms).
+    pub turn_began_ms: Option<i64>,
     /// The program has sent a valid OSC 7501 report (the heuristic stands down).
     pub has_program_status: bool,
     /// The screen heuristic's current alert (only when no program status).
@@ -109,6 +111,7 @@ impl SessionRt {
             phase: Phase::Starting,
             backend: None,
             records: ProgramStatusRecords::new(),
+            turn_began_ms: None,
             has_program_status: false,
             heuristic: None,
             heuristic_message: None,

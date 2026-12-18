@@ -113,7 +113,8 @@ sessions of the list are the panes, left to right and top to bottom. To change t
 row in the sidebar, drag a pane by its header onto another pane (they swap), or use **Move left /
 right / up / down** in the pane's Actions menu (Ctrl+Alt+Shift+Arrow). Each changes the one order,
 so the list and every layout follow. Nothing rearranges by itself: clicking a session the panes
-don't show puts it in the focused pane, and every other pane stays where it is. Free starts in list
+don't show puts it in the pane you focused last, and every other pane stays where it is. To choose
+the pane, drag the session's row from the sidebar onto it (Side by side and Grid). Free starts in list
 order and from then on keeps its own arrangement: a swap or a divider drag there changes only Free.
 
 A whole group can also move into its own window (for example a client's sessions on the second
@@ -406,7 +407,7 @@ Settings › Keyboard; [docs/keyboard.md](docs/keyboard.md) has the whole list a
 | `Ctrl+T` | New session |
 | `Ctrl+Shift+T` | Reopen the last closed session |
 | `Ctrl+Alt+T` | Duplicate the active session |
-| `Ctrl+W` | Close the active session |
+| `Ctrl+W` | Close the active session (or put it to sleep: Settings) |
 | `Ctrl+K` | Command palette |
 | `Ctrl+F` | Search all output and notes |
 | `Ctrl+J` | Next session that needs you |
