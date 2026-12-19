@@ -220,5 +220,6 @@ jobs:
             if npm view "${name}@${VERSION}" version > /dev/null 2>&1; then
               echo "::notice::${name}@${VERSION} is already on npm; skipped."; continue
             fi
-            npm publish "$f" --access public --tag "$tag"
+            # "./" first: npm reads a bare `packed/x.tgz` as the GitHub repository packed/x.tgz.
+            npm publish "./$f" --access public --tag "$tag"
           done
