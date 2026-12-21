@@ -421,15 +421,16 @@
       </Component>
 
       <Component Directory="DesktopFolder" Guid="*">
-        <!-- The same AppUserModelID as the Start-menu shortcut, so a pin made from the desktop icon
-             also takes the running window (the app sets it at start-up). -->
+        <!-- No AppUserModelID here, unlike the Start-menu shortcut. Writing it rewrites the new .lnk,
+             and anything watching the Public Desktop (PowerToys, OneDrive, antivirus) can hold the
+             file just then: Windows Installer then stops on warning 1946 (HRESULT 1175) until the
+             person clicks OK. A pin made from the desktop icon may show beside the running window;
+             a pin from the Start menu or the window does not. -->
         <Shortcut Id="DesktopShortcutLink"
                   Name="$(var.ProductName)"
                   Description="Multi-terminal host for Claude Code"
                   Target="[INSTALLFOLDER]codeshell.exe"
-                  WorkingDirectory="INSTALLFOLDER">
-          <ShortcutProperty Key="System.AppUserModel.ID" Value="$(var.AppUserModelId)" />
-        </Shortcut>
+                  WorkingDirectory="INSTALLFOLDER" />
         <RegistryValue Root="HKCU"
                        Key="$(var.RegistryKey)"
                        Name="Desktop"

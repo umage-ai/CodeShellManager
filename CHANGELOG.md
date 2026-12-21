@@ -4,6 +4,16 @@ All notable changes to CodeShellManager. Versions follow [Semantic Versioning](h
 Release notes for 0.x (the WPF app, up to 0.11) are on the
 [Releases page](https://github.com/umage-ai/CodeShellManager/releases).
 
+## Unreleased
+
+### Fixed
+
+- **Windows: no more "Warning 1946" while installing.** On some PCs (PowerToys, OneDrive or an
+  antivirus watching the desktop) the installer stopped on *Property System.AppUserModel.ID for
+  shortcut CodeShellManager.lnk could not be set* until you clicked OK. The desktop shortcut no
+  longer carries the app id, so the warning cannot come up. Pin the app from the Start menu or the
+  running window to keep the pin and the window on one taskbar button.
+
 ## 2.0.1 (2026-12-18)
 
 ### New
