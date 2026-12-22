@@ -13,6 +13,10 @@ Release notes for 0.x (the WPF app, up to 0.11) are on the
   shortcut CodeShellManager.lnk could not be set* until you clicked OK. The desktop shortcut no
   longer carries the app id, so the warning cannot come up. Pin the app from the Start menu or the
   running window to keep the pin and the window on one taskbar button.
+- **Sessions in a worktree stay under their main checkout's session.** Now and then a worktree
+  session moved out from under the session in the repository's main folder to a separate
+  *repo (1)* heading, and came back a minute or two later. That happened when one git check timed out or
+  found git busy. CSM now keeps what it knew through such a failure, and looks again sooner.
 
 ## 2.0.1 (2026-12-18)
 

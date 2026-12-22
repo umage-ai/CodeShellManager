@@ -29,6 +29,8 @@ pub(crate) const WSL_POLL: Duration = Duration::from_secs(30);
 /// Probes started at once (a 50-session restore must not spawn 50 gits in one tick).
 const MAX_PROBES: usize = 4;
 /// "Never again" for a cached WSL "not a repo" (until the folder changes).
+/// Failed status reads in a row before a session's repo is taken to be gone.
+const LOST_AFTER: u8 = 3;
 const NEVER: Duration = Duration::from_secs(60 * 60 * 24 * 365);
 
 /// The engine's git runtime (in `Runtime::git`).
@@ -54,6 +56,8 @@ pub(crate) struct SessionGit {
     inflight: bool,
     /// A refresh was asked for while a probe ran: probe again when it lands.
     again: bool,
+    /// Status reads that failed in a row since the last one that worked.
+    misses: u8,
     _watch: Option<WatchGuard>,
 }
 
@@ -69,8 +73,43 @@ impl SessionGit {
             next_due: now,
             inflight: false,
             again: false,
+            misses: 0,
             _watch: None,
         }
+    }
+
+    /// Takes what a probe found: the status worked or not, and the repo's place when it was looked
+    /// up. True when the root or "worktree of" changed. A failed read is often not a folder that
+    /// stopped being a repo: a git lock held by another git, or a read that ran out of time on a
+    /// busy repo. What was found stays until [`LOST_AFTER`] reads in a row have failed, so a
+    /// worktree session does not leave its main checkout's row in the sidebar for a poll or two.
+    /// A lookup that found no root (it ran out of time) is tried again on the next probe.
+    fn take_probe(&mut self, status_ok: bool, loc: Option<Located>) -> bool {
+        let mut changed = false;
+        if let Some(l) = loc.filter(|l| l.root.is_some()) {
+            self.located = true;
+            changed |= self.repo_root != l.root || self.worktree_of != l.worktree_of;
+            self.repo_root = l.root;
+            self.worktree_of = l.worktree_of;
+            self.git_dir = l.git_dir;
+            self._watch = l.watch;
+        }
+        if status_ok {
+            self.misses = 0;
+            return changed;
+        }
+        self.misses = self.misses.saturating_add(1);
+        // Looked up again by the next probe that works (the repo may have moved meanwhile).
+        self.located = false;
+        if self.misses >= LOST_AFTER && (self.repo_root.is_some() || self.worktree_of.is_some() || self.git_dir.is_some()) {
+            // No longer a repo (deleted, moved).
+            self.repo_root = None;
+            self.worktree_of = None;
+            self.git_dir = None;
+            self._watch = None;
+            changed = true;
+        }
+        changed
     }
 
     pub(crate) fn busy_key(&self) -> String {
@@ -207,26 +246,8 @@ fn apply_probe(ctx: &mut Ctx<'_>, id: &str, folder: &str, status: Option<GitRepo
     }
     e.inflight = false;
     let wsl = run::is_wsl_folder(folder);
-    let mut changed = false;
-    let mut found_root = None;
-    if let Some(l) = loc {
-        found_root = l.root.clone();
-        e.located = true;
-        changed |= e.repo_root != l.root || e.worktree_of != l.worktree_of;
-        e.repo_root = l.root;
-        e.worktree_of = l.worktree_of;
-        e.git_dir = l.git_dir;
-        e._watch = l.watch;
-    }
-    if status.is_none() && e.located {
-        // No longer a repo (deleted, moved): locate again when it is one.
-        e.located = false;
-        e.repo_root = None;
-        e.worktree_of = None;
-        e.git_dir = None;
-        e._watch = None;
-        changed = true;
-    }
+    let found_root = loc.as_ref().and_then(|l| l.root.clone());
+    let mut changed = e.take_probe(status.is_some(), loc);
     e.next_due = if e.again {
         now
     } else if status.is_none() && wsl {
@@ -334,6 +355,17 @@ pub(crate) struct GitFields {
 /// What the snapshot shows: the OSC 9001 push when there was one (it wins: the poll would show
 /// the local folder's state over a remote one), else the poll's status.
 pub(crate) fn view_fields(state: &State, s: &ShellSession) -> GitFields {
+    let mut g = polled_fields(state, s);
+    // The poll has none yet (just started, its lookup ran out of time) or none at all (the shell
+    // reports its own branch): the root remembered with the session, so a worktree session still
+    // finds its main checkout's row in the sidebar.
+    if g.repo_root.is_none() && !s.repo_root.is_empty() {
+        g.repo_root = Some(s.repo_root.clone());
+    }
+    g
+}
+
+fn polled_fields(state: &State, s: &ShellSession) -> GitFields {
     let rt = state.rt.sessions.get(&s.id);
     if let Some(rt) = rt.filter(|r| r.git_osc) {
         return GitFields { branch: rt.git_branch.clone(), dirty: rt.git_dirty, ..GitFields::default() };
@@ -343,7 +375,7 @@ pub(crate) fn view_fields(state: &State, s: &ShellSession) -> GitFields {
     };
     let busy = state.rt.git.busy.contains(&e.busy_key());
     let Some(st) = &e.status else {
-        return GitFields { busy, repo_root: e.repo_root.clone(), ..GitFields::default() };
+        return GitFields { busy, repo_root: e.repo_root.clone(), worktree_of: e.worktree_of.clone(), ..GitFields::default() };
     };
     let (branch, dirty) = git_info(Some(st));
     let summary = menu_header(st.branch.as_deref(), st.upstream.as_deref(), st.ahead, st.behind, st.changes.len(), e.worktree_of.as_deref());
@@ -383,5 +415,59 @@ mod tests {
         assert!(!claim(&mut state, &key), "a second operation on the same repo is refused");
         release(&mut state, &key);
         assert!(claim(&mut state, &key));
+    }
+
+    fn found(root: Option<&str>, worktree_of: Option<&str>) -> Option<Located> {
+        Some(Located { root: root.map(Into::into), worktree_of: worktree_of.map(Into::into), git_dir: None, watch: None })
+    }
+
+    /// A worktree session keeps its repo through a failed status read (a held git lock, a read
+    /// that ran out of time): the sidebar keeps it under its main checkout's row.
+    #[test]
+    fn a_failed_status_read_keeps_the_repo_until_it_fails_again_and_again() {
+        let mut e = SessionGit::new(r"C:\src\repo-feat", Instant::now());
+        assert!(e.take_probe(true, found(Some("C:/src/repo"), Some("repo"))));
+        assert!(e.located);
+
+        assert!(!e.take_probe(false, None), "one failed read changes nothing shown");
+        assert_eq!(e.repo_root.as_deref(), Some("C:/src/repo"));
+        assert_eq!(e.worktree_of.as_deref(), Some("repo"));
+        assert!(!e.located, "the next read that works looks the repo up again");
+
+        // It works again: found anew, nothing changed.
+        assert!(!e.take_probe(true, found(Some("C:/src/repo"), Some("repo"))));
+        assert_eq!(e.misses, 0);
+
+        // The folder really stopped being a repo: gone after LOST_AFTER failures in a row.
+        for _ in 1..LOST_AFTER {
+            assert!(!e.take_probe(false, None));
+            assert!(e.repo_root.is_some());
+        }
+        assert!(e.take_probe(false, None));
+        assert_eq!((e.repo_root.as_deref(), e.worktree_of.as_deref()), (None, None));
+        assert!(!e.take_probe(false, None), "a folder that is not a repo changes nothing more");
+    }
+
+    /// A lookup that found no root (it ran out of time) is not taken as done: the next probe
+    /// looks again, and what was known stays meanwhile.
+    #[test]
+    fn a_lookup_without_a_root_is_tried_again() {
+        let mut e = SessionGit::new(r"C:\src\repo", Instant::now());
+        assert!(!e.take_probe(true, found(None, None)));
+        assert!(!e.located, "looked up again next time");
+        assert!(e.take_probe(true, found(Some("C:/src/repo"), None)));
+        assert!(e.located);
+        assert_eq!(e.repo_root.as_deref(), Some("C:/src/repo"));
+    }
+
+    /// The poll has no root for a session yet (just started, or the shell reports its own branch):
+    /// the one remembered with the session is shown, so the sidebar can still nest its worktrees.
+    #[test]
+    fn the_view_falls_back_to_the_root_remembered_with_the_session() {
+        let state = State::default();
+        let s = ShellSession { id: "m".into(), repo_root: "C:/src/repo".into(), ..Default::default() };
+        assert_eq!(view_fields(&state, &s).repo_root.as_deref(), Some("C:/src/repo"));
+        let none = ShellSession { id: "n".into(), ..Default::default() };
+        assert_eq!(view_fields(&state, &none).repo_root, None);
     }
 }
