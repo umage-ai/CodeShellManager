@@ -13,6 +13,11 @@ Release notes for 0.x (the WPF app, up to 0.11) are on the
   shortcut CodeShellManager.lnk could not be set* until you clicked OK. The desktop shortcut no
   longer carries the app id, so the warning cannot come up. Pin the app from the Start menu or the
   running window to keep the pin and the window on one taskbar button.
+- **Remote window: a copy made by the program in a session lands on your laptop.** Claude Code
+  copies a selection (and Ctrl+C) by asking the terminal to set the clipboard. In a remote window
+  that copy went to the office's clipboard, so pasting on the laptop gave the old text. It now goes
+  to the laptop's clipboard, from the pane you are using, when the laptop's *Let programs copy to
+  the clipboard* setting is on.
 
 ## 2.0.1 (2026-12-18)
 

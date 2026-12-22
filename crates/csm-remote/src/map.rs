@@ -357,7 +357,8 @@ pub fn seed_overlay(snap: &WireSnapshot, overlay: &mut ViewOverlay) {
 /// A host event as the engine's event type (the UI's `on_event` takes that). `None` for an event
 /// this client does not show, or one that belongs to the host alone: a window show, the host's
 /// test notification, its quit (`QuitReady`: a remote window disconnects, it does not quit), its
-/// clipboard (OSC 52 is not routed to a laptop yet) and its settings (each client keeps its own
+/// clipboard (the office keeps an OSC 52 copy's text; the laptop reads the copy from the pane's own
+/// bytes, see `link::feed_live`) and its settings (each client keeps its own
 /// preferences, so a host's `SettingChanged` would rewrite this laptop's window).
 pub fn event(e: &WireEvent) -> Option<Event> {
     Some(match e {

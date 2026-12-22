@@ -679,7 +679,7 @@ fn run_remote_window(args: &Args, host_id: String, fonts: FontSet) {
             log::warn!("remote window: a second open will not bring this window forward: {e}");
         }
     }
-    let (params, host) = match csm_remote::window_params(&client_dir, &host_id, theme_kind, Vec::new()) {
+    let (mut params, host) = match csm_remote::window_params(&client_dir, &host_id, theme_kind, Vec::new()) {
         Ok(p) => p,
         Err(e) => {
             log::error!("remote window: {e}");
@@ -687,6 +687,9 @@ fn run_remote_window(args: &Args, host_id: String, fonts: FontSet) {
             std::process::exit(1);
         }
     };
+    // This laptop's own "Let programs copy to the clipboard": a remote program's copy lands here.
+    // Read once, before the window opens; a state file that cannot be read keeps the default (on).
+    params.allow_clipboard = persist::state_path(args.config_dir.as_deref()).is_none_or(|p| persist::load(&p).state.settings.allow_osc52_clipboard);
     let view_file = csm_remote::connect::view_path(&client_dir, &host_id);
     let saved = view_file.as_deref().and_then(csm_remote::connect::load_view);
     let mut backend = match csm_remote::RemoteBackend::connect(params) {
