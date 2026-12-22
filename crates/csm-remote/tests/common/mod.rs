@@ -338,6 +338,7 @@ pub fn connect(office: &Office, port: Option<u16>, name: &str) -> (RemoteBackend
         theme: ThemeKind::Mocha,
         themes: Vec::new(),
         overlay: None,
+        allow_clipboard: true,
     })
     .unwrap();
     (backend, me)

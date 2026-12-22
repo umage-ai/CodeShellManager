@@ -22,7 +22,7 @@ use csm_peer_proto::addr::PeerAddr;
 use csm_peer_proto::codec::{Frame, Input};
 use csm_peer_proto::ids::KEY_LEN;
 use csm_peer_proto::msg::{ByeReason, ErrorKind, Level, Msg, Outcome, TermClosedReason};
-use csm_term::{GridSize, ReplySink, TermConfig, Terminal};
+use csm_term::{GridSize, ReplySink, TermConfig, TermEvent, Terminal};
 use csm_ui::UploadEvent;
 use csm_ui::backend::ToolInfo;
 use csm_ui::terminal::Repaint;
@@ -97,6 +97,8 @@ pub enum Up {
     /// One wake is pending at a time, so a fast office cannot queue copies of its state.
     Snapshot,
     Event(WireEvent),
+    /// A remote pane's program copied this text (OSC 52). The window decides whether it may.
+    Clipboard { session: String, text: String },
     Reply { key: u64, outcome: Outcome },
     /// An upload's progress, or how it ended.
     Upload(UploadEvent),
@@ -292,6 +294,15 @@ fn new_terminal(cols: u16, rows: u16) -> Terminal {
 fn feed(t: &mut Terminal, bytes: &[u8]) {
     t.advance(bytes);
     drop(t.take_events());
+}
+
+/// [`feed`] for the host's live output: the last OSC 52 copy in it, if any. A program that copies
+/// (Claude Code does, on a selection or Ctrl+C) means this laptop's clipboard: the office's engine
+/// keeps the text to itself, and only the bytes reach here. Not for an attach's screen: that is a
+/// redraw, not something the program just did.
+fn feed_live(t: &mut Terminal, bytes: &[u8]) -> Option<String> {
+    t.advance(bytes);
+    t.take_events().into_iter().filter_map(|e| if let TermEvent::ClipboardStore(text) = e { Some(text) } else { None }).next_back()
 }
 
 /// One terminal stream: the session, its follower and the emulator the pane draws.
@@ -799,8 +810,13 @@ impl Worker {
             }
             Ok(TermUpdate::Data(bytes)) => {
                 let mut t = lock(&s.term);
-                feed(&mut t, &bytes);
+                let copied = feed_live(&mut t, &bytes);
                 s.mode.store(t.mode().bits(), Ordering::Release);
+                drop(t);
+                if let Some(text) = copied {
+                    let session = s.session.clone();
+                    self.send(Up::Clipboard { session, text });
+                }
             }
             Ok(TermUpdate::Resized { cols, rows }) => {
                 let mut t = lock(&s.term);

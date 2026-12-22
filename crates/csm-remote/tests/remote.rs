@@ -619,3 +619,28 @@ fn a_burst_of_output_is_coalesced_into_few_wakes() {
     // At most one wake per 16 ms frame, plus one for the edge.
     assert!(wakes <= elapsed / 16 + 2, "{wakes} wakes in {elapsed} ms");
 }
+
+/// A program in an office session copies (OSC 52, as Claude Code does on a selection or Ctrl+C):
+/// the text lands on the laptop's clipboard, where the person is, and only from the pane in use.
+#[test]
+fn a_copy_by_a_remote_program_reaches_the_laptops_clipboard_from_the_pane_in_use() {
+    use csm_ui::backend::Notice;
+    let office = Office::new();
+    let (id, pty, _handle) = office.session();
+    let (mut b, _me) = connect(&office, None, "Laptop");
+    settle(&mut b, "the session list", |b| live(b) && b.model().sessions.iter().any(|s| s.id == id));
+    b.show_panes(std::slice::from_ref(&id), Some(&id));
+    settle(&mut b, "the pane's screen", |b| b.terminal(&id).is_some_and(|t| matches!(t.state(), SourceState::Running)));
+
+    pty.emit(b"\x1b]52;c;Y29waWVkIG9uIHRoZSBvZmZpY2U=\x07");
+    let offered = wait_event(&mut b, "the copy", |e| matches!(e, csm_engine::Event::ClipboardOffered { .. }).then(|| e.clone()));
+    let notices = b.on_event(&offered);
+    assert!(notices.iter().any(|n| matches!(n, Notice::Clipboard(t) if t == "copied on the office")), "{notices:?}");
+    assert!(notices.iter().any(|n| matches!(n, Notice::Toast(t) if t.starts_with("Copied to the clipboard by"))), "{notices:?}");
+
+    // Shown but not the pane in use: its copy does not touch the clipboard.
+    b.show_panes(std::slice::from_ref(&id), None);
+    pty.emit(b"\x1b]52;c;ZnJvbSBhIHBhbmUgbm90IGluIHVzZQ==\x07");
+    let offered = wait_event(&mut b, "the second copy", |e| matches!(e, csm_engine::Event::ClipboardOffered { .. }).then(|| e.clone()));
+    assert!(b.on_event(&offered).is_empty());
+}
