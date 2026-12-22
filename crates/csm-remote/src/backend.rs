@@ -65,6 +65,8 @@ pub struct ConnectParams {
     pub themes: Vec<ThemeFact>,
     /// This client's saved view state for this host. `None` seeds it from the host's first snapshot.
     pub overlay: Option<ViewOverlay>,
+    /// This laptop's "Let programs copy to the clipboard" setting (OSC 52).
+    pub allow_clipboard: bool,
 }
 
 /// One remote window: a host's snapshot, its terminals and the calls to it.
@@ -95,6 +97,12 @@ pub struct RemoteBackend {
     ready: Vec<(Call, Reply)>,
     log: Vec<Call>,
     terms: HashMap<String, Arc<RemoteTerminal>>,
+    /// The pane that types (`show_panes`' driver): the only one whose copies reach the clipboard.
+    driver: Option<String>,
+    /// This laptop's own setting: a copy a program asks for is ignored when it is off.
+    allow_clipboard: bool,
+    /// A copy from a remote pane's program (OSC 52) waiting for [`Backend::on_event`].
+    clipboard: Option<(String, String)>,
     /// Hidden panes' terminals, oldest first (at most [`link::PARKED_STREAMS`]): shown again, a
     /// pane resumes its stream from where it stopped instead of a whole attach.
     parked: std::collections::VecDeque<(String, Arc<RemoteTerminal>)>,
@@ -167,6 +175,9 @@ impl RemoteBackend {
             ready: Vec::new(),
             log: Vec::new(),
             terms: HashMap::new(),
+            driver: None,
+            clipboard: None,
+            allow_clipboard: p.allow_clipboard,
             parked: std::collections::VecDeque::new(),
             resubscribed: HashMap::new(),
             next_stream: 0,
@@ -263,9 +274,33 @@ impl RemoteBackend {
     /// pane is marked not driving; a mark that does not change sends nothing.
     pub fn show_panes(&mut self, visible: &[String], driver: Option<&str>) {
         self.show_terminals(visible);
+        if self.driver.as_deref() != driver {
+            self.driver = driver.map(str::to_owned);
+        }
         for (id, t) in &self.terms {
             t.set_driver(driver == Some(id.as_str()));
         }
+    }
+
+    /// A remote pane's program copied text (OSC 52): onto this laptop's clipboard, by the same
+    /// rules as the office's own window. Only the pane that types may (a session the person is not
+    /// working in does not get to swap what they paste), only with the setting on, and the person
+    /// is told which session did it.
+    fn take_copy(&mut self, session: &str) -> Vec<Notice> {
+        let Some((from, text)) = self.clipboard.take() else { return Vec::new() };
+        if from != session {
+            return Vec::new();
+        }
+        if !self.allow_clipboard {
+            log::debug!("remote session {session}: OSC 52 copy ignored (turned off in settings)");
+            return Vec::new();
+        }
+        if self.driver.as_deref() != Some(session) {
+            log::debug!("remote session {session}: OSC 52 copy ignored (not the pane in use)");
+            return Vec::new();
+        }
+        let name: String = self.model.session(session).map(|s| s.name.chars().filter(|c| !c.is_control()).take(40).collect()).unwrap_or_default();
+        vec![Notice::Clipboard(text), Notice::Toast(format!("Copied to the clipboard by {name}"))]
     }
 
     /// A fresh drop id for this window.
@@ -381,6 +416,10 @@ impl RemoteBackend {
                 self.dirty = true;
             }
             Up::Event(e) => events.extend(map::event(&e)),
+            Up::Clipboard { session, text } => {
+                events.push(Event::ClipboardOffered { session_id: session.clone() });
+                self.clipboard = Some((session, text));
+            }
             Up::Upload(ev) => self.upload_out.push(ev),
             Up::Reply { key, outcome } => {
                 let Some(call) = self.pending.remove(&key) else { return };
@@ -595,6 +634,7 @@ impl Backend for RemoteBackend {
         match event {
             Event::Toast { message } => vec![Notice::Toast(message.clone())],
             Event::FocusRequested { session_id } => vec![Notice::Focus(session_id.clone())],
+            Event::ClipboardOffered { session_id } => self.take_copy(session_id),
             _ => Vec::new(),
         }
     }

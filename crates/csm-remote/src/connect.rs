@@ -104,7 +104,7 @@ pub fn paired(dir: &Path, host_id: &str) -> Result<Paired, String> {
 pub fn window_params(dir: &Path, host_id: &str, theme: ThemeKind, themes: Vec<ThemeFact>) -> Result<(ConnectParams, HostWindow), String> {
     let p = paired(dir, host_id)?;
     let overlay = view_path(dir, host_id).as_deref().and_then(load_view);
-    Ok((ConnectParams { addr: p.addr, relay: p.relay, host_public: p.host_public, identity: p.identity, cfg: p.cfg, theme, themes, overlay }, p.window))
+    Ok((ConnectParams { addr: p.addr, relay: p.relay, host_public: p.host_public, identity: p.identity, cfg: p.cfg, theme, themes, overlay, allow_clipboard: true }, p.window))
 }
 
 /// What a starting `--remote <host-id>` process finds about other windows onto the same office.
