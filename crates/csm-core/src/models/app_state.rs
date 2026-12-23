@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::group::SessionGroup;
+use super::language::Language;
 use super::open_with::OpenWithEntry;
 use super::recently_closed::RecentlyClosedEntry;
 use super::serde_util::{null_default as nd, numeric_enum, ser_f64};
@@ -278,6 +279,14 @@ pub struct AppSettings {
     /// The theme drawn in light mode: `latte` or a light add-on theme; falls back to Latte.
     #[serde(skip_serializing_if = "is_latte")]
     pub theme_light: String,
+    /// `Language`: the UI's language, `en` or `zh-CN`; `null` (or absent) follows the system
+    /// locale, which is English except on a Chinese system (`Language::resolve`). Read leniently,
+    /// so `zh_CN`, `zh-Hans` and `en-US` are folded into their languages here rather than
+    /// failing the file. Like the other settings with a default it is left out of `state.json`
+    /// while unset; `settings_get` still lists it (`full_settings` fills it in), so
+    /// `settings_set` can name it.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::models::language::deserialize_lenient")]
+    pub language: Option<Language>,
     /// Ask GitHub once a day whether a newer CodeShellManager is out and show it in the title bar
     /// (`update_check`; nothing is downloaded). On by default, as in 0.x; written only when turned
     /// off. Never checked on its own under `--clean` or an isolated run.
@@ -446,6 +455,7 @@ impl Default for AppSettings {
             theme: default_theme(),
             theme_dark: "mocha".to_owned(),
             theme_light: "latte".to_owned(),
+            language: None,
             max_search_results: default_max_search(),
             show_terminal_status_dot: t(),
             import_windows_terminal_profiles: false,
@@ -670,6 +680,20 @@ mod tests {
         let back: AppState = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back.mcp_grants, s.mcp_grants, "a scoped grant survives a save");
         assert!(serde_json::from_str::<AppState>(r#"{"McpGrants":null}"#).unwrap().mcp_grants.is_empty());
+    }
+
+    #[test]
+    fn the_language_is_written_and_read_loosely() {
+        let d = AppSettings::default();
+        assert_eq!(d.language, None, "unset follows the system locale");
+        let json = serde_json::to_string(&d).unwrap();
+        assert!(!json.contains("\"Language\""), "unset writes nothing, as the other defaulted settings do: {json}");
+        let zh: AppSettings = serde_json::from_str(r#"{"Language":"zh-CN"}"#).unwrap();
+        assert_eq!(zh.language, Some(Language::ZhCn));
+        assert!(serde_json::to_string(&zh).unwrap().contains("\"Language\":\"zh-CN\""));
+        assert_eq!(serde_json::from_str::<AppSettings>(r#"{"Language":"zh_CN.UTF-8"}"#).unwrap().language, Some(Language::ZhCn));
+        assert_eq!(serde_json::from_str::<AppSettings>(r#"{"Language":"fr"}"#).unwrap().language, None);
+        assert_eq!(serde_json::from_str::<AppSettings>(r#"{"Language":3}"#).unwrap().language, None);
     }
 
     #[test]

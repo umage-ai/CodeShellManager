@@ -158,10 +158,11 @@ pub(super) fn specs() -> Vec<ToolSpec> {
 /// The only settings an MCP client (External or Peer) may change, with no consent card: purely
 /// cosmetic. Everything else (launch commands, clipboard and close behaviour, MCP offers, secrets,
 /// anything added later) is refused for them; the person changes it in the app's Settings.
-const MCP_SETTABLE_KEYS: [&str; 26] = [
+const MCP_SETTABLE_KEYS: [&str; 27] = [
     "Theme",
     "ThemeDark",
     "ThemeLight",
+    "Language",
     "GroupDisplayMode",
     "FilterGridByActiveGroup",
     "PerGroupLayout",
@@ -237,6 +238,7 @@ fn full_settings(s: &AppSettings) -> Result<Value, serde_json::Error> {
         m.entry("ClaudeUsageRetentionDays").or_insert(json!(s.claude_usage_retention_days));
         m.entry("QuitClaudeConcurrency").or_insert(json!(s.quit_claude_concurrency));
         m.entry("TerminalScrollbackLines").or_insert(json!(s.terminal_scrollback_lines));
+        m.entry("Language").or_insert(json!(s.language));
     }
     Ok(v)
 }
