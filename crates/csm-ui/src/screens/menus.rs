@@ -1073,7 +1073,7 @@ pub fn main_entries(app: &CsmApp) -> Vec<Entry> {
         if *name != "Remote" {
             items.sort_by(|a, b| sort_label(a).cmp(sort_label(b)));
         }
-        out.push(Entry::Sub { icon: "blank", id: *name, label: (*name).to_string(), items });
+        out.push(Entry::Sub { icon: "blank", id: name, label: (*name).to_string(), items });
     }
     out
 }
