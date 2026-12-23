@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 
 use crate::app::{Action, ConfirmState, CsmApp, SettingsSection};
 use crate::backend::Call;
+use crate::i18n::{tf, tr};
 use crate::screens::settings::{caption, section};
 use crate::theme::{self, Tokens, alpha, icon, radius, semibold, size, space, text};
 use crate::widgets::{self, ButtonKind};
@@ -416,10 +417,10 @@ pub fn pill(status: &StatusView, devices: &[DeviceView]) -> Option<Pill> {
 pub fn ago(now_ms: u64, secs: u64) -> String {
     let min = now_ms.saturating_sub(secs.saturating_mul(1000)) / 60_000;
     match min {
-        0 => "just now".to_owned(),
-        1..60 => format!("{min}m ago"),
-        60..1440 => format!("{}h ago", min / 60),
-        _ => format!("{}d ago", min / 1440),
+        0 => tr("settings.remote.ago_now").to_owned(),
+        1..60 => tf("settings.remote.ago_minutes", &[&min.to_string()]),
+        60..1440 => tf("settings.remote.ago_hours", &[&(min / 60).to_string()]),
+        _ => tf("settings.remote.ago_days", &[&(min / 1440).to_string()]),
     }
 }
 
@@ -499,27 +500,20 @@ pub fn settings(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         ui,
         app,
         "ReopenRemoteWindows",
-        "Reopen remote windows at start",
-        "On this laptop: when CodeShellManager starts, open a remote window again for each office whose window was open when you quit. A window you closed yourself stays closed. Only offices that are still paired; nothing is paired or sent anywhere new.",
+        tr("settings.remote.reopen"),
+        tr("settings.remote.reopen_hint"),
         actions,
     );
     ui.add_space(space::SM);
     if !app.ui.remote.status.available {
-        caption(ui, "Remote access isn't available in this run: a test or isolated start has no peer server.");
+        caption(ui, tr("settings.remote.unavailable"));
         return;
     }
-    caption(
-        ui,
-        "Lets a CodeShellManager on another machine, such as your laptop, use this one's sessions over your VPN. It is off until you turn it on here. Only you, in this window, can turn it on or pair a device: agents, the csm command and paired devices cannot.",
-    );
+    caption(ui, tr("settings.remote.intro"));
     ui.add_space(space::SM);
     let on = app.ui.remote.status.enabled;
-    let hint = if on {
-        "On. One click turns it off: every connected device is disconnected and any open pairing link stops working."
-    } else {
-        "Off. Nothing is listening and nothing is announced."
-    };
-    if widgets::toggle(ui, on, TOGGLE_LABEL, Some(hint)).clicked() {
+    let hint = if on { tr("settings.remote.toggle_on_hint") } else { tr("settings.remote.toggle_off_hint") };
+    if widgets::toggle(ui, on, tr("settings.remote.toggle"), Some(hint)).clicked() {
         if on {
             actions.push(Action::Tool("peer_server_disable", json!({})));
         } else if app.ui.remote.setup.is_some() {
@@ -543,7 +537,7 @@ pub fn settings(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         ui.label(egui::RichText::new(e).font(theme::regular(text::BODY)).color(t.red));
     }
     ui.add_space(space::SM);
-    caption(ui, "Every connection, pairing and change a device makes is written to remote-access.log beside the state, never what is typed.");
+    caption(ui, tr("settings.remote.log"));
 }
 
 fn dot(ui: &mut Ui, color: egui::Color32) {
@@ -571,15 +565,12 @@ fn relay_card(ui: &mut Ui, app: &mut CsmApp) {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = space::SM;
         let hint = if on {
-            "On. Turning it off removes the address and the token. The relay copies encrypted frames only."
+            tr("settings.remote.relay_on_hint")
         } else {
-            "Off. Only the direct address is offered. Turn this on where there is no VPN."
+            tr("settings.remote.relay_off_hint")
         };
-        toggled = widgets::toggle(ui, on, RELAY_TOGGLE_LABEL, Some(hint)).clicked();
-        caption(
-            ui,
-            "A relay copies encrypted frames between this PC and a laptop that cannot reach it directly. It cannot read them. It runs only while remote access is on, and a pairing link then names it too.",
-        );
+        toggled = widgets::toggle(ui, on, tr("settings.remote.relay_toggle"), Some(hint)).clicked();
+        caption(ui, tr("settings.remote.relay_caption"));
         if editing {
             relay_fields(ui, app, &mut save, &mut cancel);
         } else if let Some(r) = &relay {
@@ -622,7 +613,7 @@ fn relay_card(ui: &mut Ui, app: &mut CsmApp) {
         // The token leaves the field now, sent or not: it is not kept in the page state.
         form.token = Secret::default();
         if form.url.trim().is_empty() {
-            app.ui.remote.relay_error = Some("Type the relay's address, for example wss://relay.example.".to_owned());
+            app.ui.remote.relay_error = Some(tr("settings.remote.relay_address_error").to_owned());
         } else {
             app.ui.remote.relay_error = None;
             app.dispatch.submit("peer_relay_set", params);
@@ -635,7 +626,7 @@ fn relay_fields(ui: &mut Ui, app: &mut CsmApp, save: &mut bool, cancel: &mut boo
     let t = Tokens::get(ui.ctx());
     let saved_token = app.ui.remote.relay.as_ref().is_some_and(|r| r.access_set);
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Address").font(theme::regular(text::BODY)).color(t.fg));
+        ui.label(egui::RichText::new(tr("settings.remote.address")).font(theme::regular(text::BODY)).color(t.fg));
         let edit = egui::TextEdit::singleline(&mut app.ui.remote.relay_form.url)
             .id(Id::new("remote-relay-url"))
             .hint_text(egui::RichText::new("wss://relay.example").color(t.faint))
@@ -644,8 +635,8 @@ fn relay_fields(ui: &mut Ui, app: &mut CsmApp, save: &mut bool, cancel: &mut boo
         ui.add(edit).widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Relay address"));
     });
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Enrolment token").font(theme::regular(text::BODY)).color(t.fg));
-        let hint = if saved_token { "saved: leave empty to keep it" } else { "only if the relay asks for one" };
+        ui.label(egui::RichText::new(tr("settings.remote.token")).font(theme::regular(text::BODY)).color(t.fg));
+        let hint = if saved_token { tr("settings.remote.token_hint_saved") } else { tr("settings.remote.token_hint_new") };
         let edit = egui::TextEdit::singleline(&mut app.ui.remote.relay_form.token.0)
             .id(Id::new("remote-relay-token"))
             .password(true)
@@ -654,12 +645,12 @@ fn relay_fields(ui: &mut Ui, app: &mut CsmApp, save: &mut bool, cancel: &mut boo
             .desired_width(size::FIELD_W);
         ui.add(edit).widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Relay enrolment token"));
     });
-    caption(ui, "The token is kept in the OS keychain, never in a file. Leave it empty to keep the saved token for the same address.");
+    caption(ui, tr("settings.remote.token_caption"));
     ui.horizontal(|ui| {
-        if widgets::button(ui, ButtonKind::Primary, None, "Save relay", None).clicked() {
+        if widgets::button(ui, ButtonKind::Primary, None, tr("settings.remote.save_relay"), None).clicked() {
             *save = true;
         }
-        if widgets::button(ui, ButtonKind::Ghost, None, "Cancel", None).clicked() {
+        if widgets::button(ui, ButtonKind::Ghost, None, tr("settings.remote.cancel"), None).clicked() {
             *cancel = true;
         }
     });
@@ -669,23 +660,23 @@ fn relay_fields(ui: &mut Ui, app: &mut CsmApp, save: &mut bool, cancel: &mut boo
 /// change and turn-off buttons.
 fn relay_status_line(ui: &mut Ui, t: &Tokens, r: &RelayView, change: &mut bool, turn_off: &mut bool) {
     let (color, status) = if r.connected {
-        (t.green, "Connected to the relay.".to_owned())
+        (t.green, tr("settings.remote.relay_connected").to_owned())
     } else {
-        (t.peach, format!("Not connected: {}", r.last_error.as_deref().unwrap_or("starting")))
+        (t.peach, tf("settings.remote.relay_not_connected", &[r.last_error.as_deref().unwrap_or(tr("settings.remote.starting"))]))
     };
     ui.horizontal(|ui| {
         dot(ui, color);
-        ui.label(egui::RichText::new(format!("Also reachable through {}", r.url)).font(theme::medium(text::BODY)).color(t.fg));
+        ui.label(egui::RichText::new(tf("settings.remote.relay_through", &[&r.url])).font(theme::medium(text::BODY)).color(t.fg));
     });
     caption(ui, &status);
     if r.access_set {
-        caption(ui, "An enrolment token is saved in the OS keychain.");
+        caption(ui, tr("settings.remote.token_saved"));
     }
     ui.horizontal(|ui| {
-        if widgets::button(ui, ButtonKind::Secondary, None, "Change\u{2026}", None).clicked() {
+        if widgets::button(ui, ButtonKind::Secondary, None, tr("settings.remote.change"), None).clicked() {
             *change = true;
         }
-        if widgets::button(ui, ButtonKind::Danger, None, "Turn off the relay", None).clicked() {
+        if widgets::button(ui, ButtonKind::Danger, None, tr("settings.remote.turn_off_relay"), None).clicked() {
             *turn_off = true;
         }
     });
@@ -701,23 +692,23 @@ fn status_card(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
             match (&s.listening, &s.waiting) {
                 (Some(at), _) => {
                     dot(ui, t.blue);
-                    ui.label(egui::RichText::new(format!("Listening on {at}")).font(theme::medium(text::BODY)).color(t.fg));
+                    ui.label(egui::RichText::new(tf("settings.remote.listening", &[at])).font(theme::medium(text::BODY)).color(t.fg));
                 }
                 (None, why) => {
                     dot(ui, t.peach);
-                    let why = why.clone().unwrap_or_else(|| "starting".to_owned());
-                    ui.label(egui::RichText::new(format!("Waiting: {why}")).font(theme::medium(text::BODY)).color(t.fg));
+                    let why = why.clone().unwrap_or_else(|| tr("settings.remote.starting").to_owned());
+                    ui.label(egui::RichText::new(tf("settings.remote.waiting", &[&why])).font(theme::medium(text::BODY)).color(t.fg));
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if widgets::button(ui, ButtonKind::Danger, Some("power"), "Turn off remote access", None).clicked() {
+                if widgets::button(ui, ButtonKind::Danger, Some("power"), tr("settings.remote.turn_off_access"), None).clicked() {
                     actions.push(Action::Tool("peer_server_disable", json!({})));
                 }
             });
         });
         if let Some(saved) = s.unconfirmed_all_interfaces.clone() {
-            caption(ui, "Remote access was saved as listening on every interface, but that setting could not be checked against tampering, so it listens on this PC only. Confirm it to open it to the network again.");
-            if widgets::button(ui, ButtonKind::Secondary, Some("check"), "Listen on every interface", None).clicked()
+            caption(ui, tr("settings.remote.unconfirmed_all"));
+            if widgets::button(ui, ButtonKind::Secondary, Some("check"), tr("settings.remote.listen_all"), None).clicked()
                 && let Some((host, port)) = saved.rsplit_once(':')
                 && let Ok(port) = port.parse::<u16>()
             {
@@ -725,7 +716,7 @@ fn status_card(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
             }
         }
         if !s.private_files_restricted {
-            caption(ui, "The key and device files could not be limited to your user account. Keep this machine's profile private.");
+            caption(ui, tr("settings.remote.private_files"));
         }
     });
 }
@@ -741,17 +732,17 @@ fn setup_card(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = space::SM;
         let title = match setup.step {
-            Step::Address => "Step 1 of 2: choose the address",
-            Step::Firewall => "Step 2 of 2: let the port through your firewall",
+            Step::Address => tr("settings.remote.step_address"),
+            Step::Firewall => tr("settings.remote.step_firewall"),
         };
         ui.label(egui::RichText::new(title).font(semibold(text::BODY)).color(t.fg));
         let pick = chosen(&setup, &interfaces);
         let port = parse_port(&setup.port);
         match setup.step {
             Step::Address => {
-                caption(ui, "Remote access listens on one address of this machine, never on all of them. Pick the WireGuard address if there is one: only devices on the VPN can reach it.");
+                caption(ui, tr("settings.remote.step_address_hint"));
                 if interfaces.is_empty() {
-                    caption(ui, "No network addresses were found. Type one under Advanced.");
+                    caption(ui, tr("settings.remote.no_addresses"));
                 }
                 let selected = pick.as_ref().map(|p| p.0.clone());
                 for i in &interfaces {
@@ -763,7 +754,7 @@ fn setup_card(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                     }
                 }
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Port").font(theme::regular(text::BODY)).color(t.fg));
+                    ui.label(egui::RichText::new(tr("settings.remote.port")).font(theme::regular(text::BODY)).color(t.fg));
                     let mut buf = setup.port.clone();
                     let edit = egui::TextEdit::singleline(&mut buf)
                         .id(Id::new("remote-port"))
@@ -774,20 +765,20 @@ fn setup_card(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Remote access port"));
                     next.port = buf;
                     if port.is_none() {
-                        ui.label(egui::RichText::new("A port from 1 to 65535").font(theme::regular(text::CAPTION)).color(t.red));
+                        ui.label(egui::RichText::new(tr("settings.remote.port_invalid")).font(theme::regular(text::CAPTION)).color(t.red));
                     }
                 });
-                let label = if setup.advanced { "Hide advanced" } else { "Advanced\u{2026}" };
+                let label = if setup.advanced { tr("settings.remote.hide_advanced") } else { tr("settings.remote.advanced") };
                 if widgets::button(ui, ButtonKind::Ghost, None, label, None).clicked() {
                     next.advanced = !setup.advanced;
                 }
                 if setup.advanced {
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("Other address").font(theme::regular(text::BODY)).color(t.fg));
+                        ui.label(egui::RichText::new(tr("settings.remote.other_address")).font(theme::regular(text::BODY)).color(t.fg));
                         let mut buf = setup.manual.clone();
                         let edit = egui::TextEdit::singleline(&mut buf)
                             .id(Id::new("remote-manual"))
-                            .hint_text(egui::RichText::new("a tunnel that is not up yet").color(t.faint))
+                            .hint_text(egui::RichText::new(tr("settings.remote.other_address_hint")).color(t.faint))
                             .font(theme::mono(text::MONO))
                             .desired_width(size::FIELD_W / 2.0);
                         let r = ui.add(edit);
@@ -797,8 +788,8 @@ fn setup_card(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                     if widgets::toggle(
                         ui,
                         setup.all_interfaces,
-                        "Listen on every interface",
-                        Some("Not recommended: every network this machine is on can then reach the port, not only the VPN. A pairing link names one address, so pair first on a single address."),
+                        tr("settings.remote.listen_all"),
+                        Some(tr("settings.remote.listen_all_hint")),
                     )
                     .clicked()
                     {
@@ -808,11 +799,11 @@ fn setup_card(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                 ui.horizontal(|ui| {
                     let ok = pick.is_some() && port.is_some();
                     ui.add_enabled_ui(ok, |ui| {
-                        if widgets::button(ui, ButtonKind::Primary, None, "Next", None).clicked() {
+                        if widgets::button(ui, ButtonKind::Primary, None, tr("settings.remote.next"), None).clicked() {
                             next.step = Step::Firewall;
                         }
                     });
-                    if widgets::button(ui, ButtonKind::Ghost, None, "Cancel", None).clicked() {
+                    if widgets::button(ui, ButtonKind::Ghost, None, tr("settings.remote.cancel"), None).clicked() {
                         close = true;
                     }
                 });
@@ -820,12 +811,9 @@ fn setup_card(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
             Step::Firewall => {
                 let (address, network, _) = pick.clone().unwrap_or_default();
                 let port = port.unwrap_or(DEFAULT_PORT);
-                caption(
-                    ui,
-                    "The first time it listens, the system may ask, or the VPN adapter may be in a profile that blocks incoming connections. This is the rule that lets the port through for the VPN's addresses only. CodeShellManager does not change your firewall: run it yourself, as administrator, if you need it.",
-                );
+                caption(ui, tr("settings.remote.firewall_hint"));
                 if network.is_none() && !setup.all_interfaces {
-                    caption(ui, "The subnet is not known for this address: replace it with yours.");
+                    caption(ui, tr("settings.remote.subnet_unknown"));
                 }
                 let rule = firewall_rule(&address, network.as_deref(), port, cfg!(windows));
                 widgets::card_frame(&t).fill(t.field).show(ui, |ui| {
@@ -833,17 +821,17 @@ fn setup_card(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                     ui.add(egui::Label::new(egui::RichText::new(&rule).font(theme::mono(text::MONO)).color(t.fg2)).wrap().selectable(true));
                 });
                 ui.horizontal(|ui| {
-                    if widgets::button(ui, ButtonKind::Secondary, Some("copy"), "Copy the rule", None).clicked() {
+                    if widgets::button(ui, ButtonKind::Secondary, Some("copy"), tr("settings.remote.copy_rule"), None).clicked() {
                         ui.ctx().copy_text(rule.clone());
                     }
                 });
                 ui.add_space(space::XS);
                 ui.horizontal(|ui| {
-                    if widgets::button(ui, ButtonKind::Ghost, None, "Back", None).clicked() {
+                    if widgets::button(ui, ButtonKind::Ghost, None, tr("settings.remote.back"), None).clicked() {
                         next.step = Step::Address;
                     }
                     let params = json!({"address": address, "port": port, "all_interfaces": setup.all_interfaces});
-                    if widgets::button(ui, ButtonKind::Primary, Some("wifi"), "Turn on and pair a device", None).clicked() {
+                    if widgets::button(ui, ButtonKind::Primary, Some("wifi"), tr("settings.remote.turn_on_pair"), None).clicked() {
                         actions.push(Action::Tool("peer_server_enable", params));
                     }
                 });
@@ -875,7 +863,7 @@ fn iface_row(ui: &mut Ui, i: &IfaceView, on: bool) -> egui::Response {
     let tag = if i.wireguard {
         Some(("WireGuard", t.green))
     } else if i.loopback {
-        Some(("this machine only", t.muted))
+        Some((tr("settings.remote.this_machine_only"), t.muted))
     } else {
         None
     };
@@ -897,37 +885,42 @@ fn pairing_card(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         return;
     }
     ui.add_space(space::SM);
-    section(ui, "Pair a device");
+    section(ui, tr("settings.remote.pair_section"));
     if let Some(p) = &s.pending_pair {
         let border = Stroke::new(size::HAIRLINE, t.yellow);
         widgets::card_frame(&t).stroke(border).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = space::SM;
-            ui.label(egui::RichText::new(format!("{} wants to pair", p.device_name)).font(semibold(text::TITLE)).color(t.fg));
+            ui.label(egui::RichText::new(tf("settings.remote.wants_pair", &[&p.device_name])).font(semibold(text::TITLE)).color(t.fg));
             ui.label(
                 egui::RichText::new(p.check_code.chars().map(String::from).collect::<Vec<_>>().join(" "))
                     .font(theme::mono(text::DISPLAY))
                     .color(t.yellow),
             )
             .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "Check code"));
-            caption(ui, "Allow only if the other screen shows the same four digits. At Full access a paired device can type into your sessions, like an SSH key to this machine.");
+            caption(ui, tr("settings.remote.check_hint"));
             const LEVELS: [(&str, &str); 3] = [("Full", "full"), ("Operator", "operator"), ("Viewer", "viewer")];
-            let names: Vec<&str> = LEVELS.iter().map(|l| l.0).collect();
+            let names: Vec<&str> = [
+                tr("settings.remote.level_full"),
+                tr("settings.remote.level_operator"),
+                tr("settings.remote.level_viewer"),
+            ]
+            .to_vec();
             if let Some(i) = widgets::segmented(ui, "pair-level", "pair-level", &names, Some(app.ui.remote.level_new.min(2))) {
                 app.ui.remote.level_new = i;
             }
             let level = LEVELS.get(app.ui.remote.level_new).map_or("full", |l| l.1);
-            caption(ui, "Viewer: only watches. Operator: watches and types into a session's terminal. Full: also runs the tools that change things (start sessions, upload files, change settings).");
+            caption(ui, tr("settings.remote.level_hint"));
             let mut trust = app.ui.remote.trust_new;
-            let tr = ui.checkbox(&mut trust, "Trust this device (no prompts)");
-            tr.widget_info(move || egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, trust, "Trust this device (no prompts)"));
+            let check = ui.checkbox(&mut trust, tr("settings.remote.trust"));
+            check.widget_info(move || egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, trust, "Trust this device (no prompts)"));
             app.ui.remote.trust_new = trust;
-            caption(ui, "Trusted: it can type into your sessions and start programs without asking you here. Not trusted: each of those waits for your approval on this screen. Anyone who can use that device's user account can use its key.");
+            caption(ui, tr("settings.remote.trust_hint"));
             ui.horizontal(|ui| {
-                if widgets::button(ui, ButtonKind::Primary, Some("check"), "Allow", None).clicked() {
+                if widgets::button(ui, ButtonKind::Primary, Some("check"), tr("settings.remote.allow"), None).clicked() {
                     actions.push(Action::Tool("peer_pair_answer", json!({"allow": true, "check_code": p.check_code, "level": level, "trusted": trust})));
                 }
-                if widgets::button(ui, ButtonKind::Danger, Some("x"), "Deny", None).clicked() {
+                if widgets::button(ui, ButtonKind::Danger, Some("x"), tr("settings.remote.deny"), None).clicked() {
                     actions.push(Action::Tool("peer_pair_answer", json!({"allow": false})));
                 }
             });
@@ -935,8 +928,8 @@ fn pairing_card(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         return;
     }
     let Some(link) = app.ui.remote.link.clone() else {
-        caption(ui, "No pairing link is open. A link works once and for ten minutes.");
-        if widgets::button(ui, ButtonKind::Secondary, Some("link"), "Pair a device\u{2026}", None).clicked() {
+        caption(ui, tr("settings.remote.no_link"));
+        if widgets::button(ui, ButtonKind::Secondary, Some("link"), tr("settings.remote.pair_btn"), None).clicked() {
             actions.push(Action::Tool("peer_pair_start", json!({})));
         }
         return;
@@ -950,17 +943,17 @@ fn pairing_card(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
             }
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = space::SM;
-                ui.label(egui::RichText::new("On the other CodeShellManager").font(semibold(text::BODY)).color(t.fg));
-                caption(ui, "Choose Connect to another CSM and paste this link, or scan the code. The other screen then shows a four-digit code, and it appears here for you to compare.");
+                ui.label(egui::RichText::new(tr("settings.remote.other_side")).font(semibold(text::BODY)).color(t.fg));
+                caption(ui, tr("settings.remote.link_hint"));
                 widgets::card_frame(&t).fill(t.field).inner_margin(egui::Margin::same(space::SM as i8)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.add(egui::Label::new(egui::RichText::new(&link).font(theme::mono(text::MONO_SM)).color(t.fg2)).wrap().selectable(true));
                 });
-                if widgets::button(ui, ButtonKind::Secondary, Some("copy"), "Copy link", None).clicked() {
+                if widgets::button(ui, ButtonKind::Secondary, Some("copy"), tr("settings.remote.copy_link"), None).clicked() {
                     ui.ctx().copy_text(link.clone());
                 }
-                let left = s.pairing_open_secs.map_or_else(String::new, |secs| format!("Valid for {} more minutes, one use. ", secs.div_ceil(60)));
-                caption(ui, &format!("{left}Anyone with the link can ask to pair, so keep it to yourself."));
+                let left = s.pairing_open_secs.map_or_else(String::new, |secs| tf("settings.remote.link_left", &[&secs.div_ceil(60).to_string()]));
+                caption(ui, &format!("{left}{}", tr("settings.remote.link_warning")));
             });
         });
     });
@@ -1013,20 +1006,17 @@ fn devices_card(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     }
     ui.add_space(space::SM);
     ui.horizontal(|ui| {
-        section(ui, "Paired devices");
+        section(ui, tr("settings.remote.paired"));
         if !devices.is_empty() {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if widgets::button(ui, ButtonKind::Danger, None, "Revoke all", None).clicked() {
+                if widgets::button(ui, ButtonKind::Danger, None, tr("settings.remote.revoke_all"), None).clicked() {
                     actions.push(Action::Confirm(ConfirmState {
                         safe_default: false,
                         also: None,
-                        title: "Revoke every device?".into(),
-                        body: format!(
-                            "Their keys are deleted and any connection is closed at once. Each device needs a fresh pairing to come back. {} devices will be revoked.",
-                            devices.len()
-                        ),
-                        yes_label: "Revoke all".into(),
-                        no_label: "Cancel".into(),
+                        title: tr("settings.remote.revoke_all_title").into(),
+                        body: tf("settings.remote.revoke_all_body", &[&devices.len().to_string()]),
+                        yes_label: tr("settings.remote.revoke_all").into(),
+                        no_label: tr("settings.remote.cancel").into(),
                         yes: Box::new(Action::Tool("peer_device_revoke", json!({"all": true}))),
                     }));
                 }
@@ -1039,7 +1029,7 @@ fn devices_card(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         ui.spacing_mut().item_spacing.y = 0.0;
         if devices.is_empty() {
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), size::CONTROL_LG), Sense::hover());
-            ui.painter().text(pos2(r.min.x, r.center().y), Align2::LEFT_CENTER, "No device is paired.", theme::regular(text::BODY), t.muted);
+            ui.painter().text(pos2(r.min.x, r.center().y), Align2::LEFT_CENTER, tr("settings.remote.none_paired"), theme::regular(text::BODY), t.muted);
         }
         for (i, d) in devices.iter().enumerate() {
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), size::INBOX_ROW), Sense::hover());
@@ -1051,25 +1041,28 @@ fn devices_card(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
             let x = c.x + size::STATUS_DOT / 2.0 + space::SM;
             ui.painter().text(pos2(x, r.center().y - space::SM), Align2::LEFT_CENTER, &d.name, theme::medium(text::BODY), t.fg);
             let seen = if d.connected {
-                "connected now".to_owned()
+                tr("settings.remote.connected_now").to_owned()
             } else {
-                d.last_seen.map_or_else(|| "not connected yet".to_owned(), |s| format!("last seen {}", ago(now_ms, s)))
+                d.last_seen.map_or_else(
+                    || tr("settings.remote.not_connected_yet").to_owned(),
+                    |s| tf("settings.remote.last_seen", &[&ago(now_ms, s)]),
+                )
             };
-            let level = if d.level == "full" { "Full access".to_owned() } else { d.level.clone() };
-            let meta = format!("{level} \u{b7} paired {} \u{b7} {seen}", ago(now_ms, d.paired_at));
+            let level = if d.level == "full" { tr("settings.remote.full_access").to_owned() } else { d.level.clone() };
+            let meta = tf("settings.remote.device_meta", &[&level, &ago(now_ms, d.paired_at), &seen]);
             ui.painter().text(pos2(x, r.center().y + space::SM), Align2::LEFT_CENTER, meta, theme::regular(text::CAPTION), t.muted);
             let b = Rect::from_min_max(pos2(r.max.x - size::MENU_W / 2.0 + space::XL, r.min.y + space::SM), pos2(r.max.x, r.max.y - space::SM));
             let tb = Rect::from_min_max(pos2(b.min.x - size::MENU_W / 2.0 - space::SM, r.min.y + space::SM), pos2(b.min.x - space::SM, r.max.y - space::SM));
             let mut trusted = d.trusted;
-            let tr = ui.scope_builder(egui::UiBuilder::new().max_rect(tb).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| ui.checkbox(&mut trusted, "Trusted")).inner;
+            let check = ui.scope_builder(egui::UiBuilder::new().max_rect(tb).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| ui.checkbox(&mut trusted, tr("settings.remote.trusted"))).inner;
             let tlabel = format!("Trust {} (no prompts)", d.name);
-            tr.widget_info(move || egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, trusted, tlabel.clone()));
-            if tr.changed() {
+            check.widget_info(move || egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, trusted, tlabel.clone()));
+            if check.changed() {
                 actions.push(Action::Tool("peer_device_trust", json!({"device_id": d.id, "trusted": trusted})));
             }
             let resp = ui
                 .scope_builder(egui::UiBuilder::new().max_rect(b).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
-                    widgets::button(ui, ButtonKind::Danger, None, "Revoke", None)
+                    widgets::button(ui, ButtonKind::Danger, None, tr("settings.remote.revoke"), None)
                 })
                 .inner;
             let label = format!("Revoke {}", d.name);

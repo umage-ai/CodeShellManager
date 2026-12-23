@@ -293,6 +293,8 @@ impl SettingsSection {
         SettingsSection::About,
     ];
 
+    /// The section's name in English: the widget id and the accessibility name stay stable, so a
+    /// test or a screen reader matches one string whatever language the window draws in.
     pub fn label(self) -> &'static str {
         match self {
             SettingsSection::General => "General",
@@ -304,6 +306,21 @@ impl SettingsSection {
             SettingsSection::Remote => "Remote access",
             SettingsSection::Usage => "Usage",
             SettingsSection::About => "About",
+        }
+    }
+
+    /// The section's name as drawn (translated).
+    pub fn display(self) -> &'static str {
+        match self {
+            SettingsSection::General => crate::i18n::tr("settings.section.general"),
+            SettingsSection::Appearance => crate::i18n::tr("settings.section.appearance"),
+            SettingsSection::Keyboard => crate::i18n::tr("settings.section.keyboard"),
+            SettingsSection::Groups => crate::i18n::tr("settings.section.groups"),
+            SettingsSection::Mcp => crate::i18n::tr("settings.section.mcp"),
+            SettingsSection::Addons => crate::i18n::tr("settings.section.addons"),
+            SettingsSection::Remote => crate::i18n::tr("settings.section.remote"),
+            SettingsSection::Usage => crate::i18n::tr("settings.section.usage"),
+            SettingsSection::About => crate::i18n::tr("settings.section.about"),
         }
     }
 

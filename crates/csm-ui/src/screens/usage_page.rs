@@ -15,6 +15,7 @@ use csm_core::claude_usage::{format_gap, format_tokens, format_usd};
 use csm_core::usage_report::{DayRow, GroupBy, GroupRow, Metrics, MissEvent};
 
 use crate::app::{Action, CsmApp};
+use crate::i18n::{tf, tr};
 use crate::icons;
 use crate::theme::{self, Tokens, alpha, icon, radius, semibold, size, space, text};
 use crate::widgets::{self, ButtonKind};
@@ -38,11 +39,11 @@ impl Range {
 
     pub fn label(self) -> &'static str {
         match self {
-            Range::Today => "Today",
-            Range::Week => "7 days",
-            Range::Month => "30 days",
-            Range::All => "All",
-            Range::Custom => "Custom",
+            Range::Today => tr("usage.range.today"),
+            Range::Week => tr("usage.range.week"),
+            Range::Month => tr("usage.range.month"),
+            Range::All => tr("usage.range.all"),
+            Range::Custom => tr("usage.range.custom"),
         }
     }
 
@@ -70,14 +71,14 @@ impl Drill {
         match self {
             Drill::Session { label, .. } => label.clone(),
             Drill::Model(m) => model_label(m),
-            Drill::Project(p) if p.is_empty() => "(unknown)".to_owned(),
+            Drill::Project(p) if p.is_empty() => tr("usage.unknown").to_owned(),
             Drill::Project(p) => p.clone(),
         }
     }
 }
 
 /// The table's sort column.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum SortCol {
     Name,
     #[default]
@@ -190,9 +191,9 @@ impl PageState {
         let (f, t) = (self.custom_from.trim().to_owned(), self.custom_to.trim().to_owned());
         let to = if t.is_empty() { f.clone() } else { t };
         if !is_date(&f) || !is_date(&to) {
-            self.custom_error = Some("Dates are YYYY-MM-DD.".into());
+            self.custom_error = Some(tr("usage.custom.error_date").into());
         } else if to < f {
-            self.custom_error = Some("The end is before the start.".into());
+            self.custom_error = Some(tr("usage.custom.error_order").into());
         } else {
             self.custom_error = None;
             self.custom_to.clone_from(&to);
@@ -232,13 +233,19 @@ pub fn model_label(m: &str) -> String {
     m.strip_prefix("claude-").unwrap_or(m).to_owned()
 }
 
-/// `2026-11-20` → `Nov 20`.
+/// `2026-11-20` → `Nov 20` (in Chinese, `11月20日`): the month names come from the table, so the
+/// two languages can word the date differently without the caller knowing which one is drawn.
 pub fn short_day(day: &str) -> String {
-    const M: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    let month = day.get(5..7).and_then(|m| m.parse::<usize>().ok()).and_then(|m| m.checked_sub(1)).and_then(|i| M.get(i));
+    let month = day.get(5..7).and_then(|m| m.parse::<usize>().ok()).and_then(|m| m.checked_sub(1));
     let d = day.get(8..10).and_then(|d| d.parse::<u32>().ok());
     match (month, d) {
-        (Some(m), Some(d)) => format!("{m} {d}"),
+        (Some(m), Some(d)) => {
+            let names: Vec<&str> = tr("usage.date.months").split(',').collect();
+            match names.get(m) {
+                Some(name) => tf("usage.date.short", &[name, &d.to_string()]),
+                None => day.to_owned(),
+            }
+        }
         _ => day.to_owned(),
     }
 }
@@ -262,11 +269,11 @@ fn classes(t: &Tokens, m: &Metrics) -> [(&'static str, egui::Color32, f64, u64);
     let c = &m.cost_by_class;
     let k = &m.tokens;
     [
-        ("Cache read", t.green, c.cache_read, k.cache_read),
-        ("Cache write 5m", t.peach, c.cache_write_5m, k.cache_write_5m),
-        ("Cache write 1h", t.yellow, c.cache_write_1h, k.cache_write_1h),
-        ("Input", t.blue, c.input, k.input),
-        ("Output", t.mauve, c.output, k.output),
+        (tr("usage.legend.cache_read"), t.green, c.cache_read, k.cache_read),
+        (tr("usage.legend.cache_write_5m"), t.peach, c.cache_write_5m, k.cache_write_5m),
+        (tr("usage.legend.cache_write_1h"), t.yellow, c.cache_write_1h, k.cache_write_1h),
+        (tr("usage.legend.input"), t.blue, c.input, k.input),
+        (tr("usage.legend.output"), t.mauve, c.output, k.output),
     ]
 }
 
@@ -307,18 +314,22 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                 note(ui, e, t.red);
             }
             let Some(view) = usage.report.as_ref() else {
-                note(ui, if usage.report_error.is_some() { "" } else { "Reading Claude's transcripts…" }, t.muted);
+                note(ui, if usage.report_error.is_some() { "" } else { tr("usage.note.reading_transcripts") }, t.muted);
                 return;
             };
             if view.params != params {
-                note(ui, "Updating…", t.muted);
+                note(ui, tr("usage.note.updating"), t.muted);
             }
             let r = &view.report;
             figures(ui, &r.total, r.sessions);
             if r.total.unpriced_requests > 0 {
-                let n = r.total.unpriced_requests;
-                let s = if n == 1 { "request is" } else { "requests are" };
-                note(ui, &format!("No price for {}: {n} {s} counted, not costed.", r.total.unpriced_models.join(", ")), t.muted);
+                let models = r.total.unpriced_models.join(", ");
+                let line = if r.total.unpriced_requests == 1 {
+                    tf("usage.note.unpriced_one", &[&models])
+                } else {
+                    tf("usage.note.unpriced_many", &[&models, &r.total.unpriced_requests.to_string()])
+                };
+                note(ui, &line, t.muted);
             }
             ui.add_space(space::XS);
             chart_card(ui, app, &r.days);
@@ -333,23 +344,21 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                 misses_card(ui, &r.misses, &r.rows, r.group_by, drilled);
             }
             ui.add_space(space::XS);
-            let mut foot = String::from(super::usage::API_NOTE);
+            let mut foot = String::from(tr("usage.api_note"));
             if let Some(v) = &view.price_version {
-                foot.push_str(&format!(" Prices checked {v}."));
+                foot.push_str(&tf("usage.note.prices_checked", &[v]));
             }
             if !view.history_scanned {
-                foot.push_str(" Still listing the transcripts on this machine.");
+                foot.push_str(tr("usage.note.still_listing"));
             } else if view.history_pending > 0 {
-                foot.push_str(&format!(" Reading the history: {} transcripts to go.", view.history_pending));
+                foot.push_str(&tf("usage.note.reading_history", &[&view.history_pending.to_string()]));
             }
             note(ui, &foot, t.muted);
-            note(ui, DEFINITIONS, t.faint);
+            note(ui, tr("usage.definitions"), t.faint);
             ui.add_space(space::XL);
         });
     });
 }
-
-const DEFINITIONS: &str = "Cache hit rate: cache reads ÷ (input + cache reads + cache writes). Cache-miss cost: what the input and cache writes cost above the cache-read price. Cache misses: a request that re-wrote more than 20k tokens after its context was not read from the cache (usually the cache expired while idle); impact = the re-write above reading. Saved by caching: reads at the input price minus the cache writes' premium. As ContextCost computes them.";
 
 fn note(ui: &mut Ui, s: &str, color: egui::Color32) {
     if !s.is_empty() {
@@ -362,12 +371,12 @@ fn header(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     ui.horizontal(|ui| {
         let (ir, _) = ui.allocate_exact_size(egui::Vec2::splat(icon::XXL), Sense::hover());
         icons::paint(ui, ir, "gauge", icon::XXL, t.blue);
-        ui.label(egui::RichText::new("Claude usage").font(semibold(text::TITLE)).color(t.fg));
+        ui.label(egui::RichText::new(tr("usage.title")).font(semibold(text::TITLE)).color(t.fg));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if widgets::button(ui, ButtonKind::Ghost, Some("x"), "Close usage", Some("Esc")).clicked() {
+            if widgets::button(ui, ButtonKind::Ghost, Some("x"), tr("usage.close"), Some("Esc")).clicked() {
                 actions.push(Action::CloseUsage);
             }
-            if app.model.usage.live && widgets::button(ui, ButtonKind::Secondary, Some("restart"), "Refresh", None).clicked() {
+            if app.model.usage.live && widgets::button(ui, ButtonKind::Secondary, Some("restart"), tr("usage.refresh"), None).clicked() {
                 app.ui.usage_page.asked = None;
             }
         });
@@ -388,7 +397,10 @@ fn toolbar(ui: &mut Ui, app: &mut CsmApp) {
         if page.range == Range::Custom {
             ui.add_space(space::SM);
             let mut enter = false;
-            for (id, buf, hint) in [("usage-from", &mut page.custom_from, "from YYYY-MM-DD"), ("usage-to", &mut page.custom_to, "to YYYY-MM-DD")] {
+            for (id, buf, hint) in [
+                ("usage-from", &mut page.custom_from, tr("usage.custom.hint_from")),
+                ("usage-to", &mut page.custom_to, tr("usage.custom.hint_to")),
+            ] {
                 let edit = egui::TextEdit::singleline(buf)
                     .id(Id::new(id))
                     .hint_text(egui::RichText::new(hint).color(t.faint))
@@ -397,7 +409,7 @@ fn toolbar(ui: &mut Ui, app: &mut CsmApp) {
                 let r = ui.add(edit);
                 enter |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             }
-            if widgets::button(ui, ButtonKind::Secondary, None, "Apply", None).clicked() || enter {
+            if widgets::button(ui, ButtonKind::Secondary, None, tr("usage.custom.apply"), None).clicked() || enter {
                 page.apply_custom();
             }
         }
@@ -406,7 +418,7 @@ fn toolbar(ui: &mut Ui, app: &mut CsmApp) {
         if let Some(e) = &page.custom_error {
             note(ui, e, t.red);
         } else if page.custom_applied.is_none() {
-            note(ui, "Type the first and last day, then Apply. Until then: the last 7 days.", t.muted);
+            note(ui, tr("usage.custom.type"), t.muted);
         }
     }
 }
@@ -419,7 +431,7 @@ fn breadcrumb(ui: &mut Ui, app: &mut CsmApp) {
     }
     let mut pop: Option<usize> = None;
     ui.horizontal(|ui| {
-        if widgets::button(ui, ButtonKind::Ghost, None, "All usage", None).clicked() {
+        if widgets::button(ui, ButtonKind::Ghost, None, tr("usage.all"), None).clicked() {
             pop = Some(0);
         }
         let n = page.drill.len();
@@ -441,71 +453,84 @@ fn breadcrumb(ui: &mut Ui, app: &mut CsmApp) {
 /// The figures row: cost, tokens, cache hit rate, cache-miss cost, saved by caching.
 fn figures(ui: &mut Ui, m: &Metrics, sessions: u64) {
     let t = Tokens::get(ui.ctx());
-    let unpriced = if m.unpriced_requests > 0 { format!(" + {} unpriced", m.unpriced_requests) } else { String::new() };
+    let unpriced = if m.unpriced_requests > 0 {
+        tf("usage.note.plus_unpriced", &[&m.unpriced_requests.to_string()])
+    } else {
+        String::new()
+    };
     let k = &m.tokens;
-    let plural = |n: u64, one: &str| match (n, one) {
-        (1, _) => format!("1 {one}"),
-        (_, "miss") => format!("{n} misses"),
-        _ => format!("{n} {one}s"),
+    let plural = |n: u64, one: &'static str, many: &'static str| -> String {
+        if n == 1 { tr(one).to_owned() } else { tf(many, &[&n.to_string()]) }
     };
     // (label, value, the line under it, the whole story on hover)
     let tiles: [(&str, String, String, String); 5] = [
         (
-            "API-equivalent cost",
+            tr("usage.fig.cost"),
             format_usd(m.cost_usd),
-            format!("{} · {}", plural(m.requests, "request"), plural(sessions, "session")),
-            format!("{} requests in {} sessions{unpriced}. {}", m.requests, sessions, super::usage::API_NOTE),
+            format!(
+                "{} · {}",
+                plural(m.requests, "usage.count.request_one", "usage.count.request_many"),
+                plural(sessions, "usage.count.session_one", "usage.count.session_many")
+            ),
+            tf("usage.fig.cost_story", &[&m.requests.to_string(), &sessions.to_string(), &unpriced, tr("usage.api_note")]),
         ),
         (
-            "Tokens",
+            tr("usage.fig.tokens"),
             format_tokens(k.total()),
-            format!("read {} · write {}", format_tokens(k.cache_read), format_tokens(k.cache_write())),
-            format!(
-                "Input {} · output {} · cache writes {} (5m) + {} (1h) · cache reads {}",
-                format_tokens(k.input),
-                format_tokens(k.output),
-                format_tokens(k.cache_write_5m),
-                format_tokens(k.cache_write_1h),
-                format_tokens(k.cache_read)
+            tf("usage.count.read_write", &[&format_tokens(k.cache_read), &format_tokens(k.cache_write())]),
+            tf(
+                "usage.fig.tokens_story",
+                &[
+                    &format_tokens(k.input),
+                    &format_tokens(k.output),
+                    &format_tokens(k.cache_write_5m),
+                    &format_tokens(k.cache_write_1h),
+                    &format_tokens(k.cache_read),
+                ],
             ),
         ),
         (
-            "Cache hit rate",
+            tr("usage.fig.hit"),
             pct(m.cache_hit_rate),
-            format!("of {} prompt tokens", format_tokens(k.prompt())),
-            format!("{} of {} prompt tokens (input + cache reads + cache writes) were read from the cache.", format_tokens(k.cache_read), format_tokens(k.prompt())),
+            tf("usage.fig.hit_detail", &[&format_tokens(k.prompt())]),
+            tf("usage.fig.hit_story", &[&format_tokens(k.cache_read), &format_tokens(k.prompt())]),
         ),
         (
-            "Cache-miss cost",
+            tr("usage.fig.miss"),
             format_usd(m.cache_miss_cost_usd),
-            format!("{} · {}", plural(m.miss_events, "miss"), format_usd(m.miss_event_cost_usd)),
             format!(
-                "Input and cache writes cost {} more than cache reads would have. {} cache misses (a re-write after the cache expired) cost {} of it.",
-                format_usd(m.cache_miss_cost_usd),
-                m.miss_events,
+                "{} · {}",
+                plural(m.miss_events, "usage.count.miss_one", "usage.count.miss_many"),
                 format_usd(m.miss_event_cost_usd)
             ),
+            tf(
+                "usage.fig.miss_story",
+                &[&format_usd(m.cache_miss_cost_usd), &m.miss_events.to_string(), &format_usd(m.miss_event_cost_usd)],
+            ),
         ),
         (
-            "Saved by caching",
+            tr("usage.fig.saved"),
             format_usd(m.net_cache_savings_usd().max(0.0)),
-            format!("{} − {} premium", format_usd(m.cache_savings_usd), format_usd(m.cache_write_premium_usd)),
-            format!(
-                "Cache reads saved {} against the input price; cache writes cost {} more than input.",
-                format_usd(m.cache_savings_usd),
-                format_usd(m.cache_write_premium_usd)
+            tf(
+                "usage.fig.saved_detail",
+                &[&format_usd(m.cache_savings_usd), &format_usd(m.cache_write_premium_usd)],
+            ),
+            tf(
+                "usage.fig.saved_story",
+                &[&format_usd(m.cache_savings_usd), &format_usd(m.cache_write_premium_usd)],
             ),
         ),
     ];
     let w = ui.available_width();
     let per_row = ((w + space::SM) / (size::USAGE_KPI_MIN_W + space::SM)).floor().clamp(1.0, tiles.len() as f32) as usize;
     let tile_w = ((w - space::SM * (per_row as f32 - 1.0)) / per_row as f32).floor();
-    for chunk in tiles.chunks(per_row) {
+    for (chunk_i, chunk) in tiles.chunks(per_row).enumerate() {
         let (row, _) = ui.allocate_exact_size(vec2(w, size::USAGE_KPI_H), Sense::hover());
         for (i, (label, value, detail, story)) in chunk.iter().enumerate() {
             let r = Rect::from_min_size(pos2(row.min.x + (tile_w + space::SM) * i as f32, row.min.y), vec2(tile_w, size::USAGE_KPI_H));
             ui.painter().rect(r, CornerRadius::same(radius::lg()), t.mantle, Stroke::new(size::HAIRLINE, t.surface0), egui::StrokeKind::Inside);
-            ui.interact(r, Id::new(("usage-figure", *label)), Sense::hover()).on_hover_text(story.as_str());
+            // The id is the tile's position, never its drawn label: a language change keeps it.
+            ui.interact(r, Id::new(("usage-figure", chunk_i, i)), Sense::hover()).on_hover_text(story.as_str());
             let inner = r.shrink2(vec2(space::MD, space::SM));
             // A child that takes no room in the page (the row already did).
             let mut tile = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::Min)));
@@ -533,7 +558,7 @@ fn chart_card(ui: &mut Ui, app: &mut CsmApp, days: &[DayRow]) {
     let metric = app.ui.usage_page.metric;
     card(ui, |ui| {
         ui.horizontal(|ui| {
-            widgets::caps(ui, if metric == Metric::Cost { "Cost per day" } else { "Tokens per day" });
+            widgets::caps(ui, if metric == Metric::Cost { tr("usage.chart.cost") } else { tr("usage.chart.tokens") });
             ui.add_space(space::LG);
             // The legend.
             for (label, color, ..) in classes(&t, &Metrics::default()) {
@@ -544,7 +569,8 @@ fn chart_card(ui: &mut Ui, app: &mut CsmApp, days: &[DayRow]) {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let sel = Some(usize::from(metric == Metric::Tokens));
-                if let Some(i) = widgets::segmented(ui, "Chart", "Chart", &["Cost", "Tokens"], sel) {
+                let options = [tr("usage.chart.cost_label"), tr("usage.chart.tokens_label")];
+                if let Some(i) = widgets::segmented(ui, "Chart", tr("usage.chart.group"), &options, sel) {
                     app.ui.usage_page.metric = if i == 0 { Metric::Cost } else { Metric::Tokens };
                 }
             });
@@ -585,8 +611,10 @@ fn chart(ui: &mut Ui, days: &[DayRow], metric: Metric) {
     let slot = plot.width() / n as f32;
     let bar_w = (slot * size::USAGE_BAR_FILL).max(size::HAIRLINE);
     let hover = resp.hover_pos().filter(|h| plot.x_range().contains(h.x)).map(|h| (((h.x - plot.min.x) / slot).floor() as usize).min(n - 1));
-    // Dates: as many as fit without touching, counted back from the last.
-    let label_w = widgets::text_width(ui, "Nov 30", theme::mono(text::MONO_SM)) + space::MD;
+    // Dates: as many as fit without touching, counted back from the last. Measured on a sample
+    // date in the language being drawn, so Chinese dates get the room they need.
+    let sample = short_day("2026-11-30");
+    let label_w = widgets::text_width(ui, &sample, theme::mono(text::MONO_SM)) + space::MD;
     let every = ((label_w / slot).ceil() as usize).max(1);
     for (i, d) in days.iter().enumerate() {
         let x0 = plot.min.x + slot * i as f32;
@@ -612,10 +640,11 @@ fn chart(ui: &mut Ui, days: &[DayRow], metric: Metric) {
         }
     }
     if days.is_empty() {
-        p.text(plot.center(), Align2::CENTER_CENTER, "No days in this range.", theme::regular(text::BODY), t.muted);
+        p.text(plot.center(), Align2::CENTER_CENTER, tr("usage.chart.empty"), theme::regular(text::BODY), t.muted);
     }
     let total: f64 = totals.iter().sum();
-    let label = format!("{} per day, {} days, {} in all", if metric == Metric::Cost { "Cost" } else { "Tokens" }, days.len(), fmt(total));
+    let metric_word = if metric == Metric::Cost { tr("usage.chart.cost_label") } else { tr("usage.chart.tokens_label") };
+    let label = tf("usage.chart.days", &[metric_word, &days.len().to_string(), &fmt(total)]);
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::WidgetType::Image, true, label.clone()));
     if let Some(d) = hover.and_then(|i| days.get(i)) {
         resp.on_hover_ui_at_pointer(|ui| day_tooltip(ui, d));
@@ -635,15 +664,24 @@ fn day_tooltip(ui: &mut Ui, d: &DayRow) {
         }
     });
     ui.label(
-        egui::RichText::new(format!("{} requests · cache hits {} · {} misses", m.requests, pct(m.cache_hit_rate), m.miss_events))
-            .font(theme::regular(text::CAPTION))
-            .color(t.muted),
+        egui::RichText::new(tf(
+            "usage.chart.day_story",
+            &[&m.requests.to_string(), &pct(m.cache_hit_rate), &m.miss_events.to_string()],
+        ))
+        .font(theme::regular(text::CAPTION))
+        .color(t.muted),
     );
 }
 
 /// The columns after the name that fit in `w`.
 fn columns(w: f32) -> Vec<(SortCol, &'static str)> {
-    let all = [(SortCol::Cost, "Cost"), (SortCol::Tokens, "Tokens"), (SortCol::HitRate, "Cache hits"), (SortCol::MissCost, "Miss cost"), (SortCol::Requests, "Requests")];
+    let all = [
+        (SortCol::Cost, tr("usage.table.col_cost")),
+        (SortCol::Tokens, tr("usage.table.col_tokens")),
+        (SortCol::HitRate, tr("usage.table.col_hit")),
+        (SortCol::MissCost, tr("usage.table.col_miss")),
+        (SortCol::Requests, tr("usage.table.col_requests")),
+    ];
     let fit = ((w - size::USAGE_KPI_MIN_W * 1.5) / size::USAGE_NUM_W).floor().max(1.0) as usize;
     all.into_iter().take(fit).collect()
 }
@@ -651,7 +689,7 @@ fn columns(w: f32) -> Vec<(SortCol, &'static str)> {
 fn cell(m: &Metrics, col: SortCol) -> String {
     match col {
         SortCol::Name => String::new(),
-        SortCol::Cost if m.unpriced_requests > 0 && m.cost_usd <= 0.0 => "unpriced".to_owned(),
+        SortCol::Cost if m.unpriced_requests > 0 && m.cost_usd <= 0.0 => tr("usage.table.unpriced").to_owned(),
         SortCol::Cost => format_usd(m.cost_usd),
         SortCol::Tokens => format_tokens(m.tokens.total()),
         SortCol::HitRate => pct(m.cache_hit_rate),
@@ -662,17 +700,17 @@ fn cell(m: &Metrics, col: SortCol) -> String {
 
 fn group_label(g: GroupBy) -> &'static str {
     match g {
-        GroupBy::Session => "Sessions",
-        GroupBy::Project => "Projects",
-        GroupBy::Model => "Models",
-        GroupBy::Day => "Days",
+        GroupBy::Session => tr("usage.group.sessions"),
+        GroupBy::Project => tr("usage.group.projects"),
+        GroupBy::Model => tr("usage.group.models"),
+        GroupBy::Day => tr("usage.group.days"),
     }
 }
 
 /// The second line of a row: where it ran and on what.
 fn row_detail(by: GroupBy, r: &GroupRow) -> String {
     let models = || r.models.iter().take(3).map(|m| model_label(m)).collect::<Vec<_>>().join(", ");
-    let sessions = if r.sessions == 1 { "1 session".to_owned() } else { format!("{} sessions", r.sessions) };
+    let sessions = if r.sessions == 1 { tr("usage.count.session_one").to_owned() } else { tf("usage.count.session_many", &[&r.sessions.to_string()]) };
     match by {
         GroupBy::Session => {
             // A conversation CSM didn't run is already labelled with its project.
@@ -680,7 +718,7 @@ fn row_detail(by: GroupBy, r: &GroupRow) -> String {
             [project, models()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
         }
         GroupBy::Project | GroupBy::Day => format!("{sessions} · {}", models()),
-        GroupBy::Model => format!("{sessions} · {} requests", r.metrics.requests),
+        GroupBy::Model => tf("usage.table.detail_requests", &[&sessions, &r.metrics.requests.to_string()]),
     }
 }
 
@@ -688,7 +726,7 @@ fn row_label(by: GroupBy, r: &GroupRow) -> String {
     match by {
         GroupBy::Day => short_day(&r.label),
         GroupBy::Model => model_label(&r.label),
-        _ if r.label.is_empty() => "(unknown)".to_owned(),
+        _ if r.label.is_empty() => tr("usage.unknown").to_owned(),
         _ => r.label.clone(),
     }
 }
@@ -707,10 +745,10 @@ fn table_card(ui: &mut Ui, app: &mut CsmApp, rows: &[GroupRow], truncated: bool)
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let hint = match by {
-                    GroupBy::Session => "Click a session for its models and days",
-                    GroupBy::Model => "Click a model to narrow to it",
-                    GroupBy::Project => "Click a project for its sessions",
-                    GroupBy::Day => "Click a day to see just that day",
+                    GroupBy::Session => tr("usage.hint.session"),
+                    GroupBy::Model => tr("usage.hint.model"),
+                    GroupBy::Project => tr("usage.hint.project"),
+                    GroupBy::Day => tr("usage.hint.day"),
                 };
                 ui.label(egui::RichText::new(hint).font(theme::regular(text::CAPTION)).color(t.faint));
             });
@@ -721,10 +759,10 @@ fn table_card(ui: &mut Ui, app: &mut CsmApp, rows: &[GroupRow], truncated: bool)
         // The header: click to sort (again to flip).
         let (head, _) = ui.allocate_exact_size(vec2(w, size::CONTROL_SM), Sense::hover());
         let name_label = match by {
-            GroupBy::Session => "Session",
-            GroupBy::Project => "Project",
-            GroupBy::Model => "Model",
-            GroupBy::Day => "Day",
+            GroupBy::Session => tr("usage.table.name_session"),
+            GroupBy::Project => tr("usage.table.name_project"),
+            GroupBy::Model => tr("usage.table.name_model"),
+            GroupBy::Day => tr("usage.table.name_day"),
         };
         let mut heads: Vec<(SortCol, &str, Rect, Align2)> =
             vec![(SortCol::Name, name_label, Rect::from_min_max(head.min, pos2(head.min.x + num_x(0), head.max.y)), Align2::LEFT_CENTER)];
@@ -733,7 +771,8 @@ fn table_card(ui: &mut Ui, app: &mut CsmApp, rows: &[GroupRow], truncated: bool)
             heads.push((*c, h, r, Align2::RIGHT_CENTER));
         }
         for (c, h, r, align) in heads {
-            let resp = ui.interact(r, Id::new(("usage-sort", h)), Sense::click());
+            // The id is the column, not the header text: switching language keeps the sort target.
+            let resp = ui.interact(r, Id::new(("usage-sort", c)), Sense::click());
             let on = page.sort.0 == c;
             let arrow = if on { if page.sort.1 { " ↑" } else { " ↓" } } else { "" };
             let pos = if align == Align2::RIGHT_CENTER { pos2(r.max.x - space::SM, r.center().y) } else { pos2(r.min.x + space::SM, r.center().y) };
@@ -748,7 +787,7 @@ fn table_card(ui: &mut Ui, app: &mut CsmApp, rows: &[GroupRow], truncated: bool)
         ui.painter().hline(head.x_range(), head.max.y, Stroke::new(size::HAIRLINE, t.surface0));
         if rows.is_empty() {
             ui.add_space(space::SM);
-            ui.label(egui::RichText::new("No Claude requests in this range.").font(theme::regular(text::BODY)).color(t.muted));
+            ui.label(egui::RichText::new(tr("usage.table.empty")).font(theme::regular(text::BODY)).color(t.muted));
             return;
         }
         let max_cost = rows.iter().map(|r| r.metrics.cost_usd).fold(0.0, f64::max);
@@ -795,7 +834,7 @@ fn table_card(ui: &mut Ui, app: &mut CsmApp, rows: &[GroupRow], truncated: bool)
         }
         if truncated {
             ui.add_space(space::XS);
-            ui.label(egui::RichText::new("Only the costliest 500 are listed.").font(theme::regular(text::CAPTION)).color(t.muted));
+            ui.label(egui::RichText::new(tr("usage.table.truncated")).font(theme::regular(text::CAPTION)).color(t.muted));
         }
         if let Some(r) = picked {
             app.ui.usage_page.drill_into(by, &r);
@@ -806,9 +845,15 @@ fn table_card(ui: &mut Ui, app: &mut CsmApp, rows: &[GroupRow], truncated: bool)
 fn misses_card(ui: &mut Ui, misses: &[MissEvent], rows: &[GroupRow], by: GroupBy, drilled: Option<(String, String)>) {
     let t = Tokens::get(ui.ctx());
     card(ui, |ui| {
-        widgets::caps(ui, "Cache misses · largest re-writes");
+        widgets::caps(ui, tr("usage.misses.caption"));
         egui::Grid::new("usage-misses").num_columns(5).spacing(vec2(space::XL, space::XS)).show(ui, |ui| {
-            for h in ["Session", "Model", "Re-written", "Idle before", "Impact"] {
+            for h in [
+                tr("usage.misses.header_session"),
+                tr("usage.misses.header_model"),
+                tr("usage.misses.header_rewritten"),
+                tr("usage.misses.header_idle"),
+                tr("usage.misses.header_impact"),
+            ] {
                 ui.label(egui::RichText::new(h.to_uppercase()).font(semibold(text::CAPS)).color(t.muted));
             }
             ui.end_row();
@@ -821,7 +866,7 @@ fn misses_card(ui: &mut Ui, misses: &[MissEvent], rows: &[GroupRow], by: GroupBy
                     let short: String = m.session_key.chars().take(8).collect();
                     if m.project.is_empty() { short } else { format!("{} · {short}", m.project) }
                 });
-                let name = if m.subagent { format!("{name} (subagent)") } else { name };
+                let name = if m.subagent { tf("usage.subagent", &[&name]) } else { name };
                 ui.label(egui::RichText::new(name).font(theme::regular(text::SMALL)).color(t.fg));
                 ui.label(egui::RichText::new(model_label(&m.model)).font(theme::mono(text::MONO_SM)).color(t.fg2));
                 ui.label(egui::RichText::new(format_tokens(m.cache_write)).font(theme::mono(text::MONO_SM)).color(t.fg2));
