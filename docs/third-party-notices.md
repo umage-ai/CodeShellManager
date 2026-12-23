@@ -37,6 +37,7 @@ Notable components:
 | `conpty.dll`, `OpenConsole.exe` (Windows) | MIT ([microsoft/terminal](https://github.com/microsoft/terminal)) | Microsoft's ConPTY package `Microsoft.Windows.Console.ConPTY` from nuget.org, Microsoft-signed; fetched at build time by `scripts/get-conpty.ps1`, never committed |
 | JetBrains Mono (terminal font) | SIL OFL 1.1 | `crates/csm-ui/assets/fonts/OFL-JetBrainsMono.txt` |
 | Figtree (UI font) | SIL OFL 1.1 | `crates/csm-ui/assets/fonts/OFL-Figtree.txt` |
+| Noto Sans SC (the UI's CJK fallback) | SIL OFL 1.1 | the unmodified `NotoSansSC-Regular.otf` (SubsetOTF/SC, version 2.004) from [notofonts/noto-cjk](https://github.com/notofonts/noto-cjk) `Sans2.004`, with `crates/csm-ui/assets/fonts/OFL-NotoSansSC.txt` beside it |
 | W95FA (the Windows 98 sample theme's UI font, `samples/addons/theme-fun/fonts`) | SIL OFL 1.1 | by Alina Sava, published by [FontsArena](https://fontsarena.com/w95fa-by-alina-sava/) for free personal and commercial use; the unmodified `W95FA.otf` from the author's download, with `OFL-W95FA.txt` beside it (no copyright string or Reserved Font Name is declared) |
 | Varela Round (the Blossom sample theme's UI font, same folder) | SIL OFL 1.1 | The Varela Round Project Authors; `OFL-VarelaRound.txt` beside it, unmodified |
 | The umage.ai logo | © umage.ai | shown on the About page; not covered by the MIT licence |

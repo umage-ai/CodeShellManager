@@ -1043,6 +1043,10 @@ pub mod timing {
 pub static FIGTREE: &[u8] = include_bytes!("../assets/fonts/Figtree-Variable.ttf");
 const FIGTREE_FACES: [(&str, f32); 3] = [("Figtree", 400.0), ("Figtree-Medium", 500.0), ("Figtree-SemiBold", 600.0)];
 
+/// Noto Sans SC Regular (SubsetOTF/SC, SIL OFL 1.1): the CJK fallback. Figtree and egui's own
+/// fonts have no ideographs, so Chinese text would draw as tofu without it.
+pub static NOTO_SANS_SC: &[u8] = include_bytes!("../assets/fonts/NotoSansSC-Regular.otf");
+
 pub fn medium_family() -> FontFamily {
     FontFamily::Name("medium".into())
 }
@@ -1080,7 +1084,8 @@ fn installed_font_id() -> egui::Id {
 }
 
 /// Figtree (three weights) and JetBrains Mono, with egui's default fonts behind them for
-/// symbols Figtree lacks.
+/// symbols Figtree lacks, and Noto Sans SC at the very end for the CJK characters none of
+/// the others has.
 pub fn install_fonts(ctx: &egui::Context) {
     install_ui_font(ctx, &UiFont::Default, 100);
 }
@@ -1095,6 +1100,7 @@ fn install_ui_font(ctx: &egui::Context, ui_font: &UiFont, scale_percent: u16) {
         fonts.font_data.insert(name.to_owned(), Arc::new(FontData::from_static(FIGTREE).tweak(tweak)));
     }
     fonts.font_data.insert("JetBrainsMono".to_owned(), Arc::new(FontData::from_static(crate::terminal::fonts::JETBRAINS_MONO)));
+    fonts.font_data.insert("NotoSansSC".to_owned(), Arc::new(FontData::from_static(NOTO_SANS_SC)));
     let defaults_prop = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
     let defaults_mono = fonts.families.get(&FontFamily::Monospace).cloned().unwrap_or_default();
     let with = |first: &[&str], rest: &[String]| -> Vec<String> { first.iter().map(|s| (*s).to_owned()).chain(rest.iter().cloned()).collect() };
@@ -1121,10 +1127,20 @@ fn install_ui_font(ctx: &egui::Context, ui_font: &UiFont, scale_percent: u16) {
         v
     };
     let (regular_f, medium_f, semibold_f) = (last_resort(regular_f), last_resort(medium_f), last_resort(semibold_f));
+    // Noto Sans SC after everything above, JetBrains Mono included: it catches only what none of
+    // them has (the CJK ideographs and full-width punctuation), so symbols and key caps keep
+    // resolving through exactly the same fonts, in the same order, as before it was added.
+    let cjk_last = |mut v: Vec<String>| {
+        if !v.iter().any(|f| f == "NotoSansSC") {
+            v.push("NotoSansSC".to_owned());
+        }
+        v
+    };
+    let (regular_f, medium_f, semibold_f) = (cjk_last(regular_f), cjk_last(medium_f), cjk_last(semibold_f));
     fonts.families.insert(FontFamily::Proportional, regular_f);
     fonts.families.insert(medium_family(), medium_f);
     fonts.families.insert(semibold_family(), semibold_f);
-    fonts.families.insert(FontFamily::Monospace, with(&["JetBrainsMono"], &defaults_mono));
+    fonts.families.insert(FontFamily::Monospace, cjk_last(with(&["JetBrainsMono"], &defaults_mono)));
     ctx.set_fonts(fonts);
     ctx.data_mut(|d| d.insert_temp(installed_font_id(), InstalledFont(ui_font.clone(), scale_percent)));
 }
