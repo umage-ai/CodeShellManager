@@ -10,6 +10,7 @@ use csm_core::keymap::Keymap;
 use csm_core::session_sort::SortField;
 
 use crate::app::{Action, ConfirmState, CsmApp, Menu, consume_exact};
+use crate::i18n::{tf, tr};
 use crate::icons;
 use crate::menu_nav::{self, Keys, Nav, Row};
 use crate::focus::Dir;
@@ -22,9 +23,12 @@ use crate::widgets;
 /// backup) is not offered there. Submenus that are only local (Open with) go with their parent.
 pub fn hidden_in_remote(entry: &Entry) -> bool {
     // "Open a shell here" starts a shell in this laptop's view of a folder: a laptop-only item (the
-    // office's shells are the sessions the window already shows).
-    if let Entry::Item { label, .. } = entry
-        && label == "Open a shell here"
+    // office's shells are the sessions the window already shows). It is told apart by its tool call
+    // (a `session_new` with a command and no `after`, which the worktree items carry), not by its
+    // label, which is translated.
+    if let Entry::Item { action: Action::Tool("session_new", params), .. } = entry
+        && params.get("after").is_none()
+        && params.get("command").and_then(serde_json::Value::as_str) == Some(shell_here().command.as_str())
     {
         return true;
     }
@@ -35,10 +39,20 @@ pub fn hidden_in_remote(entry: &Entry) -> bool {
             Action::OpenWithEditor => true,
             _ => false,
         },
-        Entry::Sub { label, .. } => label.eq_ignore_ascii_case("Open with"),
+        Entry::Sub { id, .. } => *id == OPEN_WITH_ID,
         Entry::Head(_) | Entry::Sep | Entry::Off { .. } => false,
     }
 }
+
+/// Stable id of the Open with submenu (`hidden_in_remote` hides it in a remote window).
+pub const OPEN_WITH_ID: &str = "open-with";
+
+/// Stable id of the sibling-worktree submenu (`ask_worktrees` reads its worktrees once, when it
+/// opens).
+pub const SIBLING_WORKTREE_ID: &str = "sibling-worktree";
+
+/// Stable id of the demo engine's status submenu (`with_demo` drops it elsewhere).
+const DEMO_STATUS_ID: &str = "demo-status";
 
 #[derive(Debug, Clone)]
 pub enum Entry {
@@ -53,6 +67,9 @@ pub enum Entry {
     },
     Sub {
         icon: &'static str,
+        /// Stable identity of the submenu, independent of its label: the open submenu is remembered
+        /// and compared by this, so a translated label never changes which submenu opens.
+        id: &'static str,
         label: String,
         items: Vec<Entry>,
     },
@@ -99,17 +116,17 @@ pub fn open_with(s: &crate::model::SessionView) -> Entry {
         .map(|o| Entry::ItemTip {
             icon: "braces",
             label: o.label.clone(),
-            hint: Some(if o.is_default { format!("default · {}", o.program) } else { o.program.clone() }),
+            hint: Some(if o.is_default { tf("menu.open_with_default", &[&o.program]) } else { o.program.clone() }),
             tip: o.command.clone(),
             action: tool("open_with", json!({"session_id": s.id, "entry": o.entry_id})),
         })
         .collect();
     if items.is_empty() {
-        items.push(item("search", "No editors yet: detect installed…", tool("open_with_detect", json!({}))));
+        items.push(item("search", tr("menu.no_editors"), tool("open_with_detect", json!({}))));
     }
     items.push(Entry::Sep);
-    items.push(item("pencil", "Edit…", Action::OpenWithEditor));
-    Entry::Sub { icon: "braces", label: "Open with".into(), items }
+    items.push(item("pencil", tr("menu.open_with_edit"), Action::OpenWithEditor));
+    Entry::Sub { icon: "braces", id: OPEN_WITH_ID, label: tr("menu.open_with").into(), items }
 }
 
 /// Label of the sibling-worktree submenu (row and pane menus).
@@ -128,9 +145,9 @@ fn reconnect_entries(s: &crate::model::SessionView, sid: &serde_json::Value) -> 
     if s.kind != crate::model::Kind::Ssh || s.status == Status::Asleep {
         return Vec::new();
     }
-    let mut v = vec![hinted("restart", "Reconnect now", "a fresh connection", tool("session_reconnect", sid.clone()))];
+    let mut v = vec![hinted("restart", tr("menu.reconnect_now"), tr("menu.reconnect_hint"), tool("session_reconnect", sid.clone()))];
     if s.reconnect.is_some() {
-        v.push(item("x", "Stop retrying", tool("session_reconnect_stop", sid.clone())));
+        v.push(item("x", tr("menu.stop_retrying"), tool("session_reconnect_stop", sid.clone())));
     }
     v
 }
@@ -151,7 +168,7 @@ fn worktree_entries(model: &UiModel, s: &crate::model::SessionView) -> Vec<Entry
     }
     let list = model.git.get(&s.id).and_then(|d| d.worktrees.as_ref());
     let items = match list {
-        None => vec![Entry::Head("Reading worktrees…".into())],
+        None => vec![Entry::Head(tr("menu.reading_worktrees").into())],
         Some(list) => {
             let free: Vec<Entry> = list
                 .iter()
@@ -164,10 +181,13 @@ fn worktree_entries(model: &UiModel, s: &crate::model::SessionView) -> Vec<Entry
                     action: tool("session_new", w.open.clone()),
                 })
                 .collect();
-            if free.is_empty() { vec![Entry::Head("No other worktree without a session".into())] } else { free }
+            if free.is_empty() { vec![Entry::Head(tr("menu.no_free_worktree").into())] } else { free }
         }
     };
-    vec![Entry::Sub { icon: "fork", label: SIBLING_WORKTREE.into(), items }, item("plus", NEW_WORKTREE, Action::NewWorktree(s.id.clone()))]
+    vec![
+        Entry::Sub { icon: "fork", id: SIBLING_WORKTREE_ID, label: tr("menu.sibling_worktree").into(), items },
+        item("plus", tr("menu.new_worktree"), Action::NewWorktree(s.id.clone())),
+    ]
 }
 
 /// The Claude slash commands the person configured (`ClaudeCommands`, as `settings_get` last
@@ -204,7 +224,7 @@ pub fn claude_commands_entry(s: &crate::model::SessionView, presets: &[csm_core:
             action: tool("session_send_command", json!({"session_id": s.id, "command": c.command, "force": true})),
         })
         .collect();
-    Some(Entry::Sub { icon: "send", label: "Claude commands".into(), items })
+    Some(Entry::Sub { icon: "send", id: "claude-commands", label: tr("menu.claude_commands").into(), items })
 }
 
 /// "Copy last reply" and "Copy reply…" on a Claude pane: Claude's replies from its transcript
@@ -215,8 +235,8 @@ fn claude_copy_entries(s: &crate::model::SessionView, keys: &Keymap) -> Vec<Entr
         return Vec::new();
     }
     vec![
-        hinted("copy", "Copy last reply", &chord_hint(keys, "claude_reply_get"), Action::CopyClaude("claude_reply_get", json!({"session_id": s.id}))),
-        item("copy", "Copy reply…", Action::OpenClaudeReplies(s.id.clone())),
+        hinted("copy", tr("menu.copy_last_reply"), &chord_hint(keys, "claude_reply_get"), Action::CopyClaude("claude_reply_get", json!({"session_id": s.id}))),
+        item("copy", tr("menu.copy_reply"), Action::OpenClaudeReplies(s.id.clone())),
     ]
 }
 
@@ -235,10 +255,10 @@ fn short(text: &str, max: usize) -> String {
 /// as entries of their own. Each copies through `claude_reply_get` / `claude_code_block_get` by
 /// the reply's id, so a reply written meanwhile doesn't shift what is copied.
 pub fn claude_replies_menu(state: Option<&crate::app::ClaudeReplies>, session: &str) -> Vec<Entry> {
-    let mut v = vec![Entry::Head("Copy Claude's reply".into())];
+    let mut v = vec![Entry::Head(tr("menu.copy_replies_head").into())];
     let rows = match state.filter(|r| r.session == session).map(|r| &r.rows) {
         None | Some(None) => {
-            v.push(Entry::Head("Reading replies…".into()));
+            v.push(Entry::Head(tr("menu.reading_replies").into()));
             return v;
         }
         Some(Some(Err(e))) => {
@@ -248,7 +268,7 @@ pub fn claude_replies_menu(state: Option<&crate::app::ClaudeReplies>, session: &
         Some(Some(Ok(rows))) => rows,
     };
     if rows.is_empty() {
-        v.push(Entry::Head("Claude has not replied yet".into()));
+        v.push(Entry::Head(tr("menu.no_replies").into()));
         return v;
     }
     for (i, r) in rows.iter().enumerate() {
@@ -257,13 +277,13 @@ pub fn claude_replies_menu(state: Option<&crate::app::ClaudeReplies>, session: &
         }
         let id = r["id"].as_str().unwrap_or_default();
         let lines = r["lines"].as_u64().unwrap_or(0);
-        let lines = if lines == 1 { "1 line".to_string() } else { format!("{lines} lines") };
+        let lines = if lines == 1 { tr("menu.line_one").to_string() } else { tf("menu.lines", &[&lines.to_string()]) };
         let preview = r["preview"].as_str().unwrap_or_default();
-        let label = if preview.is_empty() { "(no text)".to_string() } else { short(preview, PICK_PREVIEW) };
+        let label = if preview.is_empty() { tr("menu.no_text").to_string() } else { short(preview, PICK_PREVIEW) };
         v.push(Entry::Item {
             icon: "copy",
             label,
-            hint: Some(if i == 0 { format!("latest · {lines}") } else { lines }),
+            hint: Some(if i == 0 { tf("menu.latest", &[&lines]) } else { lines }),
             danger: false,
             action: Action::CopyClaude("claude_reply_get", json!({"session_id": session, "reply_id": id})),
         });
@@ -273,7 +293,7 @@ pub fn claude_replies_menu(state: Option<&crate::app::ClaudeReplies>, session: &
             let preview = b["preview"].as_str().unwrap_or_default();
             v.push(item(
                 "braces",
-                format!("Copy code block {}: {lang}{}", k + 1, short(preview, PICK_PREVIEW / 2)),
+                tf("menu.copy_code_block", &[&(k + 1).to_string(), &format!("{lang}{}", short(preview, PICK_PREVIEW / 2))]),
                 Action::CopyClaude("claude_code_block_get", json!({"session_id": session, "reply_id": id, "block_index": k})),
             ));
         }
@@ -281,15 +301,14 @@ pub fn claude_replies_menu(state: Option<&crate::app::ClaudeReplies>, session: &
     v
 }
 
-const DEMO_STATUS: &str = "Demo: set status";
-
 fn demo_status(session: &str) -> Entry {
     Entry::Sub {
         icon: "sliders",
-        label: DEMO_STATUS.into(),
+        id: DEMO_STATUS_ID,
+        label: tr("menu.demo_status").into(),
         items: Status::ALL
             .iter()
-            .map(|s| item("blank", s.label(), tool("demo_set_status", json!({"session_id": session, "status": s.id()}))))
+            .map(|s| item("blank", s.title(), tool("demo_set_status", json!({"session_id": session, "status": s.id()}))))
             .collect(),
     }
 }
@@ -324,39 +343,39 @@ pub fn pane_menu(model: &UiModel, id: &str, keys: &Keymap) -> Vec<Entry> {
     let scope = model.pane_scope().key();
     let insp = |tab: &str| tool("inspector_show", json!({"tab": tab}));
     let mut v = vec![
-        Entry::Head("Panels".into()),
-        hinted("note", "Notes", &chord_hint(keys, "ui.inspector_notes"), insp("notes")),
-        hinted("play", "Runs", &format!("{} runs default", chord_hint(keys, "run_start")), insp("runs")),
-        item("branch", "Git", insp("git")),
+        Entry::Head(tr("menu.head_panels").into()),
+        hinted("note", tr("inspector.tab.notes"), &chord_hint(keys, "ui.inspector_notes"), insp("notes")),
+        hinted("play", tr("inspector.tab.runs"), &tf("menu.runs_default", &[&chord_hint(keys, "run_start")]), insp("runs")),
+        item("branch", tr("inspector.tab.git"), insp("git")),
         Entry::Sep,
     ];
     // An SSH (or NEXUS) session's folder is on another machine: nothing here can open it, so
     // only its path is offered.
     if is_local(s) {
         v.extend([
-            item("folder", "Open folder", tool("open_folder", sid.clone())),
+            item("folder", tr("menu.open_folder"), tool("open_folder", sid.clone())),
             open_with(s),
-            hinted("terminal", "Open a shell here", &shell.hint, tool("session_new", json!({"folder": s.folder, "command": shell.command.as_str(), "group": s.group}))),
-            item("copy", "Copy path", Action::CopyText(s.folder.clone())),
+            hinted("terminal", tr("menu.open_shell_here"), &shell.hint, tool("session_new", json!({"folder": s.folder, "command": shell.command.as_str(), "group": s.group}))),
+            item("copy", tr("menu.copy_path"), Action::CopyText(s.folder.clone())),
         ]);
     } else {
-        v.push(item("copy", "Copy remote path", Action::CopyText(s.folder.clone())));
+        v.push(item("copy", tr("menu.copy_remote_path"), Action::CopyText(s.folder.clone())));
     }
     v.extend(claude_copy_entries(s, keys));
     v.extend(worktree_entries(model, s));
     v.extend([
         Entry::Sep,
-        Entry::Head("Session".into()),
-        hinted("pencil", "Edit session…", "folder, command", Action::EditSession(id.to_string())),
-        hinted("tag", "Rename", &chord_hint(keys, "session_rename"), Action::StartRename(id.to_string())),
-        hinted("copy", "Duplicate", &chord_hint(keys, "session_duplicate"), tool("session_duplicate", sid.clone())),
-        hinted("restart", "Restart", &chord_hint(keys, "session_restart"), tool("session_restart", sid.clone())),
-        hinted("moon", "Sleep", "keeps it in the sidebar", tool("session_sleep", sid.clone())),
+        Entry::Head(tr("menu.head_session").into()),
+        hinted("pencil", tr("menu.edit_session"), tr("menu.folder_command_hint"), Action::EditSession(id.to_string())),
+        hinted("tag", tr("menu.rename"), &chord_hint(keys, "session_rename"), Action::StartRename(id.to_string())),
+        hinted("copy", tr("menu.duplicate"), &chord_hint(keys, "session_duplicate"), tool("session_duplicate", sid.clone())),
+        hinted("restart", tr("menu.restart"), &chord_hint(keys, "session_restart"), tool("session_restart", sid.clone())),
+        hinted("moon", tr("menu.sleep"), tr("menu.keeps_in_sidebar"), tool("session_sleep", sid.clone())),
         demo_status(id),
     ]);
     v.extend(reconnect_entries(s, &sid));
     if s.accent_overridden {
-        v.push(item("palette", "Reset accent colour", tool("session_accent_reset", sid.clone())));
+        v.push(item("palette", tr("menu.reset_accent"), tool("session_accent_reset", sid.clone())));
     }
     // The window bar's actions, and the header controls a narrow pane leaves out.
     let lay = model.layout(&model.pane_scope());
@@ -367,43 +386,44 @@ pub fn pane_menu(model: &UiModel, id: &str, keys: &Keymap) -> Vec<Entry> {
     let torn = lay.torn.iter().any(|t| t == id);
     v.push(Entry::Sep);
     if !torn {
-        v.push(item("min", "Minimize", tool("pane_minimize", pane.clone())));
+        v.push(item("min", tr("menu.minimize"), tool("pane_minimize", pane.clone())));
         if maxed {
-            v.push(item("unmax", "Restore", tool("pane_restore", pane.clone())));
+            v.push(item("unmax", tr("menu.restore"), tool("pane_restore", pane.clone())));
         } else if lay.mode != crate::model::LayoutMode::Focus {
-            v.push(item("max", "Maximize", tool("pane_maximize", pane.clone())));
+            v.push(item("max", tr("menu.maximize"), tool("pane_maximize", pane.clone())));
         }
     }
     if torn || lay.floats.iter().any(|f| f.session == id) {
-        v.push(item("dock", "Dock", tool("pane_dock", pane.clone())));
+        v.push(item("dock", tr("menu.dock"), tool("pane_dock", pane.clone())));
     } else {
-        v.push(item("float", "Float in this window", tool("pane_float", pane.clone())));
+        v.push(item("float", tr("menu.float"), tool("pane_float", pane.clone())));
     }
     if !torn {
-        v.push(item("tear", "Move to a new window", tool("pane_tear_off", pane.clone())));
+        v.push(item("tear", tr("menu.move_to_new_window"), tool("pane_tear_off", pane.clone())));
     }
     if let Some(run) = s.default_run() {
         if run.state == crate::model::RunState::Running {
-            v.push(hinted("monitor", format!("Running: show {}", run.label), &chord_hint(keys, "run_start"), tool("run_start", sid.clone())));
-            v.push(hinted("stop", format!("Stop {}", run.label), &chord_hint(keys, "run_stop"), tool("run_stop", sid.clone())));
-            v.push(hinted("restart", format!("Restart {}…", run.label), &chord_hint(keys, "run_restart"), tool("run_restart", sid.clone())));
+            v.push(hinted("monitor", tf("menu.show_run", &[&run.label]), &chord_hint(keys, "run_start"), tool("run_start", sid.clone())));
+            v.push(hinted("stop", tf("menu.stop_run", &[&run.label]), &chord_hint(keys, "run_stop"), tool("run_stop", sid.clone())));
+            v.push(hinted("restart", tf("menu.restart_run", &[&run.label]), &chord_hint(keys, "run_restart"), tool("run_restart", sid.clone())));
         } else {
-            v.push(hinted("play", format!("Run {}", run.label), &chord_hint(keys, "run_start"), tool("run_start", sid.clone())));
+            v.push(hinted("play", tf("menu.run", &[&run.label]), &chord_hint(keys, "run_start"), tool("run_start", sid.clone())));
         }
     }
     v.push(Entry::Sep);
-    v.push(Entry::Item { icon: "x", label: "Close".into(), hint: Some(chord_hint(keys, "session_close")), danger: true, action: Action::CloseSession(id.to_string()) });
+    v.push(Entry::Item { icon: "x", label: tr("menu.close").into(), hint: Some(chord_hint(keys, "session_close")), danger: true, action: Action::CloseSession(id.to_string()) });
     v
 }
 
-/// `CloseButtonSleeps` on: the close shortcut sleeps, so its hint moves from Close to Sleep.
+/// `CloseButtonSleeps` on: the close shortcut sleeps, so its hint moves from Close to Sleep. Both
+/// rows are found by what they do (their action), not by their label, which is translated.
 pub fn close_shortcut_sleeps(entries: &mut [Entry], keys: &Keymap) {
     let chord = chord_hint(keys, "session_close");
     for e in entries {
-        if let Entry::Item { label, hint, .. } = e {
-            match label.as_str() {
-                "Close" => *hint = None,
-                "Sleep" => *hint = Some(chord.clone()),
+        if let Entry::Item { hint, action, .. } = e {
+            match action {
+                Action::CloseSession(_) => *hint = None,
+                Action::Tool("session_sleep", _) => *hint = Some(chord.clone()),
                 _ => {}
             }
         }
@@ -427,39 +447,39 @@ pub fn row_menu(model: &UiModel, id: &str, targets: &[String], keys: &Keymap) ->
         })
         .collect();
     groups.push(Entry::Sep);
-    groups.push(item("plus", "New group…", Action::NewGroupPrompt));
+    groups.push(item("plus", tr("menu.new_group"), Action::NewGroupPrompt));
     let mut v = vec![
         Entry::Head(s.name.clone()),
-        item("focus", if s.status.is_live() { "Focus" } else { "Wake and focus" }, tool("session_focus", sid.clone())),
-        hinted("tag", "Rename", &chord_hint(keys, "session_rename"), Action::StartRename(id.to_string())),
-        item("pencil", "Edit session…", Action::EditSession(id.to_string())),
-        Entry::Sub { icon: "layers", label: "Move to group".into(), items: groups },
-        hinted("copy", "Duplicate session", &chord_hint(keys, "session_duplicate"), tool("session_duplicate", sid.clone())),
+        item("focus", if s.status.is_live() { tr("menu.focus") } else { tr("menu.wake_and_focus") }, tool("session_focus", sid.clone())),
+        hinted("tag", tr("menu.rename"), &chord_hint(keys, "session_rename"), Action::StartRename(id.to_string())),
+        item("pencil", tr("menu.edit_session"), Action::EditSession(id.to_string())),
+        Entry::Sub { icon: "layers", id: "move-group", label: tr("menu.move_to_group").into(), items: groups },
+        hinted("copy", tr("menu.duplicate_session"), &chord_hint(keys, "session_duplicate"), tool("session_duplicate", sid.clone())),
     ];
     if is_local(s) {
         // After "Move to group", as before; an SSH session's folder is on another machine.
         let at = v.len() - 1;
         v.insert(at, open_with(s));
-        v.insert(at, item("folder", "Open folder", tool("open_folder", sid.clone())));
+        v.insert(at, item("folder", tr("menu.open_folder"), tool("open_folder", sid.clone())));
     }
     v.extend(worktree_entries(model, s));
     v.push(Entry::Sep);
     if s.is_claude() && s.status.is_live() {
-        v.push(hinted("eraser", "Clear status", "stuck after a crash?", tool("session_status_clear", sid.clone())));
+        v.push(hinted("eraser", tr("menu.clear_status"), tr("menu.status_hint_crash"), tool("session_status_clear", sid.clone())));
     }
     if s.accent_overridden {
-        v.push(hinted("palette", "Reset accent colour", "set by the program", tool("session_accent_reset", sid.clone())));
+        v.push(hinted("palette", tr("menu.reset_accent"), tr("menu.status_hint_program"), tool("session_accent_reset", sid.clone())));
     }
     v.push(demo_status(id));
     v.push(Entry::Sep);
-    v.push(item("restart", "Restart", tool("session_restart", sid.clone())));
+    v.push(item("restart", tr("menu.restart"), tool("session_restart", sid.clone())));
     v.extend(reconnect_entries(s, &sid));
     if s.status.is_live() {
-        v.push(item("moon", "Sleep", tool("session_sleep", sid.clone())));
+        v.push(item("moon", tr("menu.sleep"), tool("session_sleep", sid.clone())));
     } else {
-        v.push(item("power", "Wake", tool("session_wake", sid.clone())));
+        v.push(item("power", tr("menu.wake"), tool("session_wake", sid.clone())));
     }
-    v.push(Entry::Item { icon: "x", label: "Close".into(), hint: None, danger: true, action: Action::CloseSession(id.to_string()) });
+    v.push(Entry::Item { icon: "x", label: tr("menu.close").into(), hint: None, danger: true, action: Action::CloseSession(id.to_string()) });
     v
 }
 
@@ -481,61 +501,58 @@ pub fn bulk_menu(model: &UiModel, targets: &[String]) -> Vec<Entry> {
         })
         .collect();
     groups.push(Entry::Sep);
-    groups.push(item("blank", "Ungrouped", tool("session_move_many", json!({"session_ids": ids, "group_id": null}))));
+    groups.push(item("blank", tr("menu.ungrouped"), tool("session_move_many", json!({"session_ids": ids, "group_id": null}))));
     let mut v = vec![
-        Entry::Head(format!("{n} sessions selected")),
-        Entry::Sub { icon: "layers", label: format!("Move to group ({n})"), items: groups },
+        Entry::Head(tf("menu.session_selected", &[&n.to_string()])),
+        Entry::Sub { icon: "layers", id: "move-group", label: tf("menu.move_to_group_n", &[&n.to_string()]), items: groups },
         Entry::Sep,
     ];
     if !asleep.is_empty() {
-        v.push(item("power", format!("Wake ({})", asleep.len()), tool("session_wake_many", json!({"session_ids": asleep}))));
+        v.push(item("power", tf("menu.wake_many", &[&asleep.len().to_string()]), tool("session_wake_many", json!({"session_ids": asleep}))));
     }
     if !live.is_empty() {
         let k = live.len();
         let restart = tool("session_restart_many", json!({"session_ids": live, "force": true}));
         v.push(item(
             "restart",
-            format!("Restart ({k})…"),
+            tf("menu.restart_many", &[&k.to_string()]),
             if k > 1 {
                 Action::Confirm(ConfirmState {
                     safe_default: false,
         also: None,
-                    title: format!("Restart {k} sessions?"),
-                    body: "They restart one after another; Claude sessions resume their conversations. Running run commands stop.".into(),
-                    yes_label: "Restart".into(),
-                    no_label: "Cancel".into(),
+                    title: tf("menu.restart_many_title", &[&k.to_string()]),
+                    body: tr("menu.restart_many_body").into(),
+                    yes_label: tr("menu.restart").into(),
+                    no_label: tr("menu.cancel").into(),
                     yes: Box::new(restart),
                 })
             } else {
                 restart
             },
         ));
-        v.push(item("moon", format!("Sleep ({k})"), tool("session_sleep_many", json!({"session_ids": live}))));
+        v.push(item("moon", tf("menu.sleep_many", &[&k.to_string()]), tool("session_sleep_many", json!({"session_ids": live}))));
     }
     let body = match busy {
-        0 => "They go to Recently closed (Ctrl+Shift+T reopens them one by one).".to_string(),
-        b => format!(
-            "{b} of them {} working or waiting for you; closing cuts that off. They go to Recently closed.",
-            if b == 1 { "is" } else { "are" }
-        ),
+        0 => tr("menu.close_many_body").to_string(),
+        b => tf(if b == 1 { "menu.close_many_body_one" } else { "menu.close_many_body_many" }, &[&b.to_string()]),
     };
     v.push(Entry::Item {
         icon: "x",
-        label: format!("Close ({n})…"),
+        label: tf("menu.close_many", &[&n.to_string()]),
         hint: None,
         danger: true,
         action: Action::Confirm(ConfirmState {
             safe_default: false,
         also: None,
-            title: format!("Close {n} sessions?"),
+            title: tf("menu.close_many_title", &[&n.to_string()]),
             body,
-            yes_label: "Close".into(),
-            no_label: "Cancel".into(),
+            yes_label: tr("menu.close").into(),
+            no_label: tr("menu.cancel").into(),
             yes: Box::new(tool("session_close_many", json!({"session_ids": ids, "force": true}))),
         }),
     });
     v.push(Entry::Sep);
-    v.push(hinted("blank", "Clear selection", "Esc", Action::ClearSelection));
+    v.push(hinted("blank", tr("menu.clear_selection"), "Esc", Action::ClearSelection));
     v
 }
 
@@ -572,7 +589,7 @@ pub fn sort_menu(model: &UiModel, last: Option<(SortField, bool)>) -> Vec<Entry>
     };
     let mut v = vec![Entry::Head(format!("Sort {}", if scope == Scope::All { "all sessions".into() } else { model.scope_name(&scope) }))];
     v.extend([SortField::Name, SortField::Folder, SortField::LastActive].map(entry));
-    v.push(Entry::Sub { icon: "branch", label: "Git".into(), items: [SortField::Branch, SortField::Dirty, SortField::Repo].map(entry).to_vec() });
+    v.push(Entry::Sub { icon: "branch", id: "sort-git", label: "Git".into(), items: [SortField::Branch, SortField::Dirty, SortField::Repo].map(entry).to_vec() });
     v
 }
 
@@ -584,18 +601,19 @@ pub fn group_menu(model: &UiModel, gid: &str, keys: &Keymap) -> Vec<Entry> {
     let gp = json!({"group_id": gid});
     let mut v = vec![
         Entry::Head(g.name.clone()),
-        item("plus", format!("New session in {}", g.name), Action::OpenQuickOpen { group: Some(gid.to_string()) }),
-        hinted("pencil", "Rename group", &chord_hint(keys, "session_rename"), Action::StartGroupRename(gid.to_string())),
+        item("plus", tf("menu.new_session_in", &[&g.name]), Action::OpenQuickOpen { group: Some(gid.to_string()) }),
+        hinted("pencil", tr("menu.rename_group"), &chord_hint(keys, "session_rename"), Action::StartGroupRename(gid.to_string())),
         Entry::Sub {
             icon: lay.mode.icon(),
-            label: "Layout".into(),
+            id: "layout",
+            label: tr("menu.layout").into(),
             items: LayoutMode::ALL
                 .iter()
                 .map(|m| {
-                    let hint = (lay.mode == *m).then(|| "current".to_string());
+                    let hint = (lay.mode == *m).then(|| tr("menu.layout_current").to_string());
                     Entry::Item {
                         icon: m.icon(),
-                        label: m.label().into(),
+                        label: m.display().into(),
                         hint,
                         danger: false,
                         action: tool("layout_set", json!({"group": gid, "mode": m.id()})),
@@ -604,32 +622,32 @@ pub fn group_menu(model: &UiModel, gid: &str, keys: &Keymap) -> Vec<Entry> {
                 .collect(),
         },
         if g.torn_off {
-            item("dock", "Dock back into the main window", tool("group_dock", gp.clone()))
+            item("dock", tr("menu.dock_back"), tool("group_dock", gp.clone()))
         } else {
-            item("tear", "Move to its own window", tool("group_tear_off", gp.clone()))
+            item("tear", tr("menu.move_to_own_window"), tool("group_tear_off", gp.clone()))
         },
     ];
     if model.group_mode == GroupMode::Headers {
-        v.push(item("chevR", "Collapse or expand", Action::ToggleCollapse(gid.to_string())));
+        v.push(item("chevR", tr("menu.collapse_expand"), Action::ToggleCollapse(gid.to_string())));
     }
     // The group order (the rail's tabs, the headers): one step up or down (`group_move`).
     if let Some(at) = model.groups.iter().position(|g| g.id == gid) {
         if at > 0 {
-            v.push(item("arrowUp", "Move group up", tool("group_move", json!({"group_id": gid, "index": at - 1}))));
+            v.push(item("arrowUp", tr("menu.move_group_up"), tool("group_move", json!({"group_id": gid, "index": at - 1}))));
         }
         if at + 1 < model.groups.len() {
-            v.push(item("arrowDown", "Move group down", tool("group_move", json!({"group_id": gid, "index": at + 1}))));
+            v.push(item("arrowDown", tr("menu.move_group_down"), tool("group_move", json!({"group_id": gid, "index": at + 1}))));
         }
     }
     v.extend([
         Entry::Sep,
-        item("send", "Send to all sessions…", Action::BroadcastPrompt(gid.to_string())),
-        item("restart", format!("Restart all ({live})…"), tool("group_restart_all", json!({"group_id": gid, "force": false}))),
-        item("moon", "Sleep all", tool("group_sleep_all", gp.clone())),
-        item("trash", "Delete group…", tool("group_delete", gp.clone())),
+        item("send", tr("menu.send_all"), Action::BroadcastPrompt(gid.to_string())),
+        item("restart", tf("menu.restart_all", &[&live.to_string()]), tool("group_restart_all", json!({"group_id": gid, "force": false}))),
+        item("moon", tr("menu.sleep_all"), tool("group_sleep_all", gp.clone())),
+        item("trash", tr("menu.delete_group"), tool("group_delete", gp.clone())),
         Entry::Item {
             icon: "x",
-            label: "Close all…".into(),
+            label: tr("menu.close_all").into(),
             hint: None,
             danger: true,
             action: tool("group_close_all", json!({"group_id": gid, "force": false})),
@@ -709,7 +727,7 @@ fn menu_area(
     let t = Tokens::get(ctx);
     let screen = ctx.content_rect();
     let mut rects = Vec::new();
-    let mut sub: Option<(Pos2, Vec<Entry>, String)> = None;
+    let mut sub: Option<(Pos2, Vec<Entry>, &'static str)> = None;
     let acc = access_of(entries);
     let lit = app.ui.menu_sel.get(depth).copied();
     // Keep the menu on screen: flip up/left when it would overflow.
@@ -790,8 +808,8 @@ fn menu_area(
                     Entry::Off { icon, label, hint } => {
                         widgets::menu_item_off(ui, icon, label, hint.as_deref());
                     }
-                    Entry::Sub { icon, label, items } => {
-                        let open = app.ui.submenu.as_deref() == Some(label.as_str());
+                    Entry::Sub { icon, id: sub_id, label, items } => {
+                        let open = app.ui.submenu.as_deref() == Some(*sub_id);
                         let r = widgets::menu_item_at(ui, icon, label, None, false, on, under);
                         if open {
                             ui.painter().rect_filled(r.rect, CornerRadius::same(radius::sm() + 1), Tokens::tint(t.row_sel, alpha::ASLEEP));
@@ -807,14 +825,14 @@ fn menu_area(
                             t.muted,
                         );
                         if r.hovered() || r.clicked() {
-                            app.ui.submenu = Some(label.clone());
+                            app.ui.submenu = Some((*sub_id).to_string());
                             highlight(&mut app.ui.menu_sel, depth, idx);
                         }
                         if open || r.hovered() {
                             sub = Some((
                                 pos2(r.rect.max.x + space::XS + space::XXS, r.rect.min.y - space::XS - size::HAIRLINE),
                                 items.clone(),
-                                label.clone(),
+                                *sub_id,
                             ));
                         }
                         if on && scroll && by_key {
@@ -833,14 +851,14 @@ fn menu_area(
         }
     });
     rects.push(resp.response.rect);
-    if let Some((p, items, label)) = sub {
+    if let Some((p, items, sub_id)) = sub {
         let mut p = p;
         // A submenu that would leave the screen opens to the left of its parent instead.
         let flip = p.x + size::MENU_W + space::XXL * 2.0 > screen.max.x;
         if flip {
             p.x = resp.response.rect.min.x - space::XS;
         }
-        rects.extend(menu_area(ctx, app, id.with(("sub", label)), p, &items, depth + 1, flip, actions));
+        rects.extend(menu_area(ctx, app, id.with(("sub", sub_id)), p, &items, depth + 1, flip, actions));
     }
     rects
 }
@@ -850,7 +868,7 @@ fn menu_area(
 /// lands in `model.git` and fills the submenu). Submitted directly rather than as an
 /// [`Action::Tool`], which would close the menu.
 fn ask_worktrees(ctx: &egui::Context, app: &mut CsmApp, menu: &Menu, session: &str) {
-    if app.ui.submenu.as_deref() != Some(SIBLING_WORKTREE) || !app.model.session(session).is_some_and(in_repo) {
+    if app.ui.submenu.as_deref() != Some(SIBLING_WORKTREE_ID) || !app.model.session(session).is_some_and(in_repo) {
         return;
     }
     let key = Id::new("menu-worktrees-asked");
@@ -865,7 +883,7 @@ fn ask_worktrees(ctx: &egui::Context, app: &mut CsmApp, menu: &Menu, session: &s
 /// The review's status switcher only where `demo_set_status` exists (the demo engine).
 fn with_demo(mut v: Vec<Entry>, demo: bool) -> Vec<Entry> {
     if !demo {
-        v.retain(|e| !matches!(e, Entry::Sub { label, .. } if label == DEMO_STATUS));
+        v.retain(|e| !matches!(e, Entry::Sub { id, .. } if *id == DEMO_STATUS_ID));
     }
     v
 }
@@ -891,10 +909,10 @@ fn listing(app: &CsmApp, menu: &Menu) -> Option<Listing> {
             // Move left / right / up / down: each way a pane lies next to this one (the panes as
             // drawn), before the window bar's block.
             let moves: Vec<Entry> = [
-                (Dir::Left, "chevL", "Move left", "ui.pane_move_left"),
-                (Dir::Right, "chevR", "Move right", "ui.pane_move_right"),
-                (Dir::Up, "chevU", "Move up", "ui.pane_move_up"),
-                (Dir::Down, "chevD", "Move down", "ui.pane_move_down"),
+                (Dir::Left, "chevL", tr("menu.move_left"), "ui.pane_move_left"),
+                (Dir::Right, "chevR", tr("menu.move_right"), "ui.pane_move_right"),
+                (Dir::Up, "chevU", tr("menu.move_up"), "ui.pane_move_up"),
+                (Dir::Down, "chevD", tr("menu.move_down"), "ui.pane_move_down"),
             ]
             .into_iter()
             .filter_map(|(dir, icon, label, key)| crate::screens::panes::move_action(app, session, dir).map(|a| hinted(icon, label, &chord_hint(keys, key), a)))
@@ -905,7 +923,7 @@ fn listing(app: &CsmApp, menu: &Menu) -> Option<Listing> {
             }
             if let Some(sub) = model.session(session).and_then(|s| claude_commands_entry(s, &claude_commands(app))) {
                 // At the end of the first block, before the Session section.
-                let idx = e.iter().position(|x| matches!(x, Entry::Head(h) if h == "Session")).map_or(e.len(), |i| i.saturating_sub(1));
+                let idx = e.iter().position(|x| matches!(x, Entry::Head(h) if h.as_str() == tr("menu.head_session"))).map_or(e.len(), |i| i.saturating_sub(1));
                 e.insert(idx, sub);
             }
             ("menu-pane", pos2(at.x - size::MENU_W, at.y), e)
@@ -923,7 +941,7 @@ fn listing(app: &CsmApp, menu: &Menu) -> Option<Listing> {
             ("menu-claude-replies", pos2(at.x - size::MENU_W, at.y), claude_replies_menu(app.ui.claude_replies.as_ref(), session))
         }
         Menu::QuickGroup { at } => {
-            let mut e = vec![Entry::Head("Group".into())];
+            let mut e = vec![Entry::Head(tr("menu.head_group").into())];
             for g in &model.groups {
                 e.push(item(
                     if app.ui.quick.group.as_deref() == Some(g.id.as_str()) { "check" } else { "blank" },
@@ -931,7 +949,7 @@ fn listing(app: &CsmApp, menu: &Menu) -> Option<Listing> {
                     Action::Toast(format!("quick-group:{}", g.id)),
                 ));
             }
-            e.push(item(if app.ui.quick.group.is_none() { "check" } else { "blank" }, "Ungrouped", Action::Toast("quick-group:".into())));
+            e.push(item(if app.ui.quick.group.is_none() { "check" } else { "blank" }, tr("menu.ungrouped"), Action::Toast("quick-group:".into())));
             ("menu-qgroup", *at, e)
         }
         Menu::Main { at } => ("menu-main", *at, main_entries(app)),
@@ -1055,7 +1073,7 @@ pub fn main_entries(app: &CsmApp) -> Vec<Entry> {
         if *name != "Remote" {
             items.sort_by(|a, b| sort_label(a).cmp(sort_label(b)));
         }
-        out.push(Entry::Sub { icon: "blank", label: (*name).to_string(), items });
+        out.push(Entry::Sub { icon: "blank", id: *name, label: (*name).to_string(), items });
     }
     out
 }
@@ -1087,7 +1105,7 @@ fn offered_here(entries: Vec<Entry>, remote: bool) -> Vec<Entry> {
         .into_iter()
         .filter(|e| !hidden_in_remote(e))
         .map(|e| match e {
-            Entry::Sub { icon, label, items } => Entry::Sub { icon, label, items: offered_here(items, true) },
+            Entry::Sub { icon, id, label, items } => Entry::Sub { icon, id, label, items: offered_here(items, true) },
             other => other,
         })
         .collect()
@@ -1254,10 +1272,10 @@ pub fn menu_keys(ctx: &egui::Context, app: &mut CsmApp) -> Option<Vec<Action>> {
         Nav::Nothing => {}
         Nav::Highlight(i) => highlight(&mut path, depth, i),
         Nav::Activate(i) | Nav::Forward(i) => match lvl.get(i) {
-            Some(Entry::Sub { label, items, .. }) => {
+            Some(Entry::Sub { id, items, .. }) => {
                 highlight(&mut path, depth, i);
                 path.push(menu_nav::first(&nav_rows(items)).unwrap_or(0));
-                app.ui.submenu = Some(label.clone());
+                app.ui.submenu = Some((*id).to_string());
             }
             Some(Entry::Item { action, .. }) if activates => {
                 acts.push(action.clone());

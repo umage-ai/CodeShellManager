@@ -7,7 +7,7 @@ use egui::{Align2, CornerRadius, Id, Rect, Sense, Stroke, Ui, UiBuilder, Vec2, p
 use serde_json::{Value, json};
 
 use crate::app::{Action, CsmApp, SettingsSection};
-use crate::i18n::tr;
+use crate::i18n::{tf, tr};
 use crate::icons;
 use crate::model::GroupMode;
 use crate::theme::{self, Tokens, icon, radius, semibold, size, space, text};
@@ -484,9 +484,9 @@ fn language(ui: &mut Ui, app: &CsmApp, actions: &mut Vec<Action>) {
 
 fn appearance(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     language(ui, app, actions);
-    section(ui, "Theme");
+    section(ui, tr("settings.theme"));
     let cur = app.ui.settings.str("Theme").unwrap_or("dark").to_ascii_lowercase();
-    let options = ["Dark", "Light", "System"];
+    let options = [tr("settings.theme.dark"), tr("settings.theme.light"), tr("settings.theme.system")];
     let ids = ["dark", "light", "system"];
     let sel = ids.iter().position(|i| *i == cur || (cur == "mocha" && *i == "dark") || (cur == "latte" && *i == "light"));
     if let Some(i) = widgets::segmented(ui, "Theme", "Theme", &options, sel)
@@ -494,10 +494,13 @@ fn appearance(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     {
         actions.push(Action::Tool("theme_set", json!({"mode": id})));
     }
-    caption(ui, "System follows the light or dark setting of your desktop. Dark mode draws the dark theme below, light mode the light one.");
+    caption(ui, tr("settings.theme_system_hint"));
     let themes = theme::registry(&app.model.addons);
-    for (kind, title, key) in [(theme::ThemeKind::Mocha, "Dark theme", "dark"), (theme::ThemeKind::Latte, "Light theme", "light")] {
-        section(ui, title);
+    for (kind, title, slot_key, key) in [
+        (theme::ThemeKind::Mocha, "Dark theme", "settings.dark_theme", "dark"),
+        (theme::ThemeKind::Latte, "Light theme", "settings.light_theme", "light"),
+    ] {
+        section(ui, tr(slot_key));
         let chosen = if kind == theme::ThemeKind::Mocha { app.prefs.theme_dark.clone() } else { app.prefs.theme_light.clone() };
         let (_, fallback) = app.theme_palette(kind);
         let drawn = if fallback.is_some() { kind.base().builtin_id().to_owned() } else { chosen };
@@ -510,38 +513,38 @@ fn appearance(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
             caption(ui, &why);
         }
     }
-    caption(ui, "Add-on packs can add themes (docs/addons.md, Themes). The Themes sample in Settings › Add-ons has Catppuccin Frappé and Macchiato and a high-contrast dark theme.");
-    section(ui, "Interface");
+    caption(ui, tr("settings.themes_addon_hint"));
+    section(ui, tr("settings.appearance.interface"));
     let zoom = csm_core::models::UI_ZOOM_RANGE;
-    number_setting(ui, app, "UiZoomPercent", "Interface size", i64::from(*zoom.start())..=i64::from(*zoom.end()), "%", actions);
-    caption(ui, "Text, icons and spacing of the whole window; terminals keep their own font size. Ctrl+= and Ctrl+- step it, Ctrl+0 resets it.");
-    section(ui, "Terminal");
+    number_setting(ui, app, "UiZoomPercent", tr("settings.appearance.interface_size"), i64::from(*zoom.start())..=i64::from(*zoom.end()), "%", actions);
+    caption(ui, tr("settings.appearance.interface_size_hint"));
+    section(ui, tr("settings.appearance.terminal"));
     terminal_font(ui, app, actions);
     slashed_zero(ui, app, actions);
-    number_setting(ui, app, "TerminalFontPoints", "Font size (0 = default)", 0..=32, "pt", actions);
-    number_setting(ui, app, "TerminalPadding", "Padding inside a pane", 0..=32, "pt", actions);
+    number_setting(ui, app, "TerminalFontPoints", tr("settings.appearance.font_size"), 0..=32, "pt", actions);
+    number_setting(ui, app, "TerminalPadding", tr("settings.appearance.padding"), 0..=32, "pt", actions);
     bool_setting(
         ui,
         app,
         "AllowOsc52Clipboard",
-        "Let programs copy to the clipboard",
-        "OSC 52, as tmux, Claude Code's fullscreen mode and remote shells use it (up to 1 MB). Programs can never read the clipboard.",
+        tr("settings.appearance.osc_label"),
+        tr("settings.appearance.osc_hint"),
         actions,
     );
     bool_setting(
         ui,
         app,
         "CleanClaudeCopies",
-        "Clean up copies from Claude",
-        "Copying a selection in a Claude Code pane drops its markers, frames and indentation and joins the lines Claude wrapped at the pane's edge. Ctrl+Alt+C copies a selection as shown.",
+        tr("settings.appearance.clean_claude_label"),
+        tr("settings.appearance.clean_claude_hint"),
         actions,
     );
     bool_setting(
         ui,
         app,
         "ShiftEnterNewline",
-        "Shift+Enter inserts a newline",
-        "Keeps typing on a new line instead of sending the prompt. cmd.exe may clear the line instead.",
+        tr("settings.appearance.shift_enter"),
+        tr("settings.appearance.shift_enter_hint"),
         actions,
     );
     if cfg!(target_os = "macos") {
@@ -549,24 +552,21 @@ fn appearance(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
             ui,
             app,
             "OptionAsMeta",
-            "Use Option as Meta",
-            "Option+letter sends Esc and the letter, for shortcuts like Option+B in the shell. Off, Option types the characters your keyboard layout puts on it, such as @, [ and {.",
+            tr("settings.appearance.option_meta"),
+            tr("settings.appearance.option_meta_hint"),
             actions,
         );
     }
-    section(ui, "Windows Terminal profiles");
+    section(ui, tr("settings.appearance.wt_section"));
     bool_setting(
         ui,
         app,
         "ImportWindowsTerminalProfiles",
-        "Offer Windows Terminal profiles",
-        "The New and Edit session panel gets a Profile row: a profile's colours, font size, cursor and padding are stamped onto the session.",
+        tr("settings.appearance.wt_label"),
+        tr("settings.appearance.wt_hint"),
         actions,
     );
-    caption(
-        ui,
-        "Read from Windows Terminal's settings (Stable, Preview or unpackaged). A session keeps its look if the profile changes later. Font face, weight, ligatures, blink, transparency and the retro effect are kept with the session but not drawn.",
-    );
+    caption(ui, tr("settings.appearance.wt_caption"));
 }
 
 /// One theme to pick: its swatches, its name and where it comes from; a check when it is the one
@@ -593,7 +593,7 @@ fn theme_row(ui: &mut Ui, entry: &theme::ThemeEntry, slot: &str, selected: bool)
         icons::paint(ui, ir, "check", icon::MD, t.blue);
     }
     right -= icon::MD + space::SM;
-    let source = entry.source.as_deref().unwrap_or("built in");
+    let source = entry.source.as_deref().unwrap_or(tr("theme.builtin"));
     ui.painter().text(pos2(right, rect.center().y), Align2::RIGHT_CENTER, source, theme::regular(text::CAPTION), t.muted);
     let label = format!("{slot}: {}", entry.name);
     resp.widget_info(move || egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, label.clone()));
@@ -628,7 +628,7 @@ fn terminal_font(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
             .collect()
     });
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Font").font(theme::regular(text::BODY)).color(t.fg));
+        ui.label(egui::RichText::new(tr("settings.appearance.font")).font(theme::regular(text::BODY)).color(t.fg));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let r = egui::ComboBox::from_id_salt("settings-terminal-font").selected_text(shown.clone()).width(size::FIELD_W).height(size::FONT_LIST_H).show_ui(
                 ui,
@@ -638,7 +638,7 @@ fn terminal_font(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                     }
                     match &families {
                         None => {
-                            ui.label(egui::RichText::new("Looking for installed fonts…").font(theme::regular(text::CAPTION)).color(t.muted));
+                            ui.label(egui::RichText::new(tr("settings.appearance.fonts_looking")).font(theme::regular(text::CAPTION)).color(t.muted));
                         }
                         Some(list) => {
                             for (name, _) in list {
@@ -654,16 +654,14 @@ fn terminal_font(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
             r.response.widget_info(move || egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, format!("Terminal font: {shown}")));
         });
     });
-    if widgets::toggle(ui, all, "Show all fonts", Some("Proportional fonts too. A terminal draws every character in the same width, so they look spaced out.")).clicked() {
+    if widgets::toggle(ui, all, tr("settings.appearance.fonts_all"), Some(tr("settings.appearance.fonts_all_hint"))).clicked() {
         app.ui.settings.fonts_all = !all;
     }
     let (drawn, pinned) = drawn_face(app);
     let note = if pinned {
-        format!("This run draws {drawn}, given with --font at start-up; the font chosen here applies when the app starts without it.")
+        tf("settings.appearance.drawn_pinned", &[&drawn])
     } else {
-        format!(
-            "Drawn now: {drawn}. Installed fonts, monospace ones first; a theme with its own terminal font uses it while the built-in font is chosen. A font that cannot be used falls back to the built-in one, with a notice."
-        )
+        tf("settings.appearance.drawn_now", &[&drawn])
     };
     caption(ui, &note);
 }
@@ -676,9 +674,11 @@ fn slashed_zero(ui: &mut Ui, app: &CsmApp, actions: &mut Vec<Action>) {
     let cur = app.ui.settings.values.get("TerminalSlashedZero").cloned().unwrap_or(Value::Null);
     let sel = values.iter().position(|v| *v == cur).or(Some(0));
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Slashed zero").font(theme::regular(text::BODY)).color(t.fg));
+        ui.label(egui::RichText::new(tr("settings.appearance.slashed_zero")).font(theme::regular(text::BODY)).color(t.fg));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if let Some(i) = widgets::segmented(ui, "Slashed zero", "Slashed zero", &["Automatic", "On", "Off"], sel)
+            let options = [tr("settings.appearance.slashed_auto"), tr("settings.appearance.on"), tr("settings.appearance.off")];
+            if let Some(i) =
+                widgets::segmented(ui, "Slashed zero", tr("settings.appearance.slashed_zero"), &options, sel)
                 && Some(i) != sel
                 && let Some(v) = values.get(i)
             {
@@ -686,7 +686,7 @@ fn slashed_zero(ui: &mut Ui, app: &CsmApp, actions: &mut Vec<Action>) {
             }
         });
     });
-    caption(ui, "Automatic: on for the built-in JetBrains Mono (at terminal sizes its dotted zero reads as an 8), off for a picked font, which is drawn as designed.");
+    caption(ui, tr("settings.appearance.slashed_auto_hint"));
 }
 
 fn groups(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
