@@ -259,7 +259,7 @@ fn sample_frames() -> Vec<(&'static str, Frame)> {
         ),
         ("snapshot", c(Msg::Snapshot { snapshot: Box::new(snapshot) })),
         ("delta", c(Msg::Delta { delta })),
-        ("event_toast", c(Msg::Event { event: Some(Event::Toast { message: "Done".into() }) })),
+        ("event_toast", c(Msg::Event { event: Some(Event::Toast { message: "Done".into(), msg: None }) })),
         ("event_consent_resolved", c(Msg::Event { event: Some(Event::ConsentResolved { request_id: 7 }) })),
         ("call", c(Msg::Call { id: 1, tool: "session_send_text".into(), params: json!({"session_id": "s1", "text": "hi"}) })),
         ("reply_ok", c(Msg::Reply { id: 1, outcome: Outcome::Ok { message: "Sent.".into(), data: json!({"bytes": 2}) } })),

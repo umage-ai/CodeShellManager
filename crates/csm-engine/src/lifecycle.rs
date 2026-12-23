@@ -1294,7 +1294,11 @@ pub(crate) fn apply_term_events(ctx: &mut Ctx<'_>, id: &str, instance: u64, even
                         .get(i)
                         .map(|s| s.name.chars().filter(|c| !c.is_control()).take(40).collect::<String>())
                         .unwrap_or_default();
-                    ctx.events.emit(Event::Toast { message: format!("Copied to the clipboard by {name}") });
+                    ctx.events.toast_msg(
+                        csm_peer_proto::keys::COPIED_BY,
+                        &[name.as_str()],
+                        format!("Copied to the clipboard by {name}"),
+                    );
                 }
             }
             _ => {}

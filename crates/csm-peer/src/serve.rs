@@ -659,8 +659,10 @@ impl Serving {
         }
     }
 
+    /// A toast for the device. Its text stays English (there is no table on that side), so it
+    /// carries no key.
     fn toast(&self, message: String) {
-        self.out.send(Msg::Event { event: Some(Event::Toast { message }) });
+        self.out.send(Msg::Event { event: Some(Event::Toast { message, msg: None }) });
     }
 
     fn note_input(&self, session: &str, n: usize) {
@@ -747,7 +749,7 @@ fn answered(
         }
     };
     drop(map);
-    out.send(Msg::Event { event: Some(Event::Toast { message }) });
+    out.send(Msg::Event { event: Some(Event::Toast { message, msg: None }) });
 }
 
 // ---- the snapshot publisher ------------------------------------------------------------------
@@ -893,7 +895,7 @@ fn publish_loop(
                     log::warn!("remote access: the host state is too large to send to a device");
                     who.0.record("snapshot_too_large", json!({"device_id": who.1, "version": next.version}));
                     let message = "The host's state is too large to send; this view is out of date.".to_owned();
-                    let _ = link.send_msg(Msg::Event { event: Some(Event::Toast { message }) });
+                    let _ = link.send_msg(Msg::Event { event: Some(Event::Toast { message, msg: None }) });
                 }
             }
             Err(_) => return,

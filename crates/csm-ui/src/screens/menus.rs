@@ -946,10 +946,10 @@ fn listing(app: &CsmApp, menu: &Menu) -> Option<Listing> {
                 e.push(item(
                     if app.ui.quick.group.as_deref() == Some(g.id.as_str()) { "check" } else { "blank" },
                     g.name.clone(),
-                    Action::Toast(format!("quick-group:{}", g.id)),
+                    Action::QuickGroup(Some(g.id.clone())),
                 ));
             }
-            e.push(item(if app.ui.quick.group.is_none() { "check" } else { "blank" }, tr("menu.ungrouped"), Action::Toast("quick-group:".into())));
+            e.push(item(if app.ui.quick.group.is_none() { "check" } else { "blank" }, tr("menu.ungrouped"), Action::QuickGroup(None)));
             ("menu-qgroup", *at, e)
         }
         Menu::Main { at } => ("menu-main", *at, main_entries(app)),
@@ -1342,10 +1342,8 @@ fn recent_keys(ctx: &egui::Context, app: &mut CsmApp) -> Option<Vec<Action>> {
 /// The quick-open's group picker is local state, not a tool: its rows are taken here.
 fn intercept_quick_groups(app: &mut CsmApp, actions: &mut Vec<Action>) {
     actions.retain(|a| {
-        if let Action::Toast(t) = a
-            && let Some(g) = t.strip_prefix("quick-group:")
-        {
-            app.ui.quick.group = (!g.is_empty()).then(|| g.to_string());
+        if let Action::QuickGroup(group) = a {
+            app.ui.quick.group = group.clone();
             return false;
         }
         true

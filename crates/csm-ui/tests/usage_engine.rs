@@ -120,7 +120,7 @@ fn the_usage_tab_and_the_sidebar_chip_follow_a_real_transcript() {
     h.state_mut().run(&ctx, Action::Tool("session_focus", json!({"session_id": id})));
     // The focus itself answers with a "Focused ..." toast. Wait for that reply and drop it, so the
     // "polling never toasts" check below sees only what polling made (no timing involved).
-    until(&mut h, "the focus reply", |h| h.state().ui.toasts.iter().any(|t| t.text.starts_with("Focused ")));
+    until(&mut h, "the focus reply", |h| h.state().ui.toasts.iter().any(|t| t.msg.render().starts_with("Focused ")));
     h.state_mut().ui.toasts.clear();
     h.state_mut().run(&ctx, Action::Tool("inspector_show", json!({"tab": "usage"})));
     until(&mut h, "the Usage tab", |h| h.state().model.inspector == Some(InspectorTab::Usage));
@@ -134,7 +134,7 @@ fn the_usage_tab_and_the_sidebar_chip_follow_a_real_transcript() {
     // The sidebar's chip comes from the periodic `usage_context`.
     until(&mut h, "the sidebar chip", |h| h.state().model.usage.chips.get(&id).is_some_and(|c| c.context.is_some()));
     assert!(h.state().submitted().iter().any(|c| c.id == "usage_context"));
-    assert!(h.state().ui.toasts.is_empty(), "polling never toasts: {:?}", h.state().ui.toasts.iter().map(|t| t.text.clone()).collect::<Vec<_>>());
+    assert!(h.state().ui.toasts.is_empty(), "polling never toasts: {:?}", h.state().ui.toasts.iter().map(|t| t.msg.render()).collect::<Vec<_>>());
 
     // Settings → Usage asks for today's and this week's cost per project.
     h.state_mut().run(&ctx, Action::OpenSettings);

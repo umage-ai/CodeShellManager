@@ -177,7 +177,7 @@ impl Rig {
 
     /// Toasts are painted text: read them from the app.
     fn toast_contains(&self, text: &str) -> bool {
-        self.h.state().ui.toasts.iter().any(|t| t.text.contains(text))
+        self.h.state().ui.toasts.iter().any(|t| t.msg.render().contains(text))
     }
 
     fn board_rows(&self) -> Vec<ShutdownRowState> {

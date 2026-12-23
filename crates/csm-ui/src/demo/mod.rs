@@ -646,7 +646,7 @@ impl DemoBackend {
         self.set_status(id, next);
         self.make_terminal(id);
         let how = if s.is_claude() { " and resumed its conversation." } else { "." };
-        vec![Notice::Toast(format!("{} woke up{how}", s.name))]
+        vec![Notice::Toast(format!("{} woke up{how}", s.name).into())]
     }
 
     fn sleep(&mut self, id: &str) -> Vec<Notice> {
@@ -662,7 +662,7 @@ impl DemoBackend {
                 .or_else(|| self.model.sessions.iter().find(|x| x.status.is_live()))
                 .map(|x| x.id.clone());
         }
-        vec![Notice::Toast(format!("{} is asleep. Click it in the sidebar to wake it.", s.name))]
+        vec![Notice::Toast(format!("{} is asleep. Click it in the sidebar to wake it.", s.name).into())]
     }
 
     fn close(&mut self, id: &str) -> Vec<Notice> {
@@ -684,7 +684,7 @@ impl DemoBackend {
         let name = s.name.clone();
         self.closed.insert(0, s);
         self.closed.truncate(10);
-        vec![Notice::Toast(format!("Closed {name}. Ctrl+Shift+T reopens it."))]
+        vec![Notice::Toast(format!("Closed {name}. Ctrl+Shift+T reopens it.").into())]
     }
 
     fn new_session(&mut self, p: SessionNewParams) -> Vec<Notice> {
@@ -754,12 +754,12 @@ impl DemoBackend {
         if p.focus.unwrap_or(true) {
             out.extend(self.focus(&id));
         }
-        out.push(Notice::Toast(format!("Started {command} in {folder}.")));
+        out.push(Notice::Toast(format!("Started {command} in {folder}.").into()));
         out
     }
 
     fn apply(&mut self, call: &Call) -> Vec<Notice> {
-        let toast = |s: String| vec![Notice::Toast(s)];
+        let toast = |s: String| vec![Notice::Toast(s.into())];
         let sid = parse::<SessionIdParams>(call).map(|p| p.session_id);
         let name_of = |me: &Self, id: &Option<String>| -> String {
             id.as_deref().and_then(|i| me.model.session(i)).map_or_else(|| "the session".into(), |s| s.name.clone())
@@ -831,7 +831,7 @@ impl DemoBackend {
                 self.model.sessions.push(s);
                 self.make_terminal(&id);
                 let mut out = self.focus(&id);
-                out.push(Notice::Toast(format!("Reopened {name}.")));
+                out.push(Notice::Toast(format!("Reopened {name}.").into()));
                 out
             }
             "inbox_next" => {
@@ -1126,7 +1126,7 @@ impl DemoBackend {
                 self.model.sessions.insert(i + 1, copy);
                 self.make_terminal(&id);
                 let mut out = if p.focus.unwrap_or(true) { self.focus(&id) } else { vec![] };
-                out.push(Notice::Toast(format!("Duplicated {} as {name}.", parent.name)));
+                out.push(Notice::Toast(format!("Duplicated {} as {name}.", parent.name).into()));
                 out
             }
             "group_tear_off" | "group_dock" => {
@@ -1485,7 +1485,7 @@ impl Backend for DemoBackend {
         let out = match reply {
             // The fixture's folders are Windows paths, which the engine refuses as relative on
             // other systems: the demo answers `worktree_list` from its fixture regardless.
-            Err(e @ (ToolError::InvalidParams(_) | ToolError::UnknownTool(_))) if call.id != "worktree_list" => vec![Notice::Error(e.to_string())],
+            Err(e @ (ToolError::InvalidParams(_) | ToolError::UnknownTool(_))) if call.id != "worktree_list" => vec![Notice::Error(e.to_string().into())],
             // The demo's sessions aren't the engine's: its "not found" (and the like) is about
             // the engine's empty state, not the demo's.
             _ => self.apply(call),

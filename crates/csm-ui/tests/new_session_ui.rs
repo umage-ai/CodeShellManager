@@ -119,7 +119,7 @@ fn a_finished_submit_closes_the_dialog() {
     settle(&mut h);
     assert!(!has(&h, CHIP), "the dialog closed");
     assert!(!h.state().ui.quick.new_pending);
-    assert!(h.state().ui.toasts.iter().any(|t| t.text == "Launched the agent."), "the add-on's line outlives the dialog as a toast");
+    assert!(h.state().ui.toasts.iter().any(|t| t.msg.render() == "Launched the agent."), "the add-on's line outlives the dialog as a toast");
 }
 
 #[test]

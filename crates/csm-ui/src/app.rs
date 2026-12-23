@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use crate::backend::{Backend, Call, Notice, ToolPort};
 use crate::focus::{self, FocusRegion};
 use crate::model::{GroupId, Scope, SessionId, Status, UiModel};
+use crate::msg::Msg;
 use crate::remote_window::{self, ConnectDialog, LinkTarget, RemoteStatus};
 use crate::screens;
 use crate::terminal::{TerminalRenderer, TerminalView, lock};
@@ -112,7 +113,9 @@ pub enum Action {
     /// Run the search panel's current query (`search_output` + `search_notes`).
     RunSearch,
     /// Pane divider drag finished in Free mode, or a float moved: persist the layout.
-    Toast(String),
+    Toast(Msg),
+    /// The quick-open's group picker was answered (`None`: Ungrouped). Local state, not a tool.
+    QuickGroup(Option<String>),
     /// A remote window: upload these local files into `session`'s folder on the office, then paste
     /// their office paths into it (`upload_card`). The files are read on the link's thread.
     UploadFiles { session: SessionId, paths: Vec<String> },
@@ -631,7 +634,8 @@ pub struct PromptState {
 
 #[derive(Debug, Clone)]
 pub struct Toast {
-    pub text: String,
+    /// What it says: drawn when the toast is, in the language on screen then.
+    pub msg: Msg,
     pub until: f64,
     /// Something failed: drawn with the error mark, not the check.
     pub error: bool,
@@ -1039,7 +1043,7 @@ impl CsmApp {
         }
     }
 
-    pub fn toast(&mut self, ctx: &egui::Context, text: impl Into<String>) {
+    pub fn toast(&mut self, ctx: &egui::Context, text: impl Into<Msg>) {
         self.push_toast(ctx, text.into(), false);
     }
 
@@ -1054,17 +1058,15 @@ impl CsmApp {
     }
 
     /// A toast that says something failed, and why: drawn as an error, and it stays longer.
-    pub fn error_toast(&mut self, ctx: &egui::Context, text: impl Into<String>) {
+    pub fn error_toast(&mut self, ctx: &egui::Context, text: impl Into<Msg>) {
         self.push_toast(ctx, text.into(), true);
     }
 
-    fn push_toast(&mut self, ctx: &egui::Context, text: String, error: bool) {
-        // Shortcuts in the text as this OS names them (Cmd on a Mac).
-        let text = crate::keys::os_label(&text).into_owned();
+    fn push_toast(&mut self, ctx: &egui::Context, msg: Msg, error: bool) {
         let now = ctx.input(|i| i.time);
         let secs = if error { theme::timing::ERROR_TOAST_SECS } else { theme::timing::TOAST_SECS };
         self.ui.toasts.retain(|t| t.until > now);
-        self.ui.toasts.push(Toast { text, until: now + f64::from(secs), error });
+        self.ui.toasts.push(Toast { msg, until: now + f64::from(secs), error });
         if self.ui.toasts.len() > 3 {
             self.ui.toasts.remove(0);
         }
@@ -1509,7 +1511,7 @@ impl CsmApp {
                 csm_engine::Event::ConsentResolved { request_id } => {
                     self.ui.consents.retain(|r| r["request_id"].as_u64() != Some(*request_id));
                 }
-                csm_engine::Event::Error { message } => self.toast(ctx, message.clone()),
+                csm_engine::Event::Error { message, msg } => self.toast(ctx, Msg::from_wire(msg.as_ref(), message.clone())),
                 csm_engine::Event::WindowShowRequested => {
                     crate::notify::show_window(ctx);
                     self.shown();
@@ -1648,7 +1650,7 @@ impl CsmApp {
                         host.renderer.fonts.use_face(None);
                         let now = ctx.input(|i| i.time);
                         self.ui.toasts.retain(|t| t.until > now);
-                        self.ui.toasts.push(Toast { text, until: now + f64::from(theme::timing::TOAST_SECS), error: false });
+                        self.ui.toasts.push(Toast { msg: Msg::Text(text), until: now + f64::from(theme::timing::TOAST_SECS), error: false });
                     }
                 }
                 if let Some(atlas) = host.renderer.atlas.as_mut() {
@@ -2027,6 +2029,7 @@ impl CsmApp {
                 self.run(ctx, Action::Tool("consent_answer", json!({"request_id": request_id, "answer": answer})));
             }
             Action::Toast(t) => self.toast(ctx, t),
+            Action::QuickGroup(group) => self.ui.quick.group = group,
             Action::UploadFiles { session, paths } => {
                 let name = self.model.session(&session).map(|s| s.name.clone()).unwrap_or_default();
                 match self.backend.upload_files(&session, paths) {

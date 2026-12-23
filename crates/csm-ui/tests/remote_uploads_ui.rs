@@ -67,7 +67,7 @@ fn run(h: &mut H, action: Action) {
 }
 
 fn toasts(h: &H) -> Vec<String> {
-    h.state().ui.toasts.iter().map(|t| t.text.clone()).collect()
+    h.state().ui.toasts.iter().map(|t| t.msg.render()).collect()
 }
 
 fn spaced_path() -> &'static str {

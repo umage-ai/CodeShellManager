@@ -16,6 +16,8 @@ csm-pty = { path = "../csm-pty" }
 csm-term = { path = "../csm-term" }
 csm-engine = { path = "../csm-engine" }
 csm-services = { path = "../csm-services" }
+# The message an engine or a remote window sends with a toast (`msg.rs`): key, values, English.
+csm-peer-proto = { path = "../csm-peer-proto" }
 egui = "0.36"
 # SVG icons (the mock-up's Lucide-style set) rasterised at the on-screen size with resvg.
 egui_extras = { version = "0.36", default-features = false, features = ["svg"] }
@@ -29,5 +31,4 @@ log = "0.4"
 [dev-dependencies]
 egui_kittest = { version = "0.36", features = ["wgpu", "snapshot"] }
 tempfile = "3"
-csm-peer-proto = { path = "../csm-peer-proto" }
 image = { version = "0.25", default-features = false, features = ["png"] }

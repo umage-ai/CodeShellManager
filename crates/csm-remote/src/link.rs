@@ -378,7 +378,14 @@ impl Worker {
     fn notice(&mut self, e: WireEvent) {
         match self.notices.admit(Instant::now()) {
             Verdict::Pass => self.send(Up::Event(e)),
-            Verdict::DropNoted => self.send(Up::Event(WireEvent::Toast { message: "More notifications were dropped.".into() })),
+            Verdict::DropNoted => self.send(Up::Event(WireEvent::Toast {
+                message: "More notifications were dropped.".into(),
+                msg: Some(csm_peer_proto::WireMessage::new(
+                    csm_peer_proto::keys::NOTIFICATIONS_DROPPED,
+                    &[],
+                    "More notifications were dropped.",
+                )),
+            })),
             Verdict::Drop => {}
         }
     }

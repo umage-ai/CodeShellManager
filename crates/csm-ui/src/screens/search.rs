@@ -402,7 +402,7 @@ pub fn show(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) {
                 } else if *reopenable {
                     app.ui.search.offer = Some((session_id.clone(), session_name.clone()));
                 } else {
-                    actions.push(Action::Toast(format!("“{session_name}” is closed and its configuration was not kept.")));
+                    actions.push(Action::Toast(format!("“{session_name}” is closed and its configuration was not kept.").into()));
                 }
             }
             Item::Note { folder, session_ids, .. } => {
@@ -411,7 +411,7 @@ pub fn show(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) {
                     actions.push(Action::Tool("session_focus", json!({"session_id": id})));
                     actions.push(Action::Tool("inspector_show", json!({"tab": "notes"})));
                 } else {
-                    actions.push(Action::Toast(format!("No open session in {folder}: open one there to read the note.")));
+                    actions.push(Action::Toast(format!("No open session in {folder}: open one there to read the note.").into()));
                 }
             }
             Item::Session { .. } | Item::NotesHead { .. } => {}

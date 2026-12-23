@@ -243,10 +243,10 @@ impl From<&Event> for wire::Event {
             Event::LayoutChanged => wire::Event::LayoutChanged,
             Event::InboxChanged => wire::Event::InboxChanged,
             Event::FocusRequested { session_id } => wire::Event::FocusRequested { session_id: session_id.clone() },
-            Event::Toast { message } => wire::Event::Toast { message: message.clone() },
+            Event::Toast { message, msg } => wire::Event::Toast { message: message.clone(), msg: msg.clone() },
             Event::ConsentRequested { request } => wire::Event::ConsentRequested { request: request.clone() },
             Event::ConsentResolved { request_id } => wire::Event::ConsentResolved { request_id: *request_id },
-            Event::Error { message } => wire::Event::Error { message: message.clone() },
+            Event::Error { message, msg } => wire::Event::Error { message: message.clone(), msg: msg.clone() },
             Event::QuitProgress { session_id, phase, elapsed_ms } => {
                 wire::Event::QuitProgress { session_id: session_id.clone(), phase: phase.clone(), elapsed_ms: *elapsed_ms }
             }
@@ -309,10 +309,18 @@ mod tests {
             Event::LayoutChanged,
             Event::InboxChanged,
             Event::FocusRequested { session_id: "s1".into() },
-            Event::Toast { message: "Started claude.".into() },
+            Event::Toast { message: "Started claude.".into(), msg: None },
             Event::ConsentRequested { request: json!({"tool": "session_send_text", "id": 4}) },
             Event::ConsentResolved { request_id: 4 },
-            Event::Error { message: "boom".into() },
+            Event::Error { message: "boom".into(), msg: None },
+            Event::Toast {
+                message: "Copied to the clipboard by Odulodo".into(),
+                msg: Some(csm_peer_proto::WireMessage::new(
+                    csm_peer_proto::keys::COPIED_BY,
+                    &["Odulodo"],
+                    "Copied to the clipboard by Odulodo",
+                )),
+            },
             Event::QuitProgress { session_id: "s1".into(), phase: "forced".into(), elapsed_ms: 1500 },
             Event::QuitReady,
             Event::WindowShowRequested,

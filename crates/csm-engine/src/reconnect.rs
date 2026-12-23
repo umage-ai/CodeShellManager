@@ -199,7 +199,8 @@ pub(crate) fn attempt(ctx: &mut Ctx<'_>, id: &str) -> Result<(), String> {
     if let Err(msg) = lifecycle::launch(ctx, id, true) {
         log::warn!("session {id}: could not reconnect: {msg}");
         forget(ctx.state, id);
-        ctx.events.toast(format!("Could not reconnect {}: {msg}", lifecycle::display_name(ctx.state, id)));
+        let name = lifecycle::display_name(ctx.state, id);
+        ctx.events.toast_msg(csm_peer_proto::keys::COULD_NOT_RECONNECT, &[name.as_str(), msg.as_str()], format!("Could not reconnect {name}: {msg}"));
         return Err(msg);
     }
     if let Some(rt) = ctx.state.rt.sessions.get_mut(id) {

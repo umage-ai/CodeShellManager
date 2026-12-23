@@ -1335,7 +1335,7 @@ fn new_session_panel(ui: &mut Ui, f: &csm_engine::NewSessionView, q: &mut QuickO
         q.new_pending = false;
         // The add-on's line (for example "Launched agent-x") outlives the dialog as a toast.
         if let Some(line) = f.submit_text.clone() {
-            actions.push(Action::Toast(line));
+            actions.push(Action::Toast(line.into()));
         }
         actions.push(Action::CloseOverlays);
         return;
