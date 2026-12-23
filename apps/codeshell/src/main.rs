@@ -724,6 +724,10 @@ fn run_remote_window(args: &Args, host_id: String, fonts: FontSet) {
         options,
         Box::new(move |cc| {
             app_created.store(true, Ordering::Relaxed);
+            // The same start-up language as the main window: this window's chain loads the settings
+            // and draws its first frame too, so it must not rely on the other window having run
+            // (`docs/i18n.md`).
+            csm_ui::i18n::set_language(csm_ui::i18n::startup_language());
             csm_ui::app::setup(&cc.egui_ctx, theme_kind);
             // The link's worker wakes this window when the office sends anything (snapshots,
             // replies, terminal output, the link's state): eframe draws no frame on its own.
@@ -1056,6 +1060,11 @@ fn main() {
         options,
         Box::new(move |cc| {
             app_created.store(true, Ordering::Relaxed);
+            // The window starts in the system locale's language (English unless the locale is
+            // Chinese). Set on the UI's existing start-up chain, before `CsmApp::new` loads the
+            // settings and draws the first frame, so the first frame is already right; the stored
+            // `Language` setting takes over once the settings arrive (`docs/i18n.md`).
+            csm_ui::i18n::set_language(csm_ui::i18n::startup_language());
             csm_ui::app::setup(&cc.egui_ctx, theme_kind);
             let ctx = cc.egui_ctx.clone();
             let _ = window.set(ctx.clone());

@@ -913,7 +913,7 @@ fn pairing_card(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
             caption(ui, "Allow only if the other screen shows the same four digits. At Full access a paired device can type into your sessions, like an SSH key to this machine.");
             const LEVELS: [(&str, &str); 3] = [("Full", "full"), ("Operator", "operator"), ("Viewer", "viewer")];
             let names: Vec<&str> = LEVELS.iter().map(|l| l.0).collect();
-            if let Some(i) = widgets::segmented(ui, "pair-level", &names, Some(app.ui.remote.level_new.min(2))) {
+            if let Some(i) = widgets::segmented(ui, "pair-level", "pair-level", &names, Some(app.ui.remote.level_new.min(2))) {
                 app.ui.remote.level_new = i;
             }
             let level = LEVELS.get(app.ui.remote.level_new).map_or("full", |l| l.1);

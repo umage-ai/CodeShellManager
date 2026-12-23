@@ -62,7 +62,7 @@ fn picker(ui: &mut Ui, list: &DocList, on: &DocEntry) -> Option<String> {
     let font = theme::medium(text::SMALL);
     let need: f32 = labels.iter().map(|l| widgets::text_width(ui, l, font.clone()) + space::LG + space::XS + space::XXS).sum::<f32>() + space::XXS;
     if need <= ui.available_width() {
-        return widgets::segmented(ui, "Doc", &labels, selected).and_then(|i| list.entries.get(i)).map(|e| e.rel.clone());
+        return widgets::segmented(ui, "Doc", "Doc", &labels, selected).and_then(|i| list.entries.get(i)).map(|e| e.rel.clone());
     }
     let mut picked = None;
     egui::ComboBox::from_id_salt(("docs-pick", list.folder.as_str())).selected_text(on.label()).width(ui.available_width()).show_ui(ui, |ui| {

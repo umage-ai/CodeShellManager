@@ -380,7 +380,7 @@ fn toolbar(ui: &mut Ui, app: &mut CsmApp) {
     ui.horizontal(|ui| {
         let labels: Vec<&str> = Range::ALL.iter().map(|r| r.label()).collect();
         let sel = Range::ALL.iter().position(|r| *r == page.range);
-        if let Some(i) = widgets::segmented(ui, "Range", &labels, sel)
+        if let Some(i) = widgets::segmented(ui, "Range", "Range", &labels, sel)
             && let Some(r) = Range::ALL.get(i)
         {
             page.range = *r;
@@ -544,7 +544,7 @@ fn chart_card(ui: &mut Ui, app: &mut CsmApp, days: &[DayRow]) {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let sel = Some(usize::from(metric == Metric::Tokens));
-                if let Some(i) = widgets::segmented(ui, "Chart", &["Cost", "Tokens"], sel) {
+                if let Some(i) = widgets::segmented(ui, "Chart", "Chart", &["Cost", "Tokens"], sel) {
                     app.ui.usage_page.metric = if i == 0 { Metric::Cost } else { Metric::Tokens };
                 }
             });
@@ -702,7 +702,7 @@ fn table_card(ui: &mut Ui, app: &mut CsmApp, rows: &[GroupRow], truncated: bool)
             let groups = page.groups();
             let labels: Vec<&str> = groups.iter().map(|g| group_label(*g)).collect();
             let sel = groups.iter().position(|g| *g == by);
-            if let Some(i) = widgets::segmented(ui, "Group by", &labels, sel) {
+            if let Some(i) = widgets::segmented(ui, "Group by", "Group by", &labels, sel) {
                 app.ui.usage_page.group = groups.get(i).copied();
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

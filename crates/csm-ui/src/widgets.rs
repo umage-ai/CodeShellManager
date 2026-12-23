@@ -631,7 +631,7 @@ pub fn toggle(ui: &mut Ui, on: bool, label: &str, hint: Option<&str>) -> Respons
 }
 
 /// A segmented control (`.seg`): one of `options` is on. Returns the index clicked, if any.
-pub fn segmented(ui: &mut Ui, id: &str, options: &[&str], selected: Option<usize>) -> Option<usize> {
+pub fn segmented(ui: &mut Ui, id: &str, name: &str, options: &[&str], selected: Option<usize>) -> Option<usize> {
     let t = Tokens::get(ui.ctx());
     let font = crate::theme::medium(text::SMALL);
     let widths: Vec<f32> = options.iter().map(|o| text_width(ui, o, font.clone()) + space::LG + space::XS).collect();
@@ -657,7 +657,7 @@ pub fn segmented(ui: &mut Ui, id: &str, options: &[&str], selected: Option<usize
             ui.painter().rect_filled(b, CornerRadius::same(radius::sm() + 1), t.row_hover);
         }
         ui.painter().text(b.center(), Align2::CENTER_CENTER, *o, font.clone(), if on || r.hovered() { t.fg } else { t.muted });
-        let label = format!("{id}: {o}");
+        let label = format!("{name}: {o}");
         r.widget_info(move || WidgetInfo::selected(WidgetType::RadioButton, true, on, label.clone()));
         if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
             picked = Some(i);

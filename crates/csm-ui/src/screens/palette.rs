@@ -13,13 +13,11 @@ use crate::app::{Action, CsmApp, Menu, Overlay, ProfilePick, PromptKind, QuickOp
 use crate::backend::{ToolInfo, ToolPort};
 use crate::dialog_keys::{self, Controls, Field, Pressed, Slot};
 use crate::git_model::{WorktreeRow, folder_key};
+use crate::i18n::{tf, tr};
 use crate::icons;
 use crate::model::{SessionView, Status, UiModel, fuzzy};
 use crate::theme::{self, Tokens, icon, radius, size, space, text};
 use crate::widgets::{self, ButtonKind, middle_fit};
-
-/// The quick-open's folder-dialog button.
-const BROWSE: &str = "Browse…";
 
 /// One row of the palette.
 #[derive(Debug, Clone, PartialEq)]
@@ -1532,16 +1530,29 @@ fn set_place(q: &mut QuickOpenState, place: usize, os: Os) {
 /// The key caps of the dialog's footer and what each does.
 fn footer_hints(q: &QuickOpenState, in_form: bool, cmd: &str) -> Vec<(&'static str, String)> {
     if q.edit.is_some() {
-        vec![("Enter", "save".to_string()), ("Esc", "cancel".to_string()), ("", "A new folder, command or connection needs a restart".to_string())]
+        vec![
+            ("Enter", tr("new_session.hint_save").to_string()),
+            ("Esc", tr("new_session.hint_cancel").to_string()),
+            ("", tr("new_session.hint_restart").to_string()),
+        ]
     } else if in_form {
-        vec![("Enter", "create".to_string()), ("Alt 1", "back to the session".to_string()), ("Esc", "close".to_string())]
+        vec![
+            ("Enter", tr("new_session.hint_create").to_string()),
+            ("Alt 1", tr("new_session.hint_back").to_string()),
+            ("Esc", tr("new_session.hint_close").to_string()),
+        ]
     } else {
         let short: String = cmd.chars().take(24).collect();
-        let mut v = vec![("Enter", format!("start {short}")), ("Ctrl Enter", "start, keep open".to_string()), ("Tab", "next control".to_string()), ("Left Right", "command".to_string())];
+        let mut v = vec![
+            ("Enter", tf("new_session.hint_start", &[&short])),
+            ("Ctrl Enter", tr("new_session.hint_keep").to_string()),
+            ("Tab", tr("new_session.hint_next").to_string()),
+            ("Left Right", tr("new_session.hint_command").to_string()),
+        ];
         if !q.remote {
-            v.push(("Up Down", "folders".to_string()));
+            v.push(("Up Down", tr("new_session.hint_folders").to_string()));
         }
-        v.push(("Esc", "close".to_string()));
+        v.push(("Esc", tr("new_session.hint_close").to_string()));
         v
     }
 }
@@ -1887,21 +1898,21 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
             let accent = model.session(id).map_or(t.blue, |s| t.accent(s.accent));
             let stripe = Rect::from_center_size(pos2(hr.min.x + PAD + size::STRIPE / 2.0, hr.center().y), vec2(size::STRIPE, space::LG));
             ui.painter().rect_filled(stripe, CornerRadius::same(radius::sm() / 2), accent);
-            let tr = ui.painter().text(pos2(stripe.max.x + space::SM, hr.center().y), Align2::LEFT_CENTER, "Edit session", theme::semibold(text::TITLE), t.fg);
+            let tr_title = ui.painter().text(pos2(stripe.max.x + space::SM, hr.center().y), Align2::LEFT_CENTER, tr("new_session.edit_title"), theme::semibold(text::TITLE), t.fg);
             let nr = Rect::from_min_max(
-                pos2(tr.max.x + space::LG, hr.min.y + space::XS + space::XXS),
-                pos2((hr.max.x - PAD - kw - space::MD).max(tr.max.x + space::LG + space::XXL), hr.max.y - space::XS - space::XXS),
+                pos2(tr_title.max.x + space::LG, hr.min.y + space::XS + space::XXS),
+                pos2((hr.max.x - PAD - kw - space::MD).max(tr_title.max.x + space::LG + space::XXL), hr.max.y - space::XS - space::XXS),
             );
             let name = egui::TextEdit::singleline(&mut q.name)
                 .id(Id::new("quick-name"))
-                .hint_text(egui::RichText::new("Name").color(t.faint))
+                .hint_text(egui::RichText::new(tr("new_session.name")).color(t.faint))
                 .font(theme::regular(text::BODY))
                 .vertical_align(egui::Align::Center);
             let r = ui.put(nr, name);
             r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Session name"));
             qstop_text(ui, &r, "session-name");
         } else {
-            ui.painter().text(pos2(hr.min.x + PAD, hr.center().y), Align2::LEFT_CENTER, "New session", theme::semibold(text::TITLE), t.fg);
+            ui.painter().text(pos2(hr.min.x + PAD, hr.center().y), Align2::LEFT_CENTER, tr("new_session.title"), theme::semibold(text::TITLE), t.fg);
         }
         if tabs_on {
             form_tabs(ui, &new_forms, &mut q, &mut form_actions);
@@ -1920,15 +1931,22 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
             let cur = place_of(&q);
             section(
                 ui,
-                "Where",
+                tr("new_session.where"),
                 |ui| {
                     let max = size::NEW_SESSION_CHIP_MAX_W;
                     ui.spacing_mut().item_spacing.x = space::XS + space::XXS;
                     // Drawn right to left; Tab reads left to right (This PC, SSH, WSL).
                     let first = quick_reserve(ui.ctx(), place_count(Os::current()), false, "where");
-                    for (i, l, tip) in [(2, "WSL", "A Linux distribution under WSL (Alt+R cycles)"), (1, "SSH", "A host over SSH (Alt+R cycles)"), (0, "This PC", "A local folder (Alt+R cycles)")].into_iter().filter(|(i, ..)| *i < place_count(Os::current())) {
+                    for (i, en, l, tip) in [
+                        (2, "WSL", tr("new_session.wsl"), "A Linux distribution under WSL (Alt+R cycles)"),
+                        (1, "SSH", tr("new_session.ssh"), "A host over SSH (Alt+R cycles)"),
+                        (0, "This PC", tr("new_session.this_pc"), "A local folder (Alt+R cycles)"),
+                    ]
+                    .into_iter()
+                    .filter(|(i, ..)| *i < place_count(Os::current()))
+                    {
                         let r = chip(ui, l, false, cur == i, max, tip);
-                        let label = format!("Run on: {l}");
+                        let label = format!("Run on: {en}");
                         r.widget_info(move || egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, cur == i, label.clone()));
                         if qstop_at(ui, &r, first + i) {
                             place_pick = Some(i);
@@ -1938,10 +1956,10 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
                 |ui| {
                     if !q.remote {
                         // The folder: a field with Browse… beside it, then the folders it matches.
-                        let hint = if q.edit.is_some() { "A folder path" } else { "Type a folder name or a path" };
+                        let hint = if q.edit.is_some() { tr("new_session.folder_hint_edit") } else { tr("new_session.folder_hint") };
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = space::SM;
-                            let bw = widgets::button_width(ui, Some("folder"), BROWSE, None);
+                            let bw = widgets::button_width(ui, Some("folder"), tr("new_session.browse"), None);
                             let ew = (ui.available_width() - bw - space::SM).max(space::XXL * 2.0);
                             let edit = egui::TextEdit::singleline(&mut q.query)
                                 .id(Id::new("quick-input"))
@@ -1964,7 +1982,7 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
                             let field = qstop_text(ui, &resp, "folder");
                             ui.ctx().data_mut(|d| d.insert_temp(quick_field_key(), field));
                             // Browse…: a native folder dialog, shown by the host after this frame.
-                            let browse_btn = widgets::button(ui, ButtonKind::Secondary, Some("folder"), BROWSE, None).on_hover_text("Choose a folder with the system's folder dialog");
+                            let browse_btn = widgets::button(ui, ButtonKind::Secondary, Some("folder"), tr("new_session.browse"), None).on_hover_text(tr("new_session.browse_tip"));
                             if qstop(ui, &browse_btn, false, "browse") {
                                 browse = true;
                             }
@@ -1972,14 +1990,14 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
                         // Typing resets `navigated` (below, after the card), so a change this frame counts as unset.
                         let path_wins = q.edit.is_none() && (changed || !q.navigated) && typed_path(&q.query).is_some();
                         ui.horizontal(|ui| {
-                            widgets::caps(ui, if q.query.trim().is_empty() { "Recent folders" } else { "Folders" });
+                            widgets::caps(ui, if q.query.trim().is_empty() { tr("new_session.recent") } else { tr("new_session.folders") });
                         });
                         let create = if q.edit.is_none() { model.folder_probes.get(&folder_key(&q.query)).filter(|p| p.can_create && !p.exists && !p.missing.is_empty()) } else { None };
                         let create = create.filter(|_| typed_path(&q.query).is_some());
                         if let Some(p) = create {
                             let path = q.query.trim();
                             let many = p.missing.len() > 1;
-                            let title = format!("Create {} “{path}” and start here", if many { "folders" } else { "folder" });
+                            let title = tf(if many { "new_session.create_folders" } else { "new_session.create_folder" }, &[path]);
                             let caption = if many {
                                 format!("Makes {} folders in {}: {}", p.missing.len(), p.ancestor, p.missing.join("\\"))
                             } else {
@@ -2007,19 +2025,19 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
                         }
                         if create.is_some() {
                             if path_wins {
-                                ui.add(egui::Label::new(egui::RichText::new("Enter asks to create the folder, then starts here.").font(theme::regular(text::CAPTION)).color(t.muted)).wrap());
+                                ui.add(egui::Label::new(egui::RichText::new(tr("new_session.enter_create")).font(theme::regular(text::CAPTION)).color(t.muted)).wrap());
                             }
                         } else if rows.is_empty() {
                             let msg = if q.query.trim().is_empty() {
-                                "No recent folders yet. Type a path, or Browse… for one.".to_string()
+                                tr("new_session.no_recent").to_string()
                             } else {
-                                format!("No folder matches. Enter starts in “{}” if it exists.", q.query.trim())
+                                tf("new_session.no_match", &[q.query.trim()])
                             };
                             ui.add(egui::Label::new(egui::RichText::new(msg).font(theme::regular(text::BODY)).color(t.muted)).wrap());
                         } else if path_wins {
                             ui.add(
                                 egui::Label::new(
-                                    egui::RichText::new(format!("Enter starts in “{}”. Down picks a folder below.", q.query.trim())).font(theme::regular(text::CAPTION)).color(t.muted),
+                                    egui::RichText::new(tf("new_session.enter_starts", &[q.query.trim()])).font(theme::regular(text::CAPTION)).color(t.muted),
                                 )
                                 .wrap(),
                             );
@@ -2050,8 +2068,8 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
                             } else {
                                 f.tag.clone()
                             };
-                            let tr = ui.painter().text(pos2(rect.max.x - space::SM, cy), Align2::RIGHT_CENTER, &tag, theme::regular(text::CAPTION), t.muted);
-                            let mut right = tr.min.x - space::SM;
+                            let tag_rect = ui.painter().text(pos2(rect.max.x - space::SM, cy), Align2::RIGHT_CENTER, &tag, theme::regular(text::CAPTION), t.muted);
+                            let mut right = tag_rect.min.x - space::SM;
                             if let Some(b) = &f.branch {
                                 let cw = (widgets::text_width(ui, b, theme::mono(text::MONO_SM)) + space::XL + space::XS).min(size::BRANCH_MAX_W + space::XXL);
                                 // A narrow dialog keeps the room for the name and path (the tooltip has the branch).
@@ -2099,11 +2117,11 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
                                 RemoteKind::Ssh => {
                                     conn_field(ui, "Host", &mut q.host, "user@host", size::NEW_SESSION_FIELD_W);
                                     conn_field(ui, "Port", &mut q.ssh_port, "22", size::GRID_TILE_W);
-                                    conn_field(ui, "Remote folder", &mut q.remote_folder, "/srv/app", size::NEW_SESSION_FIELD_W);
+                                    conn_field(ui, tr("new_session.remote_folder"), &mut q.remote_folder, "/srv/app", size::NEW_SESSION_FIELD_W);
                                     // The private key (`ssh -i`), typed or picked; blank: ssh's own.
                                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Max), |ui| {
                                         ui.spacing_mut().item_spacing.x = space::SM;
-                                        conn_field(ui, "Key file", &mut q.ssh_key_file, "blank: ssh-agent / ~/.ssh", size::NEW_SESSION_FIELD_W);
+                                        conn_field(ui, tr("new_session.key_file"), &mut q.ssh_key_file, "blank: ssh-agent / ~/.ssh", size::NEW_SESSION_FIELD_W);
                                         let b = widgets::button(ui, ButtonKind::Secondary, None, "Browse…", None)
                                             .on_hover_text("Pick the private key this session logs in with (ssh -i). Port forwards and run commands use it too.");
                                         if qstop(ui, &b, false, "key-browse") {
@@ -2119,7 +2137,7 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
                                     }
                                     conn_field(ui, "Distro", &mut q.distro, "Ubuntu", size::NEW_SESSION_FIELD_W);
                                     conn_field(ui, "User", &mut q.wsl_user, "default", size::GRID_TILE_W);
-                                    conn_field(ui, "Linux folder", &mut q.linux_folder, "~/src (blank: home)", size::NEW_SESSION_FIELD_W);
+                                    conn_field(ui, tr("new_session.linux_folder"), &mut q.linux_folder, "~/src (blank: home)", size::NEW_SESSION_FIELD_W);
                                 }
                             }
                         });
@@ -2144,10 +2162,10 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
             // COMMAND: Left and Right cycle it while the row has the focus; the first is the default.
             section(
                 ui,
-                "Command",
+                tr("new_session.command"),
                 |ui| {
-                    ui.label(egui::RichText::new("cycles").font(theme::regular(text::CAPTION)).color(t.faint));
-                    widgets::kbd(ui, "Left Right").on_hover_text("With the focus on this row, Left and Right change the command (Tab and Shift+Tab move between the controls)");
+                    ui.label(egui::RichText::new(tr("new_session.cycles")).font(theme::regular(text::CAPTION)).color(t.faint));
+                    widgets::kbd(ui, "Left Right").on_hover_text(tr("new_session.command_cycles_tip"));
                 },
                 |ui| {
                     let max = ui.available_width().min(size::NEW_SESSION_CHIP_MAX_W);
@@ -2168,7 +2186,7 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
                         // A command for this session only, typed below.
                         let other = commands.len();
                         let on = q.cmd >= other;
-                        let r = chip(ui, "Other…", false, on, max, "Type a command for this session only");
+                        let r = chip(ui, tr("new_session.other"), false, on, max, tr("new_session.command_other_tip"));
                         r.widget_info(move || egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, on, "Command: other"));
                         if r.clicked() {
                             q.cmd = other;
@@ -2196,13 +2214,13 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
                     if q.cmd >= commands.len() {
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = vec2(space::MD, space::SM);
-                            let hint = if q.edit.is_some() { "blank: keep the session's command" } else { "blank: the default command" };
-                            conn_field(ui, "Command for this session", &mut q.typed_cmd, hint, size::NEW_SESSION_FIELD_W * 1.5);
+                            let hint = if q.edit.is_some() { tr("new_session.blank_keep") } else { tr("new_session.blank_default") };
+                            conn_field(ui, tr("new_session.command_session"), &mut q.typed_cmd, hint, size::NEW_SESSION_FIELD_W * 1.5);
                         });
                         if q.edit.is_none() {
                             let r = ui
-                                .checkbox(&mut q.save_cmd, egui::RichText::new("Also save it as a launch command").font(theme::regular(text::CAPTION)))
-                                .on_hover_text("Adds it to Settings › Launch commands, so it is a choice here next time");
+                                .checkbox(&mut q.save_cmd, egui::RichText::new(tr("new_session.save_launch")).font(theme::regular(text::CAPTION)))
+                                .on_hover_text(tr("new_session.save_launch_tip"));
                             if qstop(ui, &r, false, "save-cmd") && !r.clicked() {
                                 q.save_cmd = !q.save_cmd;
                             }
@@ -2217,16 +2235,16 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
             if q.edit.is_none() {
                 section(
                     ui,
-                    "Group",
+                    tr("new_session.group"),
                     |_| {},
                     |ui| {
                         ui.horizontal_wrapped(|ui| {
-                            let gname = q.group.as_deref().and_then(|g| model.group(g)).map_or_else(|| "Ungrouped".to_string(), |g| g.name.clone());
-                            let gr = widgets::button(ui, ButtonKind::Secondary, Some("layers"), &gname, None).on_hover_text("The group the new session joins: suggested from the scope; pick another (Alt+G)");
+                            let gname = q.group.as_deref().and_then(|g| model.group(g)).map_or_else(|| tr("sidebar.ungrouped").to_string(), |g| g.name.clone());
+                            let gr = widgets::button(ui, ButtonKind::Secondary, Some("layers"), &gname, None).on_hover_text(tr("new_session.group_tip"));
                             if qstop(ui, &gr, false, "group") || alt_group {
                                 open_group_menu = Some(gr.rect.left_bottom());
                             }
-                            ui.label(egui::RichText::new("New sessions join this group in the sidebar.").font(theme::regular(text::CAPTION)).color(t.faint));
+                            ui.label(egui::RichText::new(tr("new_session.group_hint")).font(theme::regular(text::CAPTION)).color(t.faint));
                         });
                     },
                 );
@@ -2235,27 +2253,31 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
         // Footer: the keys, and the buttons that do the same.
         let cmd = match commands.get(q.cmd) {
             Some(c) => c.clone(),
-            None if q.typed_cmd.trim().is_empty() => "the default command".to_string(),
+            None if q.typed_cmd.trim().is_empty() => tr("new_session.default_command").to_string(),
             None => q.typed_cmd.trim().to_string(),
         };
         let hints = footer_hints(&q, form.is_some(), &cmd);
         let edit = q.edit.is_some();
         let nsib = q.siblings.len();
         let start_label = if edit {
-            "Save".to_string()
+            tr("new_session.save").to_string()
         } else if nsib > 0 {
-            format!("Start in {}", nsib + 1)
+            tf("new_session.start_in", &[&(nsib + 1).to_string()])
         } else {
-            "Start".to_string()
+            tr("new_session.start").to_string()
         };
         let start_tip = if edit {
-            "Save the changes (Enter)".to_string()
+            tr("new_session.save_tip").to_string()
         } else if nsib > 0 {
-            format!("Start {cmd} here and in {nsib} sibling worktree{} (Enter)", if nsib == 1 { "" } else { "s" })
+            if nsib == 1 {
+                tf("new_session.start_siblings_one", &[&cmd])
+            } else {
+                tf("new_session.start_siblings_many", &[&cmd, &nsib.to_string()])
+            }
         } else {
-            format!("Start {cmd} (Enter)")
+            tf("new_session.start_tip", &[&cmd])
         };
-        let keep_label = "Start and keep open";
+        let keep_label = tr("new_session.start_keep");
         let mut buttons = |ui: &mut Ui| {
             if form.is_some() {
                 return;
@@ -2271,7 +2293,7 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>) 
                 let keep = ui
                     .add_enabled_ui(can_start, |ui| {
                         widgets::button(ui, ButtonKind::Secondary, None, keep_label, None)
-                            .on_hover_text(crate::keys::os_label("Start it and keep this dialog open for the next one (Ctrl+Enter)").into_owned())
+                            .on_hover_text(tr("new_session.keep_tip"))
                     })
                     .inner;
                 if qstop_at(ui, &keep, keep_first) && can_start {

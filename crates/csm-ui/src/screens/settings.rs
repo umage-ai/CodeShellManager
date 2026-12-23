@@ -7,10 +7,12 @@ use egui::{Align2, CornerRadius, Id, Rect, Sense, Stroke, Ui, UiBuilder, Vec2, p
 use serde_json::{Value, json};
 
 use crate::app::{Action, CsmApp, SettingsSection};
+use crate::i18n::tr;
 use crate::icons;
 use crate::model::GroupMode;
 use crate::theme::{self, Tokens, icon, radius, semibold, size, space, text};
 use crate::widgets::{self, ButtonKind};
+use csm_core::models::Language;
 use csm_core::terminal_font::{BUILTIN_LABEL, FamilyChoice, family_choice};
 
 fn set(key: &str, value: Value) -> Action {
@@ -382,7 +384,7 @@ fn close_action(ui: &mut Ui, app: &CsmApp, actions: &mut Vec<Action>) {
             ];
             let labels = choices.map(|(_, _, l)| l);
             let sel = choices.iter().position(|(a, _, _)| *a == app.prefs.close_action);
-            if let Some(i) = widgets::segmented(ui, "When I close the window", &labels, sel)
+            if let Some(i) = widgets::segmented(ui, "When I close the window", "When I close the window", &labels, sel)
                 && let Some((_, id, _)) = choices.get(i)
             {
                 actions.push(set("CloseAction", json!(id)));
@@ -455,13 +457,39 @@ fn storage(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     });
 }
 
+/// Settings › Appearance › Language: the UI's language (`Language`). "System default" writes
+/// `null` (follow the system locale; English unless the host applies one) and switches to that
+/// locale at once, as do the other two with their code. The switch is immediate, then
+/// `settings_set` persists it; a failed save leaves the app drawing in the picked language until
+/// the next start.
+fn language(ui: &mut Ui, app: &CsmApp, actions: &mut Vec<Action>) {
+    section(ui, tr("settings.language"));
+    let names = [tr("settings.language_follow"), Language::En.name(), Language::ZhCn.name()];
+    let selected = match app.prefs.language {
+        None => Some(0),
+        Some(Language::En) => Some(1),
+        Some(Language::ZhCn) => Some(2),
+    };
+    if let Some(i) = widgets::segmented(ui, "settings-language", tr("settings.language"), &names, selected) {
+        let (value, shown) = match i {
+            1 => (json!("en"), Language::En),
+            2 => (json!("zh-CN"), Language::ZhCn),
+            _ => (Value::Null, crate::i18n::startup_language()),
+        };
+        crate::i18n::set_language(shown);
+        actions.push(set("Language", value));
+    }
+    caption(ui, tr("settings.language_hint"));
+}
+
 fn appearance(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
+    language(ui, app, actions);
     section(ui, "Theme");
     let cur = app.ui.settings.str("Theme").unwrap_or("dark").to_ascii_lowercase();
     let options = ["Dark", "Light", "System"];
     let ids = ["dark", "light", "system"];
     let sel = ids.iter().position(|i| *i == cur || (cur == "mocha" && *i == "dark") || (cur == "latte" && *i == "light"));
-    if let Some(i) = widgets::segmented(ui, "Theme", &options, sel)
+    if let Some(i) = widgets::segmented(ui, "Theme", "Theme", &options, sel)
         && let Some(id) = ids.get(i)
     {
         actions.push(Action::Tool("theme_set", json!({"mode": id})));
@@ -650,7 +678,7 @@ fn slashed_zero(ui: &mut Ui, app: &CsmApp, actions: &mut Vec<Action>) {
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new("Slashed zero").font(theme::regular(text::BODY)).color(t.fg));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if let Some(i) = widgets::segmented(ui, "Slashed zero", &["Automatic", "On", "Off"], sel)
+            if let Some(i) = widgets::segmented(ui, "Slashed zero", "Slashed zero", &["Automatic", "On", "Off"], sel)
                 && Some(i) != sel
                 && let Some(v) = values.get(i)
             {
@@ -670,7 +698,7 @@ fn groups(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         GroupMode::Headers => 1,
         GroupMode::Flat => 2,
     };
-    if let Some(i) = widgets::segmented(ui, "Group view", &options, Some(sel))
+    if let Some(i) = widgets::segmented(ui, "Group view", "Group view", &options, Some(sel))
         && i != sel
     {
         let v = ["rail", "headers", "flat"].get(i).copied().unwrap_or("rail");

@@ -401,6 +401,9 @@ pub struct Prefs {
     pub option_as_meta: bool,
     /// The keyboard map: the defaults with the person's overrides (`keymap_*` tools, `csm_core::keymap`).
     pub keymap: csm_core::keymap::Keymap,
+    /// `Language`: the person's choice. `None` keeps the start-up language, which is English
+    /// unless the host set one from the system locale (`crate::i18n::startup_language`).
+    pub language: Option<csm_core::models::Language>,
 }
 
 impl Default for Prefs {
@@ -424,6 +427,7 @@ impl Default for Prefs {
             shift_enter_newline: true,
             option_as_meta: false,
             keymap: csm_core::keymap::Keymap::default(),
+            language: None,
         }
     }
 }
@@ -925,6 +929,9 @@ impl CsmApp {
         };
         // The settings the screens follow (theme, terminal font size and padding, the busy warning).
         app.dispatch.submit("settings_get", json!({}));
+        // The UI starts in English (`i18n`'s default). The stored `Language` setting takes over as
+        // soon as `settings_get` answers (`prefs_from_settings`); with none stored, the host decides
+        // whether to follow the system locale (`i18n::startup_language`, docs/i18n.md).
         // Whether remote access is on (the title bar's indicator). A read; off and unavailable
         // both answer quietly.
         app.dispatch.submit("peer_status", json!({}));
@@ -1395,8 +1402,14 @@ impl CsmApp {
         if let Some(v) = s.values.get("Keymap") {
             p.keymap = csm_core::keymap::Keymap::new(&csm_core::keymap::overrides_from_value(v));
         }
+        // `Language`: an explicit code wins; `null` (or absent) keeps the start-up language
+        // (English unless the host applied the system locale).
+        p.language = s.values.get("Language").and_then(|v| v.as_str()).and_then(csm_core::models::Language::from_code);
         crate::keys::note_keymap(&p.keymap);
         self.prefs = p;
+        if let Some(lang) = self.prefs.language {
+            crate::i18n::set_language(lang);
+        }
     }
 
     /// Settings → Keyboard: while a chord is being recorded, the next key press is that chord, and
