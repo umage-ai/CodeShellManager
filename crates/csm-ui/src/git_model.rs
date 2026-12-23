@@ -277,12 +277,12 @@ impl GitDetails {
                 d.worktrees = Some(parse_worktrees(&out.data["worktrees"]));
                 Some(Vec::new())
             }
-            (_, Err(e)) if READ_TOOLS.contains(&id) => Some(vec![Notice::Toast(first_line(&e.to_string()))]),
+            (_, Err(e)) if READ_TOOLS.contains(&id) => Some(vec![Notice::Toast(first_line(&e.to_string()).into())]),
             (_, Ok(out)) => {
                 d.failure = None;
                 d.branches = None;
                 d.generation = d.generation.wrapping_add(1);
-                Some(if out.message.is_empty() { Vec::new() } else { vec![Notice::Toast(out.message.clone())] })
+                Some(if out.message.is_empty() { Vec::new() } else { vec![Notice::Toast(out.message.clone().into())] })
             }
             (_, Err(e)) => {
                 self.seq = self.seq.wrapping_add(1);
@@ -291,7 +291,7 @@ impl GitDetails {
                 let d = self.map.entry(call.params.get("session_id").and_then(Value::as_str).unwrap_or_default().to_string()).or_default();
                 d.failure = Some(GitFailure { seq: self.seq, tool: id.to_string(), text });
                 d.generation = d.generation.wrapping_add(1);
-                Some(vec![Notice::Toast(toast)])
+                Some(vec![Notice::Toast(toast.into())])
             }
         }
     }

@@ -16,6 +16,7 @@ use egui::{Align2, CornerRadius, CursorIcon, Id, Key, Modifiers, Order, Rect, Se
 use serde_json::json;
 
 use crate::app::{Action, CsmApp, InlineTarget, Menu, consume_exact};
+use crate::i18n::{tf, tr};
 use crate::icons;
 use crate::list_keys::{self, Axis};
 use crate::model::{GroupMode, Kind, Scope, SessionView, Status, UiModel, initials};
@@ -132,8 +133,8 @@ pub fn rail(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         let name = model.scope_name(&scope);
         let tip = match (&scope, n) {
             (Scope::All, _) => name.clone(),
-            (_, 0) => format!("{name}. Right-click for group actions."),
-            (_, n) => format!("{name} · {n} need you. Right-click for group actions."),
+            (_, 0) => tf("sidebar.tab_tip", &[&name]),
+            (_, n) => tf("sidebar.tab_tip_needs", &[&name, &n.to_string()]),
         };
         named(&resp, WidgetType::Button, format!("Group tab: {name}"));
         let resp = resp.on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand);
@@ -163,7 +164,7 @@ pub fn rail(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     }
     group_drop(ui, app, rect, &group_tabs, actions);
     let add = Rect::from_center_size(pos2(cx, y + size::CONTROL / 2.0), vec2(size::RAIL_TAB, size::CONTROL));
-    if widgets::icon_button_at(ui, add, Id::new("rail-add"), "plus", false, "New group").clicked() {
+    if widgets::icon_button_at(ui, add, Id::new("rail-add"), "plus", false, tr("sidebar.new_group")).clicked() {
         actions.push(Action::NewGroupPrompt);
     }
     if app.ui.compact {
@@ -176,14 +177,14 @@ pub fn rail(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
             Id::new("rail-peek"),
             "panelL",
             peek,
-            if peek { "Hide the sessions list" } else { "Show the sessions list" },
+            if peek { tr("sidebar.peek_hide") } else { tr("sidebar.peek_show") },
         )
         .clicked()
         {
             app.ui.peek_sidebar = !peek;
         }
         let nb = Rect::from_center_size(pos2(cx, b.min.y - space::XS - size::CONTROL / 2.0), vec2(size::RAIL_TAB, size::CONTROL));
-        if widgets::icon_button_at(ui, nb, Id::new("rail-new"), "terminal", false, "New session  Ctrl+T").clicked() {
+        if widgets::icon_button_at(ui, nb, Id::new("rail-new"), "terminal", false, &format!("{}  Ctrl+T", tr("sidebar.new_session"))).clicked() {
             actions.push(Action::OpenQuickOpen { group: None });
         }
     }
@@ -307,7 +308,7 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         let lit = dragging || resp.hovered();
         let line = Rect::from_center_size(grip.center(), vec2(grip.width() * 0.3, space::XS - size::HAIRLINE));
         ui.painter().rect_filled(line, CornerRadius::same(radius::sm() / 2), if lit { t.blue } else { t.surface0 });
-        let resp = resp.on_hover_cursor(CursorIcon::ResizeRow).on_hover_text("Drag to resize the inbox. Double-click resets.");
+        let resp = resp.on_hover_cursor(CursorIcon::ResizeRow).on_hover_text(tr("sidebar.inbox_resize"));
         // A triple click (a double click right after another click) resets it too.
         if resp.double_clicked() || resp.triple_clicked() {
             app.ui.drags.inbox_h = None;
@@ -331,11 +332,11 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     ui.painter().hline(foot.x_range(), foot.min.y, Stroke::new(size::HAIRLINE, t.surface0));
     ui.scope_builder(UiBuilder::new().max_rect(foot.shrink(space::SM)), |ui| {
         ui.horizontal_centered(|ui| {
-            if widgets::button(ui, ButtonKind::Ghost, Some("plus"), "New session", Some("Ctrl T")).clicked() {
+            if widgets::button(ui, ButtonKind::Ghost, Some("plus"), tr("sidebar.new_session"), Some("Ctrl T")).clicked() {
                 actions.push(Action::OpenQuickOpen { group: None });
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if widgets::icon_button(ui, "layers", size::CONTROL, false, "New group").clicked() {
+                if widgets::icon_button(ui, "layers", size::CONTROL, false, tr("sidebar.new_group")).clicked() {
                     actions.push(Action::NewGroupPrompt);
                 }
             });
@@ -348,7 +349,7 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         section_header(ui, app, actions);
         if inline_is(app, &InlineTarget::NewGroup) {
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), size::CONTROL), Sense::hover());
-            inline_field(ui, app, r.shrink2(vec2(space::XXS, space::XXS)), "New group name", "New group, e.g. Client X", actions);
+            inline_field(ui, app, r.shrink2(vec2(space::XXS, space::XXS)), tr("sidebar.new_group_name"), tr("sidebar.new_group_hint"), actions);
             ui.add_space(space::XS);
         }
         let list_top = ui.cursor().min.y;
@@ -407,9 +408,9 @@ fn empty_scope(ui: &mut Ui, model: &UiModel, scope: &Scope) {
     let t = Tokens::get(ui.ctx());
     ui.add_space(space::SM);
     let msg = match scope {
-        Scope::Group(_) => "No sessions in this group yet. Drag one onto its tab, or press Ctrl+T.",
-        Scope::All if model.sessions.is_empty() => "No sessions yet. Ctrl+T opens a folder.",
-        Scope::All => "No sessions here yet.",
+        Scope::Group(_) => tr("sidebar.empty_group"),
+        Scope::All if model.sessions.is_empty() => tr("sidebar.empty_all"),
+        Scope::All => tr("sidebar.empty_here"),
     };
     ui.horizontal(|ui| {
         ui.add_space(space::XS + space::XXS);
@@ -703,7 +704,7 @@ fn repo_header(ui: &mut Ui, name: &str, count: usize) -> Rect {
         rect.width() - space::XXL,
     );
     named(&resp, WidgetType::Label, format!("Repo: {label}"));
-    resp.on_hover_text(format!("Worktrees of {name}; its main checkout has no session here"));
+    resp.on_hover_text(tf("sidebar.repo_worktrees", &[name]));
     rect
 }
 
@@ -723,8 +724,8 @@ fn inbox(ui: &mut Ui, app: &mut CsmApp, pane: Rect, actions: &mut Vec<Action>) {
     let cy = head.center().y + space::XXS;
     let ir = Rect::from_min_size(pos2(head.min.x + space::ROW_X, cy - icon::LG / 2.0), Vec2::splat(icon::LG));
     icons::paint(ui, ir, "inbox", icon::LG, t.fg);
-    let tr = ui.painter().text(pos2(ir.max.x + space::SM, cy), Align2::LEFT_CENTER, "Needs you", semibold(text::BODY), t.fg);
-    let cw = widgets::paint_count(ui, pos2(tr.max.x + space::SM + space::XS + space::XXS, cy), needs.len(), needs.is_empty(), size::COUNT);
+    let tr_title = ui.painter().text(pos2(ir.max.x + space::SM, cy), Align2::LEFT_CENTER, tr("sidebar.needs_you"), semibold(text::BODY), t.fg);
+    let cw = widgets::paint_count(ui, pos2(tr_title.max.x + space::SM + space::XS + space::XXS, cy), needs.len(), needs.is_empty(), size::COUNT);
     let _ = cw;
     let close = Rect::from_center_size(pos2(head.max.x - space::SM - size::CONTROL_SM / 2.0, cy), Vec2::splat(size::CONTROL_SM));
     if widgets::icon_button_at(
@@ -733,14 +734,14 @@ fn inbox(ui: &mut Ui, app: &mut CsmApp, pane: Rect, actions: &mut Vec<Action>) {
         Id::new("inbox-close"),
         "x",
         false,
-        "Hide the inbox. Ctrl+J still works; the badge next to Sessions brings it back.",
+        tr("sidebar.hide_inbox"),
     )
     .clicked()
     {
         actions.push(Action::Tool("inbox_panel_set", json!({"open": false})));
     }
     let kw = widgets::kbd_width(ui, "Ctrl J");
-    let next_w = widgets::text_width(ui, "Next", theme::regular(text::CAPTION)) + kw + space::SM + space::SM;
+    let next_w = widgets::text_width(ui, tr("sidebar.next"), theme::regular(text::CAPTION)) + kw + space::SM + space::SM;
     let next = Rect::from_min_max(
         pos2(close.min.x - space::XS - next_w, cy - size::KBD / 2.0 - space::XXS),
         pos2(close.min.x - space::XS, cy + size::KBD / 2.0 + space::XXS),
@@ -752,7 +753,7 @@ fn inbox(ui: &mut Ui, app: &mut CsmApp, pane: Rect, actions: &mut Vec<Action>) {
     ui.painter().text(
         pos2(next.min.x + space::XS + space::XXS, cy),
         Align2::LEFT_CENTER,
-        "Next",
+        tr("sidebar.next"),
         theme::regular(text::CAPTION),
         if nr.hovered() { t.fg } else { t.muted },
     );
@@ -769,7 +770,7 @@ fn inbox(ui: &mut Ui, app: &mut CsmApp, pane: Rect, actions: &mut Vec<Action>) {
             if needs.is_empty() {
                 ui.horizontal(|ui| {
                     ui.add_space(space::ROW_X);
-                    ui.label(egui::RichText::new("Nothing is waiting on you.").color(t.muted).size(text::CAPTION));
+                    ui.label(egui::RichText::new(tr("sidebar.nothing_waiting")).color(t.muted).size(text::CAPTION));
                 });
             }
             for s in &needs {
@@ -779,7 +780,7 @@ fn inbox(ui: &mut Ui, app: &mut CsmApp, pane: Rect, actions: &mut Vec<Action>) {
                 ui.add_space(space::XS + space::XXS);
                 ui.horizontal(|ui| {
                     ui.add_space(space::ROW_X);
-                    ui.label(egui::RichText::new("UNSEEN").font(semibold(text::CAPS)).color(t.faint));
+                    ui.label(egui::RichText::new(tr("sidebar.unseen")).font(semibold(text::CAPS)).color(t.faint));
                 });
                 for s in &unseen {
                     inbox_row(ui, &model, s, &order, actions);
@@ -844,7 +845,7 @@ fn section_header(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     let model = app.model.clone();
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), size::CONTROL_SM), Sense::hover());
     let cy = rect.center().y;
-    let r = ui.painter().text(pos2(rect.min.x + space::XS + space::XXS, cy), Align2::LEFT_CENTER, "SESSIONS", semibold(text::CAPS), t.muted);
+    let r = ui.painter().text(pos2(rect.min.x + space::XS + space::XXS, cy), Align2::LEFT_CENTER, tr("sidebar.sessions"), semibold(text::CAPS), t.muted);
     let mut x = r.max.x + space::XS + space::XXS;
     if !model.inbox_panel.open {
         // The reopen badge: the Needs-you count next to "Sessions".
@@ -864,7 +865,7 @@ fn section_header(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         );
         ui.painter().text(pos2(br.max.x - space::XS - space::XXS / 2.0, cy), Align2::RIGHT_CENTER, label, semibold(text::TINY), fg);
         named(&resp, WidgetType::Button, "Show the Needs you inbox");
-        if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Show the Needs you inbox").clicked() {
+        if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tr("sidebar.show_inbox")).clicked() {
             actions.push(Action::Tool("inbox_panel_set", json!({"open": true})));
         }
         x = br.max.x + space::XS;
@@ -874,14 +875,14 @@ fn section_header(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     let open = matches!(app.ui.menu, Some(Menu::Sort { .. }));
     let at = pos2(sr.min.x, sr.max.y + space::XS);
     app.ui.sort_at = Some(at);
-    if widgets::icon_button_at(ui, sr, Id::new("sort-sessions"), "sort", open, "Sort sessions").clicked() {
+    if widgets::icon_button_at(ui, sr, Id::new("sort-sessions"), "sort", open, tr("sidebar.sort")).clicked() {
         actions.push(Action::OpenMenu(Menu::Sort { at }));
     }
     // The group-view switch.
     let views = [
-        (GroupMode::Rail, "rail", "Group rail: one group at a time, panes follow it"),
-        (GroupMode::Headers, "layers", "Group headers: every group, collapsible"),
-        (GroupMode::Flat, "list", "Flat list: no groups"),
+        (GroupMode::Rail, "rail", tr("sidebar.group_view.rail")),
+        (GroupMode::Headers, "layers", tr("sidebar.group_view.headers")),
+        (GroupMode::Flat, "list", tr("sidebar.group_view.flat")),
     ];
     let bw = space::XL - space::XXS;
     let bh = space::LG + space::XXS;
@@ -940,7 +941,7 @@ fn scope_header(ui: &mut Ui, app: &mut CsmApp, scope: &Scope, actions: &mut Vec<
     if renaming {
         let fr =
             Rect::from_min_max(pos2(rect.min.x, rect.min.y + space::XXS), pos2(rect.max.x - size::CONTROL_SM - space::XS, rect.max.y - space::XXS));
-        inline_field(ui, app, fr, "Rename group", "Group name", actions);
+        inline_field(ui, app, fr, tr("sidebar.rename_group"), tr("sidebar.group_name"), actions);
     } else {
         let name = model.scope_name(scope);
         // The name and its count end before the group's ⋯ button.
@@ -955,14 +956,14 @@ fn scope_header(ui: &mut Ui, app: &mut CsmApp, scope: &Scope, actions: &mut Vec<
         if let Scope::Group(g) = scope {
             // Double-click the name to rename it in place.
             let hr = ui.interact(nr, Id::new(("scope-name", g.clone())), Sense::click());
-            if hr.on_hover_text("Double-click to rename (F2 renames the active session)").double_clicked() {
+            if hr.on_hover_text(tr("sidebar.rename_group_tip")).double_clicked() {
                 actions.push(Action::StartGroupRename(g.clone()));
             }
         }
     }
     if let Scope::Group(g) = scope {
         let b = Rect::from_center_size(pos2(rect.max.x - space::XXS - size::CONTROL_SM / 2.0, cy), Vec2::splat(size::CONTROL_SM));
-        if widgets::icon_button_at(ui, b, Id::new(("scope-more", g.clone())), "more", false, "Group actions (or right-click its tab)").clicked() {
+        if widgets::icon_button_at(ui, b, Id::new(("scope-more", g.clone())), "more", false, tr("sidebar.group_actions")).clicked() {
             actions.push(Action::OpenMenu(Menu::Group { group: g.clone(), at: pos2(b.max.x + space::XS, b.min.y) }));
         }
     }
@@ -973,7 +974,7 @@ fn headers_view(ui: &mut Ui, app: &mut CsmApp, rows: &mut Vec<SidebarRow>, actio
     let model = app.model.clone();
     let mut scopes: Vec<(Scope, String)> = model.groups.iter().map(|g| (Scope::Group(g.id.clone()), g.name.clone())).collect();
     if model.sessions.iter().any(|s| s.group.as_ref().is_none_or(|g| model.group(g).is_none())) {
-        scopes.push((Scope::All, "Ungrouped".into()));
+        scopes.push((Scope::All, tr("sidebar.ungrouped").into()));
     }
     for (scope, name) in scopes {
         let ss: Vec<&SessionView> = match &scope {
@@ -1020,7 +1021,7 @@ fn headers_view(ui: &mut Ui, app: &mut CsmApp, rows: &mut Vec<SidebarRow>, actio
         icons::paint(ui, ch, if collapsed { "chevR" } else { "chevD" }, icon::MD, t.fg2);
         let renaming = matches!(&scope, Scope::Group(g) if inline_is(app, &InlineTarget::Group(g.clone())));
         let torn = model.group(&gid).is_some_and(|g| g.torn_off);
-        let torn_label = "Window 2";
+        let torn_label = tr("sidebar.window_n");
         let torn_w = widgets::text_width(ui, torn_label, theme::medium(text::TINY)) + icon::XS + space::SM + space::XS;
         // What the right end shows (the window pill, or the layout icon of a group): the name and
         // count end before it.
@@ -1039,7 +1040,7 @@ fn headers_view(ui: &mut Ui, app: &mut CsmApp, rows: &mut Vec<SidebarRow>, actio
         let name_x = ch.max.x + space::XS + space::XXS;
         let nr = if renaming {
             let fr = Rect::from_min_max(pos2(ch.max.x + space::XS, rect.min.y + space::XXS), pos2(rect.max.x - space::XL, rect.max.y - space::XXS));
-            inline_field(ui, app, fr, "Rename group", "Group name", actions);
+            inline_field(ui, app, fr, tr("sidebar.rename_group"), tr("sidebar.group_name"), actions);
             fr
         } else {
             let name_w = (limit - count_w - name_x).max(0.0);
@@ -1090,11 +1091,7 @@ fn headers_view(ui: &mut Ui, app: &mut CsmApp, rows: &mut Vec<SidebarRow>, actio
             );
         }
         named(&resp, WidgetType::Button, format!("Group: {name}"));
-        let resp = resp.on_hover_text(if collapsed {
-            "Click to expand. Right-click for group actions."
-        } else {
-            "Click to collapse. Right-click for group actions."
-        });
+        let resp = resp.on_hover_text(if collapsed { tr("sidebar.expand") } else { tr("sidebar.collapse") });
         if resp.clicked() {
             actions.push(Action::ToggleCollapse(gid.clone()));
         }
@@ -1117,7 +1114,7 @@ fn headers_view(ui: &mut Ui, app: &mut CsmApp, rows: &mut Vec<SidebarRow>, actio
             if ss.is_empty() {
                 ui.horizontal(|ui| {
                     ui.add_space(space::LG + space::XS);
-                    ui.label(egui::RichText::new("Empty. Drag a session here.").color(t.faint).size(text::CAPTION));
+                    ui.label(egui::RichText::new(tr("sidebar.empty_headers")).color(t.faint).size(text::CAPTION));
                 });
             }
         }
@@ -1254,7 +1251,7 @@ fn row_at(ui: &mut Ui, app: &mut CsmApp, s: &SessionView, nested: bool, actions:
     let bw = badge.map_or(0.0, |b| widgets::text_width(&child, b, semibold(text::CAPS)) + space::SM + space::XS);
     if inline_is(app, &InlineTarget::Session(s.id.clone())) {
         let fr = Rect::from_min_max(pos2(x - space::XS, cy - size::ROW / 2.0 + space::XXS), pos2(gx - space::XS, cy + size::ROW / 2.0 - space::XXS));
-        inline_field(ui, app, fr, "Rename session", "Session name", actions);
+        inline_field(ui, app, fr, tr("sidebar.rename_session"), tr("sidebar.session_name"), actions);
     } else {
         let nr = widgets::paint_text(&child, pos2(x, cy), Align2::LEFT_CENTER, &s.name, theme::regular(text::BODY), name_color, right - x - bw);
         if let Some(b) = badge {

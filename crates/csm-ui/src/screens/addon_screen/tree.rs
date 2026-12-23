@@ -488,7 +488,7 @@ fn secret_input(ui: &mut Ui, cx: &mut Cx<'_>, key: &str, placeholder: &str, o: &
 fn segmented(ui: &mut Ui, cx: &mut Cx<'_>, key: &str, options: &[Opt], selected: &str) {
     let labels: Vec<&str> = options.iter().map(|o| o.label.as_str()).collect();
     let sel = options.iter().position(|o| o.value == selected);
-    if let Some(i) = widgets::segmented(ui, key, &labels, sel)
+    if let Some(i) = widgets::segmented(ui, key, key, &labels, sel)
         && let Some(o) = options.get(i)
         && o.value != selected
     {

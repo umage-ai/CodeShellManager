@@ -11,6 +11,8 @@
 //! - [`pane_tools`]: the `pane_*` tools (the Free layout's shape is the UI's).
 //! - [`view_overlay`]: the per-client copy of the view state, and the UI-only calls applied to it
 //!   (not wired into the app yet).
+//! - [`i18n`]: the UI's text in English and Simplified Chinese, and the language being drawn.
+//! - [`msg`]: what a toast says before a language is chosen (a key and its values, or plain text).
 //! - [`app`] and [`screens`]: the window.
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
@@ -27,10 +29,12 @@ pub mod engine_backend;
 pub mod exe_icons;
 pub mod git_model;
 mod icon_data;
+pub mod i18n;
 pub mod icons;
 pub mod keys;
 pub mod model;
 pub mod menu_nav;
+pub mod msg;
 pub mod notify;
 pub mod pane_tools;
 pub mod placement;

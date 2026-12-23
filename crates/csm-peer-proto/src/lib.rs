@@ -45,13 +45,14 @@ pub mod delta;
 mod event;
 pub mod frame;
 pub mod ids;
+pub mod keys;
 pub mod limits;
 pub mod msg;
 pub mod noise;
 pub mod pairing;
 mod snapshot;
 
-pub use event::Event;
+pub use event::{Event, WireMessage};
 pub use snapshot::{
     AgentState, ClosedView, GroupInfo, GroupView, OpenWithEntry, OpenWithTarget, PhaseProgress, RunPhase, RunView, SessionView, Snapshot, Status, Subagent,
     SubagentsReport, WorkflowRun,

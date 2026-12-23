@@ -1281,7 +1281,7 @@ fn next_office_card(events: &mpsc::Receiver<csm_engine::Event>) -> Value {
 }
 
 fn toasted(v: &View, text: &str) -> bool {
-    v.msgs.iter().any(|m| matches!(m, Msg::Event { event: Some(csm_peer_proto::Event::Toast { message }) } if message.contains(text)))
+    v.msgs.iter().any(|m| matches!(m, Msg::Event { event: Some(csm_peer_proto::Event::Toast { message, .. }) } if message.contains(text)))
 }
 
 /// An untrusted device connected and following `id` on [`STREAM`].

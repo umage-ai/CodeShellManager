@@ -8,6 +8,7 @@ use serde_json::json;
 
 use super::settings::{caption, section};
 use crate::app::{Action, CsmApp};
+use crate::i18n::{tf, tr};
 use crate::theme::{self, Tokens, size, space, text};
 use crate::widgets::{self, ButtonKind};
 
@@ -22,8 +23,8 @@ fn set(list: &[SlashCommand]) -> Action {
 
 pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     let t = Tokens::get(ui.ctx());
-    section(ui, "Claude commands");
-    caption(ui, "Typed into a Claude session from its Actions menu (Claude commands) or the palette, then Enter.");
+    section(ui, tr("settings.claude_commands.section"));
+    caption(ui, tr("settings.claude_commands.hint"));
     let list = super::menus::claude_commands(app);
     widgets::card_frame(&t).inner_margin(egui::Margin::symmetric(space::SM as i8, space::XS as i8)).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -39,12 +40,12 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                 x -= space::XXS;
                 widgets::icon_button_at(ui, b, Id::new(("claude-cmd", i, name.to_string())), name, false, tip).clicked()
             };
-            if btn(ui, "x", &format!("Remove “{}”", c.command)) {
+            if btn(ui, "x", &tf("settings.claude_commands.remove", &[&c.command])) {
                 let mut v = list.clone();
                 v.remove(i);
                 actions.push(set(&v));
             }
-            if i > 0 && btn(ui, "chevU", &format!("Move “{}” up", c.command)) {
+            if i > 0 && btn(ui, "chevU", &tf("settings.claude_commands.move_up", &[&c.command])) {
                 let mut v = list.clone();
                 v.swap(i, i - 1);
                 actions.push(set(&v));
@@ -52,7 +53,7 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         }
         if list.is_empty() {
             ui.label(
-                egui::RichText::new("No commands: Claude panes show no Claude commands menu.").font(theme::regular(text::CAPTION)).color(t.muted),
+                egui::RichText::new(tr("settings.claude_commands.empty")).font(theme::regular(text::CAPTION)).color(t.muted),
             );
         }
     });
@@ -73,11 +74,11 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         let d = ui.add(
             egui::TextEdit::singleline(&mut desc)
                 .id(Id::new("settings-new-claude-command-desc"))
-                .hint_text(egui::RichText::new("what it does").color(t.faint))
+                .hint_text(egui::RichText::new(tr("settings.claude_commands.new_desc_hint")).color(t.faint))
                 .desired_width(size::FIELD_W / 2.0),
         );
         d.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "New Claude command description"));
-        add = enter || widgets::button(ui, ButtonKind::Secondary, Some("plus"), "Add command", None).clicked();
+        add = enter || widgets::button(ui, ButtonKind::Secondary, Some("plus"), tr("settings.claude_commands.add"), None).clicked();
     });
     if add && let Some(c) = SlashCommand::clean_command(&cmd) {
         if !list.iter().any(|x| x.command == c) {
@@ -95,7 +96,7 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
             drafts.insert(k.to_string(), v);
         }
     }
-    if list != SlashCommand::defaults() && widgets::button(ui, ButtonKind::Ghost, Some("restart"), "Reset Claude commands", None).clicked() {
+    if list != SlashCommand::defaults() && widgets::button(ui, ButtonKind::Ghost, Some("restart"), tr("settings.claude_commands.reset"), None).clicked() {
         actions.push(set(&SlashCommand::defaults()));
     }
 }

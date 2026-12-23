@@ -108,9 +108,14 @@ pub fn navigate(keys: Keys, sel: Option<usize>, rows: &[Row], can_back: bool) ->
     Nav::Nothing
 }
 
-/// The access letter of each labelled row: the first letter or digit of its label that no earlier
-/// row of the menu has taken. `Some((char index, letter))`, the index being where the letter sits in
-/// the label (drawn underlined). `None` for a row without a label, or whose label has no free letter.
+/// The access letter of each labelled row: the first ASCII letter or digit of its label that no
+/// earlier row of the menu has taken. `Some((char index, letter))`, the index being where the
+/// letter sits in the label (drawn underlined). `None` for a row without a label, or whose label
+/// has no free letter.
+///
+/// ASCII only: the typed shortcut is an ASCII character (`Keys::letter`), so a Chinese label has
+/// no access letter rather than one that is drawn but can never be typed. Those rows are reached
+/// with the arrows, which is the only path a screen reader uses anyway.
 pub fn access(labels: &[Option<&str>]) -> Vec<Option<(usize, char)>> {
     let mut taken: Vec<char> = Vec::new();
     labels
@@ -118,8 +123,8 @@ pub fn access(labels: &[Option<&str>]) -> Vec<Option<(usize, char)>> {
         .map(|label| {
             let label = (*label)?;
             let pick = label.chars().enumerate().find_map(|(ci, c)| {
-                let l = c.to_lowercase().next()?;
-                (c.is_alphanumeric() && !taken.contains(&l)).then_some((ci, l))
+                let l = c.to_ascii_lowercase();
+                (c.is_ascii_alphanumeric() && !taken.contains(&l)).then_some((ci, l))
             })?;
             taken.push(pick.1);
             Some(pick)
@@ -215,5 +220,13 @@ mod tests {
         // "Open" takes o, so "Other" takes its t (index 1); a label of only taken letters gets none.
         let got = access(&[Some("Open"), Some("Other"), Some("O")]);
         assert_eq!(got, vec![Some((0, 'o')), Some((1, 't')), None]);
+    }
+
+    #[test]
+    fn a_chinese_label_has_no_access_letter() {
+        // The typed shortcut is ASCII: underlining a Chinese character would promise a key that
+        // cannot be pressed. Such rows are reached with the arrows.
+        assert_eq!(access(&[Some("会话"), Some("关闭")]), vec![None, None]);
+        assert_eq!(access(&[Some("Close 会话"), Some("Open")]), vec![Some((0, 'c')), Some((0, 'o'))]);
     }
 }

@@ -7,10 +7,12 @@ use egui::{Align2, CornerRadius, Id, Rect, Sense, Stroke, Ui, UiBuilder, Vec2, p
 use serde_json::{Value, json};
 
 use crate::app::{Action, CsmApp, SettingsSection};
+use crate::i18n::{tf, tr};
 use crate::icons;
 use crate::model::GroupMode;
 use crate::theme::{self, Tokens, icon, radius, semibold, size, space, text};
 use crate::widgets::{self, ButtonKind};
+use csm_core::models::Language;
 use csm_core::terminal_font::{BUILTIN_LABEL, FamilyChoice, family_choice};
 
 fn set(key: &str, value: Value) -> Action {
@@ -27,7 +29,7 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     ui.painter().rect_filled(nav, 0.0, t.mantle);
     ui.painter().vline(nav.max.x - size::HAIRLINE / 2.0, nav.y_range(), Stroke::new(size::HAIRLINE, t.surface0));
     let head_y = nav.min.y + space::LG + space::SM;
-    ui.painter().text(pos2(nav.min.x + space::LG, head_y), Align2::LEFT_CENTER, "Settings", semibold(text::TITLE), t.fg);
+    ui.painter().text(pos2(nav.min.x + space::LG, head_y), Align2::LEFT_CENTER, tr("settings.title"), semibold(text::TITLE), t.fg);
     let mut y = head_y + space::XL;
     for sec in SettingsSection::ALL {
         let r = Rect::from_min_size(pos2(nav.min.x + space::SM, y), vec2(nav.width() - space::LG, size::CONTROL + space::XS));
@@ -42,7 +44,7 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         ui.painter().text(
             pos2(ir.max.x + space::SM, r.center().y),
             Align2::LEFT_CENTER,
-            sec.label(),
+            sec.display(),
             theme::medium(text::BODY),
             if on { t.fg } else { t.fg2 },
         );
@@ -59,7 +61,7 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     }
     let close = Rect::from_min_size(pos2(nav.min.x + space::SM, nav.max.y - size::CONTROL - space::MD), vec2(nav.width() - space::LG, size::CONTROL));
     if ui
-        .scope_builder(UiBuilder::new().max_rect(close), |ui| widgets::button(ui, ButtonKind::Ghost, Some("x"), "Close settings", Some("Esc")))
+        .scope_builder(UiBuilder::new().max_rect(close), |ui| widgets::button(ui, ButtonKind::Ghost, Some("x"), tr("settings.close"), Some("Esc")))
         .inner
         .clicked()
     {
@@ -74,10 +76,10 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         egui::ScrollArea::vertical().id_salt("settings-body").auto_shrink([false, false]).show(ui, |ui| {
             ui.set_width(col_w - space::SM);
             ui.spacing_mut().item_spacing.y = space::SM;
-            ui.label(egui::RichText::new(app.ui.settings.section.label()).font(semibold(text::TITLE)).color(t.fg));
+            ui.label(egui::RichText::new(app.ui.settings.section.display()).font(semibold(text::TITLE)).color(t.fg));
             ui.add_space(space::XS);
             if app.ui.settings.values.is_empty() {
-                ui.label(egui::RichText::new("Loading the settings…").font(theme::regular(text::BODY)).color(t.muted));
+                ui.label(egui::RichText::new(tr("settings.loading")).font(theme::regular(text::BODY)).color(t.muted));
                 return;
             }
             match app.ui.settings.section {
@@ -109,15 +111,15 @@ fn keyboard(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     let recording = app.ui.settings.keymap_capture.clone();
     let customised = map.entries().iter().any(|e| e.customised());
     match recording.as_deref().and_then(|id| map.entries().iter().find(|e| e.id() == id)) {
-        Some(e) => caption(ui, &format!("Press the new keys for {}. Escape cancels.", e.name())),
-        None => caption(ui, "Click a shortcut to record a new one. A shortcut uses the Control key or a function key."),
+        Some(e) => caption(ui, &tf("settings.keyboard.recording", &[e.name()])),
+        None => caption(ui, tr("settings.keyboard.hint")),
     }
-    if customised && widgets::button(ui, ButtonKind::Ghost, Some("restart"), "Reset all", None).clicked() {
+    if customised && widgets::button(ui, ButtonKind::Ghost, Some("restart"), tr("settings.keyboard.reset_all"), None).clicked() {
         actions.push(Action::Tool("keymap_reset", json!({})));
     }
     if !map.conflicts().is_empty() {
         let list: Vec<String> = map.conflicts().iter().map(|c| format!("{} ({})", c.chord, c.dropped)).collect();
-        caption(ui, &format!("Two actions share a chord; the first claim is kept: {}.", list.join(", ")));
+        caption(ui, &tf("settings.keyboard.conflict", &[&list.join(", ")]));
     }
     for e in map.entries() {
         ui.add_space(space::XXS);
@@ -125,17 +127,17 @@ fn keyboard(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
             let name = egui::RichText::new(e.name()).font(theme::regular(text::BODY)).color(t.fg2);
             ui.add(egui::Label::new(name).truncate());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if e.customised() && widgets::button(ui, ButtonKind::Ghost, None, "Reset", None).clicked() {
+                if e.customised() && widgets::button(ui, ButtonKind::Ghost, None, tr("settings.keyboard.reset"), None).clicked() {
                     actions.push(Action::Tool("keymap_set", json!({"action": e.id(), "chords": e.default_chords().iter().map(ToString::to_string).collect::<Vec<_>>()})));
                 }
-                if !e.chords().is_empty() && widgets::button(ui, ButtonKind::Ghost, None, "Clear", None).clicked() {
+                if !e.chords().is_empty() && widgets::button(ui, ButtonKind::Ghost, None, tr("settings.keyboard.clear"), None).clicked() {
                     actions.push(Action::Tool("keymap_set", json!({"action": e.id(), "chords": []})));
                 }
                 let shown = if recording.as_deref() == Some(e.id()) {
-                    "Press keys…".to_owned()
+                    tr("settings.keyboard.press").to_owned()
                 } else {
                     let all: Vec<String> = e.chords().iter().map(ToString::to_string).collect();
-                    if all.is_empty() { "None".to_owned() } else { crate::keys::os_label(&all.join(" or ")).into_owned() }
+                    if all.is_empty() { tr("settings.keyboard.none").to_owned() } else { crate::keys::os_label(&all.join(tr("settings.keyboard.or"))).into_owned() }
                 };
                 if widgets::button(ui, ButtonKind::Secondary, None, &shown, None).clicked() {
                     app.ui.settings.keymap_capture = Some(e.id().to_owned());
@@ -144,7 +146,7 @@ fn keyboard(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         });
     }
     ui.add_space(space::SM);
-    caption(ui, "The same keys work in the help list (F1), the command palette and the menus, which read this list.");
+    caption(ui, tr("settings.keyboard.footer"));
 }
 
 pub(crate) fn caption(ui: &mut Ui, s: &str) {
@@ -239,11 +241,12 @@ fn number_setting(
 
 fn general(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     let t = Tokens::get(ui.ctx());
-    section(ui, "New sessions");
-    text_setting(ui, app, "DefaultWorkingFolder", "Default folder", "C:\\src (blank: ask)", actions);
-    text_setting(ui, app, "DefaultCommand", "Default command", "claude", actions);
-    section(ui, "Launch commands");
-    caption(ui, "The commands of the New session panel, in this order (Left and Right on its command row cycle them).");
+    section(ui, tr("settings.general.new_sessions"));
+    let folder_hint = tf("settings.general.default_folder_hint", &["C:\\src"]);
+    text_setting(ui, app, "DefaultWorkingFolder", tr("settings.general.default_folder"), &folder_hint, actions);
+    text_setting(ui, app, "DefaultCommand", tr("settings.general.default_command"), "claude", actions);
+    section(ui, tr("settings.general.launch_commands"));
+    caption(ui, tr("settings.general.launch_commands_hint"));
     let cmds: Vec<String> = app
         .ui
         .settings
@@ -265,12 +268,12 @@ fn general(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                 x -= space::XXS;
                 widgets::icon_button_at(ui, b, Id::new(("launch-cmd", i, name.to_string())), name, false, tip).clicked()
             };
-            if btn(ui, "x", &format!("Remove “{c}”")) {
+            if btn(ui, "x", &tf("settings.general.remove_command", &[c])) {
                 let mut v = cmds.clone();
                 v.remove(i);
                 actions.push(set("LaunchCommands", json!(v)));
             }
-            if i > 0 && btn(ui, "chevU", &format!("Move “{c}” up")) {
+            if i > 0 && btn(ui, "chevU", &tf("settings.general.move_command_up", &[c])) {
                 let mut v = cmds.clone();
                 v.swap(i, i - 1);
                 actions.push(set("LaunchCommands", json!(v)));
@@ -278,7 +281,7 @@ fn general(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         }
         if cmds.is_empty() {
             ui.label(
-                egui::RichText::new("No commands: the New session panel offers the default command only.")
+                egui::RichText::new(tr("settings.general.no_commands"))
                     .font(theme::regular(text::CAPTION))
                     .color(t.muted),
             );
@@ -293,7 +296,7 @@ fn general(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         let r = ui.add(edit);
         r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "New launch command"));
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        let add = widgets::button(ui, ButtonKind::Secondary, Some("plus"), "Add", None).clicked();
+        let add = widgets::button(ui, ButtonKind::Secondary, Some("plus"), tr("settings.general.add"), None).clicked();
         let c = app.ui.settings.new_command.trim().to_string();
         if (enter || add) && !c.is_empty() && !c.chars().any(char::is_control) {
             let mut v = cmds.clone();
@@ -304,29 +307,29 @@ fn general(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
             app.ui.settings.new_command.clear();
         }
     });
-    section(ui, "Starting and closing");
+    section(ui, tr("settings.general.start_close"));
     bool_setting(
         ui,
         app,
         "AutoRestoreSessions",
-        "Restore sessions on start",
-        "Sessions that were open when the app closed start again, one at a time.",
+        tr("settings.general.restore_sessions"),
+        tr("settings.general.restore_sessions_hint"),
         actions,
     );
     bool_setting(
         ui,
         app,
         "AutoResumeClaude",
-        "Resume Claude conversations",
-        "A restored or restarted Claude session continues its conversation (--resume).",
+        tr("settings.general.resume_claude"),
+        tr("settings.general.resume_claude_hint"),
         actions,
     );
     bool_setting(
         ui,
         app,
         "PassSessionNameToClaude",
-        "Name Claude conversations after the session",
-        "Claude starts with --name and the session's name, so its /resume list and terminal title show it. Needs a Claude Code that knows --name; applies from the next start.",
+        tr("settings.general.pass_name"),
+        tr("settings.general.pass_name_hint"),
         actions,
     );
     close_action(ui, app, actions);
@@ -334,28 +337,22 @@ fn general(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         ui,
         app,
         "WarnOnCloseWhenBusy",
-        "Warn when closing busy sessions",
-        "Ask before quitting while a session is working or waiting on you.",
+        tr("settings.general.warn_busy"),
+        tr("settings.general.warn_busy_hint"),
         actions,
     );
     bool_setting(
         ui,
         app,
         "CloseButtonSleeps",
-        "Close button puts the session to sleep",
-        "A pane's ✕ and Ctrl+W end the process but keep the session in the sidebar, to wake later. Close in the Actions and right-click menus still closes it.",
+        tr("settings.general.close_sleeps"),
+        tr("settings.general.close_sleeps_hint"),
         actions,
     );
-    number_setting(ui, app, "ClaudeLaunchStaggerMs", "Claude launch stagger", 0..=10_000, "ms", actions);
-    caption(
-        ui,
-        "A flat pause between Claude starts, so two never rewrite ~/.claude.json at once. Restoring many Claude sessions takes this long per session (60 at 2000 ms: about 2 minutes); each waiting session shows when it starts.",
-    );
-    number_setting(ui, app, "QuitClaudeConcurrency", "Claude sessions closed at once when quitting", 1..=8, "", actions);
-    caption(
-        ui,
-        "Higher is faster, but Claude rewrites ~/.claude.json as it exits, so some updates can be lost; it is backed up first and restored if damaged. 1 closes them one at a time.",
-    );
+    number_setting(ui, app, "ClaudeLaunchStaggerMs", tr("settings.general.stagger"), 0..=10_000, "ms", actions);
+    caption(ui, tr("settings.general.stagger_hint"));
+    number_setting(ui, app, "QuitClaudeConcurrency", tr("settings.general.quit_concurrency"), 1..=8, "", actions);
+    caption(ui, tr("settings.general.quit_concurrency_hint"));
     crate::screens::startup::show(ui, app, actions);
     crate::screens::claude_commands::show(ui, app, actions);
     crate::screens::backup::general(ui, app, actions);
@@ -372,63 +369,70 @@ fn close_action(ui: &mut Ui, app: &CsmApp, actions: &mut Vec<Action>) {
     }
     let t = Tokens::get(ui.ctx());
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("When I close the window").font(theme::regular(text::BODY)).color(t.fg));
+        ui.label(egui::RichText::new(tr("settings.general.close_action")).font(theme::regular(text::BODY)).color(t.fg));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             use csm_core::models::CloseAction;
             let choices = [
-                (CloseAction::Ask, "Ask", "Ask every time"),
-                (CloseAction::Tray, "Tray", "Keep running in the tray"),
-                (CloseAction::Quit, "Quit", "Quit"),
+                (CloseAction::Ask, "Ask", tr("settings.general.close_ask")),
+                (CloseAction::Tray, "Tray", tr("settings.general.close_tray")),
+                (CloseAction::Quit, "Quit", tr("settings.general.close_quit")),
             ];
-            let labels = choices.map(|(_, _, l)| l);
+            let labels: Vec<&str> = choices.iter().map(|(_, _, l)| *l).collect();
             let sel = choices.iter().position(|(a, _, _)| *a == app.prefs.close_action);
-            if let Some(i) = widgets::segmented(ui, "When I close the window", &labels, sel)
+            if let Some(i) = widgets::segmented(ui, "When I close the window", tr("settings.general.close_action"), &labels, sel)
                 && let Some((_, id, _)) = choices.get(i)
             {
                 actions.push(set("CloseAction", json!(id)));
             }
         });
     });
-    caption(ui, "In the tray, sessions keep working; the tray icon opens the window again, and its menu has Quit.");
+    caption(ui, tr("settings.general.close_action_hint"));
 }
 
 fn notifications(ui: &mut Ui, app: &CsmApp, actions: &mut Vec<Action>) {
-    section(ui, "Notifications");
+    section(ui, tr("settings.general.notifications"));
     bool_setting(
         ui,
         app,
         "ShowToastNotifications",
-        "Show system notifications",
-        "When a session needs your approval or has a question, errors, or finishes while the window is in the background.",
+        tr("settings.general.notify_toasts"),
+        tr("settings.general.notify_toasts_hint"),
         actions,
     );
-    bool_setting(ui, app, "ShowNotificationSound", "Play a sound with notifications", "The system's notification sound.", actions);
+    bool_setting(
+        ui,
+        app,
+        "ShowNotificationSound",
+        tr("settings.general.notify_sound"),
+        tr("settings.general.notify_sound_hint"),
+        actions,
+    );
     // No tray icon on Linux (or when the OS refused one): no promise about it.
     caption(
         ui,
         if app.background.tray_available {
-            "Never for the session you are looking at, and at most one per session every 5 seconds. The tray icon shows how many sessions need you either way."
+            tr("settings.general.notify_limit_tray")
         } else {
-            "Never for the session you are looking at, and at most one per session every 5 seconds."
+            tr("settings.general.notify_limit")
         },
     );
-    if widgets::button(ui, ButtonKind::Secondary, Some("send"), "Send a test notification", None).clicked() {
+    if widgets::button(ui, ButtonKind::Secondary, Some("send"), tr("settings.general.notify_test"), None).clicked() {
         actions.push(Action::Tool("notification_test", json!({})));
     }
 }
 
 /// Settings › General › Updates: the daily check (`CheckForUpdates`) and "Check now" (`update_check`).
 fn updates(ui: &mut Ui, app: &CsmApp, actions: &mut Vec<Action>) {
-    section(ui, "Updates");
+    section(ui, tr("settings.general.updates"));
     bool_setting(
         ui,
         app,
         "CheckForUpdates",
-        "Check for updates",
-        "Once a day, ask GitHub whether a newer CodeShellManager is released and say so in the title bar. Nothing is downloaded, and nothing about you is sent.",
+        tr("settings.general.check_updates"),
+        tr("settings.general.check_updates_hint"),
         actions,
     );
-    if widgets::button(ui, ButtonKind::Secondary, Some("restart"), "Check now", None).clicked() {
+    if widgets::button(ui, ButtonKind::Secondary, Some("restart"), tr("settings.general.check_now"), None).clicked() {
         actions.push(Action::Tool("update_check", json!({})));
     }
 }
@@ -438,38 +442,67 @@ fn updates(ui: &mut Ui, app: &CsmApp, actions: &mut Vec<Action>) {
 /// "Clean up now" (`storage_clean`). The engine also cleans up on
 /// its own every hour; `storage_info` reports the sizes (shown as a toast).
 fn storage(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
-    section(ui, "Storage");
-    number_setting(ui, app, "IndexMaxMb", "Search index size limit", 100..=102_400, "MB", actions);
-    caption(ui, "Terminal output is kept for search up to this size in total; the oldest lines go first. A closed session's output is removed 30 days after it was last seen.");
-    number_setting(ui, app, "ClaudeUsageRetentionDays", "Keep Claude usage for", 0..=3650, "days", actions);
-    caption(ui, "Older Claude usage rows are removed (0 keeps them all).");
-    number_setting(ui, app, "TerminalScrollbackLines", "Scrollback per session", 500..=100_000, "lines", actions);
-    caption(ui, "How far back each terminal can scroll, kept in memory. A session uses a new value from its next start.");
+    section(ui, tr("settings.general.storage"));
+    number_setting(ui, app, "IndexMaxMb", tr("settings.general.index_max"), 100..=102_400, "MB", actions);
+    caption(ui, tr("settings.general.index_max_hint"));
+    number_setting(ui, app, "ClaudeUsageRetentionDays", tr("settings.general.usage_retention"), 0..=3650, tr("settings.unit.days"), actions);
+    caption(ui, tr("settings.general.usage_retention_hint"));
+    number_setting(ui, app, "TerminalScrollbackLines", tr("settings.general.scrollback"), 500..=100_000, tr("settings.unit.lines"), actions);
+    caption(ui, tr("settings.general.scrollback_hint"));
     ui.horizontal(|ui| {
-        if widgets::button(ui, ButtonKind::Secondary, Some("eraser"), "Clean up now", None).clicked() {
+        if widgets::button(ui, ButtonKind::Secondary, Some("eraser"), tr("settings.general.clean_now"), None).clicked() {
             actions.push(Action::Tool("storage_clean", json!({})));
         }
-        if widgets::button(ui, ButtonKind::Ghost, Some("gauge"), "Show sizes", None).clicked() {
+        if widgets::button(ui, ButtonKind::Ghost, Some("gauge"), tr("settings.general.show_sizes"), None).clicked() {
             actions.push(Action::Tool("storage_info", json!({})));
         }
     });
 }
 
+/// Settings › Appearance › Language: the UI's language (`Language`). "System default" writes
+/// `null` (follow the system locale; English unless the host applies one) and switches to that
+/// locale at once, as do the other two with their code. The switch is immediate, then
+/// `settings_set` persists it; a failed save leaves the app drawing in the picked language until
+/// the next start.
+fn language(ui: &mut Ui, app: &CsmApp, actions: &mut Vec<Action>) {
+    section(ui, tr("settings.language"));
+    let names = [tr("settings.language_follow"), Language::En.name(), Language::ZhCn.name()];
+    let selected = match app.prefs.language {
+        None => Some(0),
+        Some(Language::En) => Some(1),
+        Some(Language::ZhCn) => Some(2),
+    };
+    if let Some(i) = widgets::segmented(ui, "settings-language", tr("settings.language"), &names, selected) {
+        let (value, shown) = match i {
+            1 => (json!("en"), Language::En),
+            2 => (json!("zh-CN"), Language::ZhCn),
+            _ => (Value::Null, crate::i18n::startup_language()),
+        };
+        crate::i18n::set_language(shown);
+        actions.push(set("Language", value));
+    }
+    caption(ui, tr("settings.language_hint"));
+}
+
 fn appearance(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
-    section(ui, "Theme");
+    language(ui, app, actions);
+    section(ui, tr("settings.theme"));
     let cur = app.ui.settings.str("Theme").unwrap_or("dark").to_ascii_lowercase();
-    let options = ["Dark", "Light", "System"];
+    let options = [tr("settings.theme.dark"), tr("settings.theme.light"), tr("settings.theme.system")];
     let ids = ["dark", "light", "system"];
     let sel = ids.iter().position(|i| *i == cur || (cur == "mocha" && *i == "dark") || (cur == "latte" && *i == "light"));
-    if let Some(i) = widgets::segmented(ui, "Theme", &options, sel)
+    if let Some(i) = widgets::segmented(ui, "Theme", "Theme", &options, sel)
         && let Some(id) = ids.get(i)
     {
         actions.push(Action::Tool("theme_set", json!({"mode": id})));
     }
-    caption(ui, "System follows the light or dark setting of your desktop. Dark mode draws the dark theme below, light mode the light one.");
+    caption(ui, tr("settings.theme_system_hint"));
     let themes = theme::registry(&app.model.addons);
-    for (kind, title, key) in [(theme::ThemeKind::Mocha, "Dark theme", "dark"), (theme::ThemeKind::Latte, "Light theme", "light")] {
-        section(ui, title);
+    for (kind, title, slot_key, key) in [
+        (theme::ThemeKind::Mocha, "Dark theme", "settings.dark_theme", "dark"),
+        (theme::ThemeKind::Latte, "Light theme", "settings.light_theme", "light"),
+    ] {
+        section(ui, tr(slot_key));
         let chosen = if kind == theme::ThemeKind::Mocha { app.prefs.theme_dark.clone() } else { app.prefs.theme_light.clone() };
         let (_, fallback) = app.theme_palette(kind);
         let drawn = if fallback.is_some() { kind.base().builtin_id().to_owned() } else { chosen };
@@ -482,38 +515,38 @@ fn appearance(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
             caption(ui, &why);
         }
     }
-    caption(ui, "Add-on packs can add themes (docs/addons.md, Themes). The Themes sample in Settings › Add-ons has Catppuccin Frappé and Macchiato and a high-contrast dark theme.");
-    section(ui, "Interface");
+    caption(ui, tr("settings.themes_addon_hint"));
+    section(ui, tr("settings.appearance.interface"));
     let zoom = csm_core::models::UI_ZOOM_RANGE;
-    number_setting(ui, app, "UiZoomPercent", "Interface size", i64::from(*zoom.start())..=i64::from(*zoom.end()), "%", actions);
-    caption(ui, "Text, icons and spacing of the whole window; terminals keep their own font size. Ctrl+= and Ctrl+- step it, Ctrl+0 resets it.");
-    section(ui, "Terminal");
+    number_setting(ui, app, "UiZoomPercent", tr("settings.appearance.interface_size"), i64::from(*zoom.start())..=i64::from(*zoom.end()), "%", actions);
+    caption(ui, tr("settings.appearance.interface_size_hint"));
+    section(ui, tr("settings.appearance.terminal"));
     terminal_font(ui, app, actions);
     slashed_zero(ui, app, actions);
-    number_setting(ui, app, "TerminalFontPoints", "Font size (0 = default)", 0..=32, "pt", actions);
-    number_setting(ui, app, "TerminalPadding", "Padding inside a pane", 0..=32, "pt", actions);
+    number_setting(ui, app, "TerminalFontPoints", tr("settings.appearance.font_size"), 0..=32, "pt", actions);
+    number_setting(ui, app, "TerminalPadding", tr("settings.appearance.padding"), 0..=32, "pt", actions);
     bool_setting(
         ui,
         app,
         "AllowOsc52Clipboard",
-        "Let programs copy to the clipboard",
-        "OSC 52, as tmux, Claude Code's fullscreen mode and remote shells use it (up to 1 MB). Programs can never read the clipboard.",
+        tr("settings.appearance.osc_label"),
+        tr("settings.appearance.osc_hint"),
         actions,
     );
     bool_setting(
         ui,
         app,
         "CleanClaudeCopies",
-        "Clean up copies from Claude",
-        "Copying a selection in a Claude Code pane drops its markers, frames and indentation and joins the lines Claude wrapped at the pane's edge. Ctrl+Alt+C copies a selection as shown.",
+        tr("settings.appearance.clean_claude_label"),
+        tr("settings.appearance.clean_claude_hint"),
         actions,
     );
     bool_setting(
         ui,
         app,
         "ShiftEnterNewline",
-        "Shift+Enter inserts a newline",
-        "Keeps typing on a new line instead of sending the prompt. cmd.exe may clear the line instead.",
+        tr("settings.appearance.shift_enter"),
+        tr("settings.appearance.shift_enter_hint"),
         actions,
     );
     if cfg!(target_os = "macos") {
@@ -521,24 +554,21 @@ fn appearance(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
             ui,
             app,
             "OptionAsMeta",
-            "Use Option as Meta",
-            "Option+letter sends Esc and the letter, for shortcuts like Option+B in the shell. Off, Option types the characters your keyboard layout puts on it, such as @, [ and {.",
+            tr("settings.appearance.option_meta"),
+            tr("settings.appearance.option_meta_hint"),
             actions,
         );
     }
-    section(ui, "Windows Terminal profiles");
+    section(ui, tr("settings.appearance.wt_section"));
     bool_setting(
         ui,
         app,
         "ImportWindowsTerminalProfiles",
-        "Offer Windows Terminal profiles",
-        "The New and Edit session panel gets a Profile row: a profile's colours, font size, cursor and padding are stamped onto the session.",
+        tr("settings.appearance.wt_label"),
+        tr("settings.appearance.wt_hint"),
         actions,
     );
-    caption(
-        ui,
-        "Read from Windows Terminal's settings (Stable, Preview or unpackaged). A session keeps its look if the profile changes later. Font face, weight, ligatures, blink, transparency and the retro effect are kept with the session but not drawn.",
-    );
+    caption(ui, tr("settings.appearance.wt_caption"));
 }
 
 /// One theme to pick: its swatches, its name and where it comes from; a check when it is the one
@@ -565,7 +595,7 @@ fn theme_row(ui: &mut Ui, entry: &theme::ThemeEntry, slot: &str, selected: bool)
         icons::paint(ui, ir, "check", icon::MD, t.blue);
     }
     right -= icon::MD + space::SM;
-    let source = entry.source.as_deref().unwrap_or("built in");
+    let source = entry.source.as_deref().unwrap_or(tr("theme.builtin"));
     ui.painter().text(pos2(right, rect.center().y), Align2::RIGHT_CENTER, source, theme::regular(text::CAPTION), t.muted);
     let label = format!("{slot}: {}", entry.name);
     resp.widget_info(move || egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, label.clone()));
@@ -600,7 +630,7 @@ fn terminal_font(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
             .collect()
     });
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Font").font(theme::regular(text::BODY)).color(t.fg));
+        ui.label(egui::RichText::new(tr("settings.appearance.font")).font(theme::regular(text::BODY)).color(t.fg));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let r = egui::ComboBox::from_id_salt("settings-terminal-font").selected_text(shown.clone()).width(size::FIELD_W).height(size::FONT_LIST_H).show_ui(
                 ui,
@@ -610,7 +640,7 @@ fn terminal_font(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                     }
                     match &families {
                         None => {
-                            ui.label(egui::RichText::new("Looking for installed fonts…").font(theme::regular(text::CAPTION)).color(t.muted));
+                            ui.label(egui::RichText::new(tr("settings.appearance.fonts_looking")).font(theme::regular(text::CAPTION)).color(t.muted));
                         }
                         Some(list) => {
                             for (name, _) in list {
@@ -626,16 +656,14 @@ fn terminal_font(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
             r.response.widget_info(move || egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, format!("Terminal font: {shown}")));
         });
     });
-    if widgets::toggle(ui, all, "Show all fonts", Some("Proportional fonts too. A terminal draws every character in the same width, so they look spaced out.")).clicked() {
+    if widgets::toggle(ui, all, tr("settings.appearance.fonts_all"), Some(tr("settings.appearance.fonts_all_hint"))).clicked() {
         app.ui.settings.fonts_all = !all;
     }
     let (drawn, pinned) = drawn_face(app);
     let note = if pinned {
-        format!("This run draws {drawn}, given with --font at start-up; the font chosen here applies when the app starts without it.")
+        tf("settings.appearance.drawn_pinned", &[&drawn])
     } else {
-        format!(
-            "Drawn now: {drawn}. Installed fonts, monospace ones first; a theme with its own terminal font uses it while the built-in font is chosen. A font that cannot be used falls back to the built-in one, with a notice."
-        )
+        tf("settings.appearance.drawn_now", &[&drawn])
     };
     caption(ui, &note);
 }
@@ -648,9 +676,11 @@ fn slashed_zero(ui: &mut Ui, app: &CsmApp, actions: &mut Vec<Action>) {
     let cur = app.ui.settings.values.get("TerminalSlashedZero").cloned().unwrap_or(Value::Null);
     let sel = values.iter().position(|v| *v == cur).or(Some(0));
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Slashed zero").font(theme::regular(text::BODY)).color(t.fg));
+        ui.label(egui::RichText::new(tr("settings.appearance.slashed_zero")).font(theme::regular(text::BODY)).color(t.fg));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if let Some(i) = widgets::segmented(ui, "Slashed zero", &["Automatic", "On", "Off"], sel)
+            let options = [tr("settings.appearance.slashed_auto"), tr("settings.appearance.on"), tr("settings.appearance.off")];
+            if let Some(i) =
+                widgets::segmented(ui, "Slashed zero", tr("settings.appearance.slashed_zero"), &options, sel)
                 && Some(i) != sel
                 && let Some(v) = values.get(i)
             {
@@ -658,59 +688,63 @@ fn slashed_zero(ui: &mut Ui, app: &CsmApp, actions: &mut Vec<Action>) {
             }
         });
     });
-    caption(ui, "Automatic: on for the built-in JetBrains Mono (at terminal sizes its dotted zero reads as an 8), off for a picked font, which is drawn as designed.");
+    caption(ui, tr("settings.appearance.slashed_auto_hint"));
 }
 
 fn groups(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     let model = app.model.clone();
-    section(ui, "How groups appear");
-    let options = ["Rail", "Headers", "Flat"];
+    section(ui, tr("settings.groups.how"));
+    let options = [tr("settings.groups.rail"), tr("settings.groups.headers"), tr("settings.groups.flat")];
     let sel = match model.group_mode {
         GroupMode::Rail => 0,
         GroupMode::Headers => 1,
         GroupMode::Flat => 2,
     };
-    if let Some(i) = widgets::segmented(ui, "Group view", &options, Some(sel))
+    if let Some(i) = widgets::segmented(ui, "Group view", tr("settings.groups.how"), &options, Some(sel))
         && i != sel
     {
         let v = ["rail", "headers", "flat"].get(i).copied().unwrap_or("rail");
         actions.push(Action::Tool("view_set", json!({"view": v})));
     }
-    caption(
-        ui,
-        "Rail: one group at a time, a tab per group, and the panes follow the tab. Headers: every group in one list, collapsible. Flat: no groups.",
-    );
-    caption(ui, "The same switch sits next to SESSIONS in the sidebar. Each group keeps its own layout.");
-    section(ui, "Sidebar");
+    caption(ui, tr("settings.groups.hint"));
+    caption(ui, tr("settings.groups.switch"));
+    section(ui, tr("settings.groups.sidebar"));
     let inbox = model.inbox_panel.open;
-    if widgets::toggle(ui, inbox, "Show the Needs you inbox", Some("Ctrl+J jumps to the next session that needs you either way.")).clicked() {
+    if widgets::toggle(ui, inbox, tr("settings.groups.inbox"), Some(tr("settings.groups.inbox_hint"))).clicked() {
         actions.push(Action::Tool("inbox_panel_set", json!({"open": !inbox})));
     }
-    bool_setting(ui, app, "ShowGitBranch", "Show the branch on each row", "The branch name next to the status glyph.", actions);
+    bool_setting(
+        ui,
+        app,
+        "ShowGitBranch",
+        tr("settings.groups.branch"),
+        tr("settings.groups.branch_hint"),
+        actions,
+    );
 }
 
 fn mcp(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     let t = Tokens::get(ui.ctx());
-    section(ui, "Claude sessions");
+    section(ui, tr("settings.mcp.section_claude"));
     bool_setting(
         ui,
         app,
         "OfferMcpToClaude",
-        "Offer CodeShellManager's tools to Claude sessions",
-        "Claude sessions started here get `csm mcp` as an MCP server. Off by default: it changes the claude command line.",
+        tr("settings.mcp.offer"),
+        tr("settings.mcp.offer_hint"),
         actions,
     );
-    caption(ui, "Any MCP client can use them by hand: claude mcp add codeshell -- csm mcp");
+    caption(ui, tr("settings.mcp.manual"));
     bool_setting(
         ui,
         app,
         "ResumeRemoteControl",
-        "Turn Remote Control back on when a session resumes",
-        "A Claude session that had Remote Control on when it last ran starts again with --remote-control after a restore, wake or restart, so you can go on from claude.ai or the Claude app. Turning it off inside the session (/remote-control) is remembered. Local sessions only.",
+        tr("settings.mcp.resume_remote"),
+        tr("settings.mcp.resume_remote_hint"),
         actions,
     );
-    section(ui, "Always allowed");
-    caption(ui, "Clients that answered “Always” on a consent card, each for one project. Revoke one and it asks again.");
+    section(ui, tr("settings.mcp.always"));
+    caption(ui, tr("settings.mcp.always_hint"));
     let grants = app.ui.settings.grants.clone();
     widgets::card_frame(&t).inner_margin(egui::Margin::symmetric(space::MD as i8, space::XS as i8)).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -720,7 +754,7 @@ fn mcp(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
             ui.painter().text(
                 pos2(r.min.x, r.center().y),
                 Align2::LEFT_CENTER,
-                "No client has an “Always” grant.",
+                tr("settings.mcp.empty"),
                 theme::regular(text::BODY),
                 t.muted,
             );
@@ -729,7 +763,7 @@ fn mcp(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
             let client = g["client"].as_str().unwrap_or_default().to_string();
             let tool = g["tool"].as_str().unwrap_or_default().to_string();
             let scope = g["scope"].as_str().unwrap_or_default().to_string();
-            let place = if scope == "none" { "outside any session".to_owned() } else { format!("in {scope}") };
+            let place = if scope == "none" { tr("settings.mcp.place_none").to_owned() } else { tf("settings.mcp.place", &[&scope]) };
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), size::CONTROL_LG), Sense::hover());
             if i > 0 {
                 ui.painter().hline(r.x_range(), r.min.y, Stroke::new(size::HAIRLINE, t.surface0));
@@ -741,7 +775,7 @@ fn mcp(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                 ui,
                 pos2(cr.max.x + space::SM, r.center().y),
                 Align2::LEFT_CENTER,
-                &format!("may run {title} ({tool}) {place}"),
+                &tf("settings.mcp.may_run", &[&title, &tool, &place]),
                 theme::regular(text::CAPTION),
                 t.muted,
                 b.min.x - cr.max.x - space::LG,
@@ -749,7 +783,7 @@ fn mcp(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
             let label = format!("Revoke {client} · {tool} · {scope}");
             let resp = ui
                 .scope_builder(UiBuilder::new().max_rect(b).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
-                    widgets::button(ui, ButtonKind::Danger, None, "Revoke", None)
+                    widgets::button(ui, ButtonKind::Danger, None, tr("settings.mcp.revoke"), None)
                 })
                 .inner;
             resp.widget_info(move || egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label.clone()));
@@ -760,7 +794,8 @@ fn mcp(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     });
 }
 
-/// umage.ai's links on the About page: (label, icon, url). Opened through the `open_url` tool.
+/// umage.ai's links on the About page: (label, icon, url). Opened through the `open_url` tool. The
+/// label is the button's accessible name (English, stable); `ABOUT_LINK_KEYS` is what is drawn.
 pub const ABOUT_LINKS: [(&str, &str, &str); 4] = [
     ("umage.ai", "send", "https://umage.ai"),
     ("Product page", "terminal", "https://umage.ai/products/code-shell-manager/"),
@@ -768,14 +803,20 @@ pub const ABOUT_LINKS: [(&str, &str, &str); 4] = [
     ("Report an issue", "help", "https://github.com/umage-ai/CodeShellManager/issues"),
 ];
 
-/// What umage.ai does, in its own three focus areas (the About page's pitch).
+/// The text keys drawn on the About page's link buttons, in `ABOUT_LINKS` order.
+const ABOUT_LINK_KEYS: [&str; 4] = [
+    "settings.about.link_home",
+    "settings.about.link_product",
+    "settings.about.link_source",
+    "settings.about.link_issue",
+];
+
+/// What umage.ai does, in its own three focus areas (the About page's pitch): key pairs, drawn
+/// through `tr` so the same three blocks follow the UI language.
 const UMAGE_FOCUS: [(&str, &str); 3] = [
-    (
-        "Agentic development",
-        "We build AI agents and agent-based systems, and make development teams productive with coding agents like the ones you run here.",
-    ),
-    ("AI in business", "Advice, implementation and transformation: AI readiness, prioritising use cases and rolling AI out across an organisation."),
-    ("AI sovereignty", "Technological and data sovereignty for EU and Nordic organisations: hosting, model choice and data residency."),
+    ("settings.about.focus_agentic_title", "settings.about.focus_agentic_body"),
+    ("settings.about.focus_business_title", "settings.about.focus_business_body"),
+    ("settings.about.focus_sovereignty_title", "settings.about.focus_sovereignty_body"),
 ];
 
 fn about(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
@@ -791,7 +832,7 @@ fn about(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         ui.add_space(space::LG);
         ui.vertical(|ui| {
             ui.label(egui::RichText::new("CodeShellManager").font(semibold(text::DISPLAY)).color(t.fg));
-            ui.label(egui::RichText::new("A multi-terminal host for Claude Code & friends").font(theme::regular(text::BODY)).color(t.fg2));
+            ui.label(egui::RichText::new(tr("settings.about.tagline")).font(theme::regular(text::BODY)).color(t.fg2));
             ui.label(egui::RichText::new(about_version_line(&s("version"), &s("platform"))).font(theme::regular(text::CAPTION)).color(t.muted));
         });
     });
@@ -806,7 +847,7 @@ fn about(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Made by ").font(theme::regular(text::TITLE)).color(t.muted));
+                ui.label(egui::RichText::new(tr("settings.about.made_by")).font(theme::regular(text::TITLE)).color(t.muted));
                 let logo = if t.dark() {
                     egui::include_image!("../../assets/brand/umage-ai-logo-white.svg")
                 } else {
@@ -816,16 +857,7 @@ fn about(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
             });
             ui.add_space(space::XS);
             ui.add(
-                egui::Label::new(
-                    egui::RichText::new(
-                        "umage.ai is a Danish AI consultancy. We work as forward-deployed engineers with teams that want real value \
-                         from AI. CodeShellManager is the tool we use every day to run many coding agents side by side, and it's free \
-                         and open source.",
-                    )
-                    .font(theme::regular(text::BODY))
-                    .color(t.fg),
-                )
-                .wrap(),
+                egui::Label::new(egui::RichText::new(tr("settings.about.pitch")).font(theme::regular(text::BODY)).color(t.fg)).wrap(),
             );
             ui.add_space(space::MD);
             for (title, body) in UMAGE_FOCUS {
@@ -833,17 +865,15 @@ fn about(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                     let (dot, _) = ui.allocate_exact_size(vec2(space::MD, text::BODY), Sense::hover());
                     ui.painter().circle_filled(dot.center(), space::XXS + 1.0, t.brand);
                     ui.vertical(|ui| {
-                        ui.label(egui::RichText::new(title).font(semibold(text::BODY)).color(t.fg));
-                        ui.add(egui::Label::new(egui::RichText::new(body).font(theme::regular(text::CAPTION)).color(t.muted)).wrap());
+                        ui.label(egui::RichText::new(tr(title)).font(semibold(text::BODY)).color(t.fg));
+                        ui.add(egui::Label::new(egui::RichText::new(tr(body)).font(theme::regular(text::CAPTION)).color(t.muted)).wrap());
                     });
                 });
                 ui.add_space(space::SM);
             }
             ui.add(
                 egui::Label::new(
-                    egui::RichText::new("Want your team to get more out of coding agents? We'd love to hear from you.")
-                        .font(theme::regular(text::BODY))
-                        .color(t.fg2),
+                    egui::RichText::new(tr("settings.about.contact")).font(theme::regular(text::BODY)).color(t.fg2),
                 )
                 .wrap(),
             );
@@ -851,7 +881,8 @@ fn about(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
             ui.horizontal_wrapped(|ui| {
                 for (i, (label, icon_name, url)) in ABOUT_LINKS.into_iter().enumerate() {
                     let kind = if i == 0 { ButtonKind::Primary } else { ButtonKind::Secondary };
-                    if widgets::button(ui, kind, Some(icon_name), label, None).on_hover_text(url).clicked() {
+                    let drawn = ABOUT_LINK_KEYS.get(i).map_or(label, |k| tr(k));
+                    if widgets::button(ui, kind, Some(icon_name), drawn, None).on_hover_text(url).clicked() {
                         actions.push(Action::Tool("open_url", json!({"url": url})));
                     }
                 }
@@ -860,49 +891,54 @@ fn about(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     ui.add_space(space::XL);
 
     // Diagnostics (what a bug report needs).
-    ui.label(egui::RichText::new("Diagnostics").font(semibold(text::EMPH)).color(t.fg));
+    ui.label(egui::RichText::new(tr("settings.about.diagnostics")).font(semibold(text::EMPH)).color(t.fg));
     ui.add_space(space::SM);
     egui::Grid::new("about-kv").num_columns(2).spacing(vec2(space::LG, space::SM)).show(ui, |ui| {
         let k = |ui: &mut Ui, s: &str| {
             ui.label(egui::RichText::new(s).font(theme::regular(text::BODY)).color(t.muted));
         };
-        k(ui, "Version");
+        k(ui, tr("settings.about.version"));
         ui.label(egui::RichText::new(format!("CodeShellManager {}", s("version"))).font(theme::regular(text::BODY)));
         ui.end_row();
-        k(ui, "Platform");
+        k(ui, tr("settings.about.platform"));
         ui.label(egui::RichText::new(s("platform")).font(theme::regular(text::BODY)));
         ui.end_row();
-        k(ui, "ConPTY in use");
-        let conpty = info.get("conpty").and_then(Value::as_str).unwrap_or("not decided yet (no session has started)");
+        k(ui, tr("settings.about.conpty"));
+        let conpty = info.get("conpty").and_then(Value::as_str).unwrap_or(tr("settings.about.conpty_pending"));
         ui.add(egui::Label::new(egui::RichText::new(conpty).font(theme::regular(text::BODY))).wrap());
         ui.end_row();
-        k(ui, "Sessions");
-        ui.label(egui::RichText::new(format!("{} live of {} · {} groups", s("live"), s("sessions"), s("groups"))).font(theme::regular(text::BODY)));
+        k(ui, tr("settings.about.sessions"));
+        let live = tf("settings.about.sessions_value", &[&s("live"), &s("sessions"), &s("groups")]);
+        ui.label(egui::RichText::new(live).font(theme::regular(text::BODY)));
         ui.end_row();
-        k(ui, "State file");
+        k(ui, tr("settings.about.state_file"));
         let path = info.get("state_path").and_then(Value::as_str).map(String::from);
         let saving = info.get("saving").and_then(Value::as_bool).unwrap_or(false);
         let shown = match (&path, saving) {
             (Some(p), true) => p.clone(),
-            (Some(p), false) => format!("{p} (not saved in this mode)"),
-            (None, _) => "none: nothing is saved (CSM_CONFIG_DIR is empty or --clean)".into(),
+            (Some(p), false) => tf("settings.about.state_not_saved", &[p]),
+            (None, _) => tr("settings.about.state_none").into(),
         };
         ui.add(egui::Label::new(egui::RichText::new(&shown).font(theme::mono(text::MONO))).wrap());
         ui.end_row();
     });
     if let Some(p) = info.get("state_path").and_then(Value::as_str)
-        && widgets::button(ui, ButtonKind::Secondary, Some("copy"), "Copy the state file's path", None).clicked()
+        && widgets::button(ui, ButtonKind::Secondary, Some("copy"), tr("settings.about.copy_state"), None).clicked()
     {
         actions.push(Action::CopyText(p.to_string()));
     }
     ui.add_space(space::SM);
-    caption(ui, "The search index and notes live beside the state file; a portable marker beside the exe keeps everything there.");
+    caption(ui, tr("settings.about.storage_note"));
 }
 
 /// The About hero's version line: "Version 2.0.0 · windows-x86_64", with "pre-release" between
 /// them for a version that has a semver pre-release part (2.0.0-beta.4, 2.0.0-dev.12).
 fn about_version_line(version: &str, platform: &str) -> String {
-    if version.contains('-') { format!("Version {version} · pre-release · {platform}") } else { format!("Version {version} · {platform}") }
+    if version.contains('-') {
+        tf("settings.about.version_line_pre", &[version, platform])
+    } else {
+        tf("settings.about.version_line", &[version, platform])
+    }
 }
 
 #[cfg(test)]

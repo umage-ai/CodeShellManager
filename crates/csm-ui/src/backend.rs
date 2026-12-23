@@ -28,6 +28,7 @@ use csm_engine::{Caller, Effects, Engine, Event, Registry, Reply, ToolSpec, Tool
 use serde_json::Value;
 
 use crate::model::{SessionId, UiModel};
+use crate::msg::Msg;
 use crate::terminal::TerminalSource;
 
 /// One tool call the UI made.
@@ -104,9 +105,9 @@ pub trait ToolPort {
 /// Something the backend wants the UI to show after a reply or an event.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Notice {
-    Toast(String),
+    Toast(Msg),
     /// A tool the person ran failed: why, drawn as an error toast that stays longer.
-    Error(String),
+    Error(Msg),
     /// Bring this session into view (switch rail tab, focus its pane).
     Focus(SessionId),
     /// Show this add-on screen in the view strip (`screen_open`).

@@ -123,6 +123,9 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
 /// Source that is not UI text: the terminal draws with its own font chain (and its tests hold
 /// arbitrary PTY output), and `#[cfg(test)]` blocks hold fixtures. Unit tests start at the
 /// first `#[cfg(test)]` by this crate's convention (they sit at the end of a file).
+///
+/// `i18n.rs` is scanned like any other file: its English table is UI text, and its Chinese table
+/// is covered by `cjk_text_has_a_glyph_in_the_bundled_fonts`, which walks the table itself.
 fn ui_source(path: &Path, text: &str) -> Option<String> {
     let rel = path.to_string_lossy().replace('\\', "/");
     // The demo's Claude transcripts are terminal output too (drawn by the terminal's font chain).
@@ -176,6 +179,35 @@ fn every_symbol_in_the_ui_text_has_a_glyph_in_the_bundled_fonts() {
         .map(|(ch, at)| format!("U+{:04X} {ch}: {}", u32::from(*ch), at.iter().take(6).cloned().collect::<Vec<_>>().join(", ")))
         .collect();
     assert!(report.is_empty(), "UI text uses symbols the bundled fonts lack (they draw as tofu):\n{}", report.join("\n"));
+}
+
+#[test]
+fn cjk_text_has_a_glyph_in_the_bundled_fonts() {
+    let ctx = egui::Context::default();
+    theme::install_fonts(&ctx);
+    theme::apply(&ctx, ThemeKind::Mocha);
+    // Fonts set now are in use from the next frame.
+    for _ in 0..2 {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
+        out.textures_delta.clear();
+    }
+    // Every character the `zh-CN` table draws, not a sample of it: Figtree and egui's own fonts
+    // have no ideographs, so the Chinese comes from the bundled Noto Sans SC at the end of the
+    // chain, and a character it lacks would draw as tofu with nothing else to catch it.
+    let families = [theme::regular(12.0), theme::medium(12.0), theme::semibold(12.0), theme::mono(12.0)];
+    let mut missing: Vec<String> = Vec::new();
+    for (key, value) in csm_ui::i18n::ZH_CN.iter() {
+        for ch in value.chars().filter(|ch| !ch.is_ascii()) {
+            if !families.iter().all(|font| ctx.fonts_mut(|fonts| fonts.has_glyph(font, ch))) {
+                missing.push(format!("U+{:04X} {ch} in `{key}`", u32::from(ch)));
+            }
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "the UI's Chinese text has no glyph in the bundled fonts (it draws as tofu): {}",
+        missing.join(", ")
+    );
 }
 
 #[test]

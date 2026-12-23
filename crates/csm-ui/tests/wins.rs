@@ -232,7 +232,7 @@ fn the_broadcast_count_leaves_out_sleeping_starting_and_working_sessions() {
     // Nothing could take it: say so instead of asking "Send to 0 sessions?".
     let none_ready = UiModel { sessions: vec![s("c", Status::Working), s("d", Status::Asleep)], ..model };
     let Action::Toast(t) = csm_ui::screens::broadcast::confirm(&none_ready, "g", "npm test") else { panic!("a toast") };
-    assert!(t.contains("working mid-turn"), "{t}");
+    assert!(t.render().contains("working mid-turn"), "{}", t.render());
 }
 
 // ── #76 the --name setting ──────────────────────────────────────────────────────────────────

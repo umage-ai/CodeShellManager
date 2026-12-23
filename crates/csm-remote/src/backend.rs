@@ -578,13 +578,13 @@ impl Backend for RemoteBackend {
             return Vec::new();
         }
         match reply {
-            Err(e) => vec![Notice::Error(e.to_string())],
+            Err(e) => vec![Notice::Error(e.to_string().into())],
             Ok(out) => {
                 let loud = Effects::LAUNCHES_PROCESS.union(Effects::MAY_DISCARD_DATA);
                 // The host's own declaration (its tool list), read here rather than through the port:
                 // a window shares this backend between its two faces, so the port may be borrowed.
                 let say = call.id != "app_quit" && self.tools.iter().find(|t| t.id == call.id).is_some_and(|t| t.effects.intersects(loud));
-                if say && !out.message.is_empty() { vec![Notice::Toast(out.message.clone())] } else { Vec::new() }
+                if say && !out.message.is_empty() { vec![Notice::Toast(out.message.clone().into())] } else { Vec::new() }
             }
         }
     }
@@ -593,7 +593,7 @@ impl Backend for RemoteBackend {
     /// followed; the host's quit ends only the host, never this window (see the module docs).
     fn on_event(&mut self, event: &Event) -> Vec<Notice> {
         match event {
-            Event::Toast { message } => vec![Notice::Toast(message.clone())],
+            Event::Toast { message, msg } => vec![Notice::Toast(csm_ui::msg::Msg::from_wire(msg.as_ref(), message.clone()))],
             Event::FocusRequested { session_id } => vec![Notice::Focus(session_id.clone())],
             _ => Vec::new(),
         }

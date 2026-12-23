@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::{tf, tr};
 use crate::theme::ThemeKind;
 
 pub type SessionId = String;
@@ -53,6 +54,8 @@ impl Status {
         }
     }
 
+    /// The status word in English: what widget info and the demo's tool lists match, whatever
+    /// language the window draws in.
     pub fn label(self) -> &'static str {
         match self {
             Status::Starting => "Starting",
@@ -63,6 +66,20 @@ impl Status {
             Status::Idle => "Idle",
             Status::Asleep => "Asleep",
             Status::Error => "Error",
+        }
+    }
+
+    /// The status word as drawn (translated).
+    pub fn title(self) -> &'static str {
+        match self {
+            Status::Starting => tr("status.starting"),
+            Status::Working => tr("status.working"),
+            Status::Approval => tr("status.approval"),
+            Status::Question => tr("status.question"),
+            Status::Done => tr("status.done_unseen"),
+            Status::Idle => tr("status.idle"),
+            Status::Asleep => tr("status.asleep"),
+            Status::Error => tr("status.error"),
         }
     }
 
@@ -345,17 +362,17 @@ impl SessionView {
         }
         if self.is_waiting_to_start() {
             return match self.starts_in_s(now_epoch_ms()) {
-                Some(n) => format!("Starting in {n} s"),
-                None => "Starting".to_string(),
+                Some(n) => tf("status.starting_in", &[&n.to_string()]),
+                None => tr("status.starting").to_string(),
             };
         }
         match (self.status, self.progress) {
-            (Status::Working, Some(p)) => format!("Working · {p}%"),
+            (Status::Working, Some(p)) => tf("status.working_progress", &[&p.to_string()]),
             (Status::Idle, _) if self.exited => match self.exit_code {
-                Some(c) => format!("Exited · code {c}"),
-                None => "Exited".to_string(),
+                Some(c) => tf("status.exited_code", &[&c.to_string()]),
+                None => tr("status.exited").to_string(),
             },
-            (s, _) => s.label().to_string(),
+            (s, _) => s.title().to_string(),
         }
     }
 
@@ -450,6 +467,18 @@ impl LayoutMode {
             LayoutMode::Grid => "Grid",
             LayoutMode::Free => "Free",
             LayoutMode::Board => "Board",
+        }
+    }
+
+    /// The name as drawn (translated); [`Self::label`] stays the English identity.
+    pub fn display(self) -> &'static str {
+        match self {
+            LayoutMode::Focus => tr("layout.focus"),
+            LayoutMode::Side => tr("layout.side"),
+            LayoutMode::Overview => tr("layout.overview"),
+            LayoutMode::Grid => tr("layout.grid"),
+            LayoutMode::Free => tr("layout.free"),
+            LayoutMode::Board => tr("layout.board"),
         }
     }
 
@@ -872,6 +901,18 @@ impl InspectorTab {
             InspectorTab::Session => "Session",
             InspectorTab::Usage => "Usage",
             InspectorTab::Docs => "Docs",
+        }
+    }
+
+    /// The tab's name as drawn (translated); [`Self::label`] stays the English identity.
+    pub fn display(self) -> &'static str {
+        match self {
+            InspectorTab::Notes => tr("inspector.tab.notes"),
+            InspectorTab::Runs => tr("inspector.tab.runs"),
+            InspectorTab::Git => tr("inspector.tab.git"),
+            InspectorTab::Session => tr("inspector.tab.session"),
+            InspectorTab::Usage => tr("inspector.tab.usage"),
+            InspectorTab::Docs => tr("inspector.tab.docs"),
         }
     }
 

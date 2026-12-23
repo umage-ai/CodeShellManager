@@ -68,7 +68,7 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
             break;
         }
     }
-    let full_w = |tb: InspectorTab| icon::MD + space::XS + space::XXS + widgets::text_width(ui, tb.label(), theme::medium(text::BODY)) + space::LG;
+    let full_w = |tb: InspectorTab| icon::MD + space::XS + space::XXS + widgets::text_width(ui, tb.display(), theme::medium(text::BODY)) + space::LG;
     // Too narrow for every label: the other tabs show their icon only (the name is the tooltip).
     let all: f32 = shown.iter().map(|tb| full_w(*tb) + space::XXS).sum();
     let compact = all > tabs.width() - space::SM * 2.0;
@@ -86,13 +86,13 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         let ir = Rect::from_min_size(pos2(r.min.x + space::SM, r.center().y - icon::MD / 2.0), Vec2::splat(icon::MD));
         icons::paint(ui, ir, tb.icon(), icon::MD, if on { t.blue } else { fg });
         if labelled {
-            ui.painter().text(pos2(ir.max.x + space::XS + space::XXS, r.center().y), Align2::LEFT_CENTER, tb.label(), theme::medium(text::BODY), fg);
+            ui.painter().text(pos2(ir.max.x + space::XS + space::XXS, r.center().y), Align2::LEFT_CENTER, tb.display(), theme::medium(text::BODY), fg);
         }
         if on {
             ui.painter().hline(r.x_range(), r.max.y - size::HAIRLINE, Stroke::new(size::RING, t.blue));
         }
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Inspector: {}", tb.label())));
-        let resp = if labelled { resp } else { resp.on_hover_text(tb.label()) };
+        let resp = if labelled { resp } else { resp.on_hover_text(tb.display()) };
         if resp.clicked() && !on {
             actions.push(Action::Tool("inspector_show", json!({"tab": tb.id()})));
         }

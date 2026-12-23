@@ -11,6 +11,7 @@ use egui::{Align2, Color32, CornerRadius, CursorIcon, Id, Order, Rect, Sense, St
 use serde_json::json;
 
 use crate::app::{Action, CsmApp};
+use crate::i18n::tr;
 use crate::model::{RestoreProgress, SessionView, Status};
 use crate::theme::{ThemeKind, Tokens, icon, radius, semibold, size, space, text};
 use crate::widgets::{self, paint_kbd};
@@ -83,7 +84,7 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         icons::paint(ui, ir, "search", icon::MD, if resp.hovered() { t.fg2 } else { t.muted });
         // A narrowed field drops the key hint first, then cuts the placeholder at its edge.
         let kw = widgets::kbd_width(ui, "Ctrl K");
-        let hint = "Search sessions and commands";
+        let hint = tr("toolbar.search");
         let hint_w = widgets::text_width(ui, hint, theme::regular(text::BODY));
         let with_kbd = ir.max.x + space::SM + hint_w + space::SM + kw + space::XS + space::XXS <= mid.max.x;
         let text_end = if with_kbd { mid.max.x - kw - space::SM } else { mid.max.x - space::SM };
@@ -256,19 +257,21 @@ fn window_controls(ui: &mut Ui, bar: Rect, bar_fg: Color32) -> f32 {
     let t = Tokens::get(ui.ctx());
     let maximized = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
     let w = size::CAPTION_BUTTON_W;
-    let (max_icon, max_label) = if maximized { ("unmax", "Restore") } else { ("max", "Maximize") };
+    let (max_icon, max_label) =
+        if maximized { ("unmax", tr("window.restore")) } else { ("max", tr("window.maximize")) };
     let buttons = [
-        ("x", "Close", ViewportCommand::Close),
-        (max_icon, max_label, ViewportCommand::Maximized(!maximized)),
-        ("min", "Minimize", ViewportCommand::Minimized(true)),
+        ("close", "x", tr("window.close"), ViewportCommand::Close),
+        ("max", max_icon, max_label, ViewportCommand::Maximized(!maximized)),
+        ("min", "min", tr("window.minimize"), ViewportCommand::Minimized(true)),
     ];
     let mut x = bar.max.x;
-    for (icon_name, label, command) in buttons {
+    for (id, icon_name, label, command) in buttons {
         x -= w;
         // Above the bar's hairline, so the line runs on under the buttons.
         let r = Rect::from_min_max(pos2(x, bar.min.y), pos2(x + w, bar.max.y - size::HAIRLINE));
-        let resp = ui.interact(r, ui.id().with(("caption", label)), Sense::click());
-        let close = label == "Close";
+        // The id and the danger colour come from the stable id, not the label, which is translated.
+        let resp = ui.interact(r, ui.id().with(("caption", id)), Sense::click());
+        let close = id == "close";
         let (bg, fg) = match (close, resp.hovered(), resp.is_pointer_button_down_on()) {
             (true, true, _) => (t.close_hover, t.on_close_hover),
             (false, _, true) => (t.hover, t.fg),

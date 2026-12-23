@@ -96,7 +96,7 @@ pub(crate) fn tick(ctx: &mut crate::engine::Ctx<'_>) {
             }
             Some(crate::persist::HealthChange::Recovered) => {
                 log::info!("{what}: saving works again");
-                ctx.events.toast("Saving works again; your sessions are saved.");
+                ctx.events.toast_msg(csm_peer_proto::keys::SAVING_WORKS_AGAIN, &[], "Saving works again; your sessions are saved.");
                 ctx.state.touch();
             }
             None => {}

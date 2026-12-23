@@ -108,7 +108,7 @@ fn the_docs_tab_reads_the_folder_and_follows_edits() {
     until(&mut h, "README.md", |h| h.query_by_label("Readme").is_some());
     h.get_by_label("Link: the rules").click();
     until(&mut h, "back on CLAUDE.md", |h| h.query_by_label("Second, longer rules").is_some());
-    let toasts: Vec<String> = h.state().ui.toasts.iter().map(|t| t.text.clone()).filter(|t| !t.starts_with("Focused")).collect();
+    let toasts: Vec<String> = h.state().ui.toasts.iter().map(|t| t.msg.render()).filter(|t| !t.starts_with("Focused")).collect();
     assert!(toasts.is_empty(), "polling never toasts: {toasts:?}");
     engine.shutdown();
 }

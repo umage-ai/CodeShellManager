@@ -157,7 +157,7 @@ pub fn status(ui: &mut Ui, status: Status, size: f32) -> Response {
         request_spinner_repaint(ui);
     }
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, status.label()));
-    resp.on_hover_text(status.label())
+    resp.on_hover_text(status.title())
 }
 
 /// Working glyphs animate at a low fixed rate, and only while drawn and on screen (never

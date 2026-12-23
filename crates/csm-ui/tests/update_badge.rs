@@ -125,8 +125,8 @@ fn check_now_with_no_release_in_the_answer_says_it_could_not_check() {
         settle(&mut h);
         let ctx = h.ctx.clone();
         h.state_mut().run(&ctx, Action::Tool("update_check", json!({})));
-        step_until(&mut h, "the answer", |h| h.state().ui.toasts.iter().any(|t| t.text.contains("could not check for updates")));
-        let toasts: Vec<(String, bool)> = h.state().ui.toasts.iter().map(|t| (t.text.clone(), t.error)).collect();
+        step_until(&mut h, "the answer", |h| h.state().ui.toasts.iter().any(|t| t.msg.render().contains("could not check for updates")));
+        let toasts: Vec<(String, bool)> = h.state().ui.toasts.iter().map(|t| (t.msg.render(), t.error)).collect();
         assert!(toasts.iter().any(|(t, error)| *error && t.contains("could not check for updates")), "{body}: {toasts:?}");
         assert!(!toasts.iter().any(|(t, _)| t.contains("up to date")), "{body}: {toasts:?}");
         assert!(h.query_by_label_contains("Update available").is_none());

@@ -31,7 +31,7 @@ pub fn confirm(model: &UiModel, group: &str, text: &str) -> Action {
     if ready == 0 {
         // "Send to 0 sessions?" would be a question with one honest answer.
         let why = if busy > 0 { format!("the {busy} running are working mid-turn") } else { "none is running".to_string() };
-        return Action::Toast(format!("No session in {name} can take the text now: {why}."));
+        return Action::Toast(format!("No session in {name} can take the text now: {why}.").into());
     }
     let shown: String = text.chars().take(80).collect();
     let more = if text.chars().count() > 80 { "…" } else { "" };

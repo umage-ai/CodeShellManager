@@ -3,7 +3,7 @@
 
 use csm_peer_proto::{
     AgentState, ClosedView, Event, GroupInfo, GroupView, OpenWithEntry, OpenWithTarget, PhaseProgress, RunPhase, RunView, SessionView, Snapshot, Status,
-    Subagent, SubagentsReport, WIRE_VERSION, WorkflowRun,
+    Subagent, SubagentsReport, WIRE_VERSION, WireMessage, WorkflowRun,
 };
 use serde_json::{Value, json};
 
@@ -177,7 +177,7 @@ fn every_event_reads_the_engine_tag_and_fields() {
         (json!({"event": "session_changed", "session_id": "s1"}), Event::SessionChanged { session_id: "s1".into() }),
         (json!({"event": "layout_changed"}), Event::LayoutChanged),
         (json!({"event": "inbox_changed"}), Event::InboxChanged),
-        (json!({"event": "toast", "message": "Started claude."}), Event::Toast { message: "Started claude.".into() }),
+        (json!({"event": "toast", "message": "Started claude."}), Event::Toast { message: "Started claude.".into(), msg: None }),
         (json!({"event": "consent_resolved", "request_id": 9}), Event::ConsentResolved { request_id: 9 }),
         (
             json!({"event": "quit_progress", "session_id": "s1", "phase": "clean", "elapsed_ms": 800}),
@@ -193,6 +193,69 @@ fn every_event_reads_the_engine_tag_and_fields() {
         assert_eq!(got, expected, "{text}");
         assert_eq!(serde_json::to_value(&got).unwrap(), text, "{text} writes back");
     }
+}
+
+/// A keyed toast writes its key and values beside the English `message`; a producer with nothing
+/// but text writes exactly the JSON it wrote before the field existed.
+#[test]
+fn a_keyed_toast_carries_its_key_and_still_reads_as_text() {
+    let keyed = Event::Toast {
+        message: "Copied to the clipboard by Odulodo".into(),
+        msg: Some(WireMessage::new("toast.copied_by", &["Odulodo"], "Copied to the clipboard by Odulodo")),
+    };
+    let v = serde_json::to_value(&keyed).unwrap();
+    // The whole shape, so a change to either side shows up here rather than in a remote window.
+    assert_eq!(
+        v,
+        json!({
+            "event": "toast",
+            "message": "Copied to the clipboard by Odulodo",
+            "msg": {
+                "key": "toast.copied_by",
+                "args": ["Odulodo"],
+                "text": "Copied to the clipboard by Odulodo",
+            },
+        })
+    );
+    assert_eq!(v["msg"]["key"], "toast.copied_by");
+    assert_eq!(v["msg"]["args"], json!(["Odulodo"]));
+    assert_eq!(v["message"], "Copied to the clipboard by Odulodo");
+    assert_eq!(serde_json::from_value::<Event>(v).unwrap(), keyed);
+    // An empty field is left out, so a data-only message is as small as it was.
+    let text_only = WireMessage::text("boom");
+    assert_eq!(serde_json::to_value(&text_only).unwrap(), json!({"text": "boom"}));
+    assert_eq!(serde_json::to_value(WireMessage::default()).unwrap(), json!({}));
+}
+
+/// Adding to an event is additive (`WIRE_VERSION` stays 1): a reader that never saw `msg` reads the
+/// event whole, and a reader that sees a field it does not know ignores it instead of failing.
+#[test]
+fn a_toast_reads_with_a_missing_or_an_unknown_field() {
+    // An older producer: no `msg` at all, exactly the JSON written before the field existed.
+    let before = json!({"event": "toast", "message": "Started claude."});
+    assert_eq!(
+        serde_json::from_value::<Event>(before.clone()).unwrap(),
+        Event::Toast { message: "Started claude.".into(), msg: None }
+    );
+    // A newer one: the keyed message plus a field this reader has not learned yet.
+    let later = json!({
+        "event": "toast",
+        "message": "Copied to the clipboard by Odulodo",
+        "msg": {
+            "key": "toast.copied_by",
+            "args": ["Odulodo"],
+            "text": "Copied to the clipboard by Odulodo",
+            "a_future_field": 7,
+        },
+        "another_future_field": [1, 2],
+    });
+    assert_eq!(
+        serde_json::from_value::<Event>(later).unwrap(),
+        Event::Toast {
+            message: "Copied to the clipboard by Odulodo".into(),
+            msg: Some(WireMessage::new("toast.copied_by", &["Odulodo"], "Copied to the clipboard by Odulodo")),
+        }
+    );
 }
 
 #[test]

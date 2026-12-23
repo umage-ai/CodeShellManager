@@ -17,6 +17,7 @@ use serde_json::json;
 
 use crate::app::{Action, ConfirmState, CsmApp, Menu, PaneHost};
 use crate::icons;
+use crate::i18n::{tf, tr};
 use crate::model::{Kind, Layout, LayoutMode, Scope, SessionId, SessionView, SplitDir, SplitNode, Status, UiModel};
 use crate::screens::sidebar::kind_badge;
 use crate::terminal::view::{PASTE_MAX_BYTES, PasteRequest, image_paste_key};
@@ -765,7 +766,7 @@ fn minimized_strip(ui: &mut Ui, strip: Rect, sessions: &[&SessionView], scope: &
             let rest: Vec<&str> = sessions.iter().skip(i).map(|s| s.name.as_str()).collect();
             let more = ui.painter().text(pos2(x, cy), Align2::LEFT_CENTER, format!("+{} more", rest.len()), font.clone(), t.muted);
             let resp = ui.interact(more, Id::new("minimized-more"), Sense::hover());
-            let _ = resp.on_hover_text(format!("Also minimized: {}. Focus one from the sidebar to bring it back.", rest.join(", ")));
+            let _ = resp.on_hover_text(tf("pane.also_minimized", &[&rest.join(", ")]));
             break;
         }
         let chip = Rect::from_min_size(pos2(x, cy - size::CONTROL_SM / 2.0), vec2(w, size::CONTROL_SM));
@@ -782,7 +783,7 @@ fn minimized_strip(ui: &mut Ui, strip: Rect, sessions: &[&SessionView], scope: &
         }
         widgets::paint_text(ui, pos2(glyph.max.x + space::XS, cy), Align2::LEFT_CENTER, &s.name, font.clone(), t.fg, name_w);
         named(&resp, WidgetType::Button, format!("Minimized: {}", s.name));
-        let resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(format!("Restore {} · {}", s.name, s.status_text()));
+        let resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tf("pane.restore_tooltip", &[&s.name, &s.status_text()]));
         if resp.clicked() {
             actions.push(Action::Tool("pane_restore", json!({"session_id": s.id, "group": scope.key()})));
         }
@@ -885,21 +886,25 @@ fn group_bar(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     let layout = model.layout(&scope);
     let live = model.scope_sessions(&scope).iter().filter(|s| s.status.is_live()).count();
     let meta = match layout.mode {
-        LayoutMode::Side => format!("{} of {live} live · list order", live.min(SIDE_MAX)),
-        LayoutMode::Overview => "every live session".into(),
-        LayoutMode::Grid => format!("preset {}", layout.grid.label()),
+        LayoutMode::Side => tf("toolbar.meta_side", &[&live.min(SIDE_MAX).to_string(), &live.to_string()]),
+        LayoutMode::Overview => tr("toolbar.meta_overview").into(),
+        LayoutMode::Grid => tf("toolbar.meta_grid", &[&layout.grid.label()]),
         LayoutMode::Free => {
             let n = layout.floats.len();
-            if n == 0 { "split tree".into() } else { format!("split tree · {n} floating") }
+            if n == 0 { tr("toolbar.meta_free").into() } else { tf("toolbar.meta_free_floats", &[&n.to_string()]) }
         }
-        LayoutMode::Focus => "one pane".into(),
+        LayoutMode::Focus => tr("toolbar.meta_one").into(),
         LayoutMode::Board => {
             let open = super::board::plan(&model, &scope).columns.iter().flatten().filter(|c| matches!(c, super::board::Card::Task(t) if t.state.is_open())).count();
-            format!("{live} live · {open} open tasks")
+            tf("toolbar.meta_board", &[&live.to_string(), &open.to_string()])
         }
     };
     let cy = rect.center().y;
-    let nr = ui.painter().text(pos2(rect.min.x + space::MD, cy), Align2::LEFT_CENTER, model.scope_name(&scope), semibold(text::EMPH), t.fg);
+    let scope_label = match &scope {
+        Scope::All => tr("toolbar.all_sessions").to_string(),
+        Scope::Group(_) => model.scope_name(&scope),
+    };
+    let nr = ui.painter().text(pos2(rect.min.x + space::MD, cy), Align2::LEFT_CENTER, scope_label, semibold(text::EMPH), t.fg);
     // The segmented layout control. On a narrow window (a laptop, a large UI zoom) it must never
     // run under the buttons at the right end: first the labels go (icons with tooltips stay),
     // then the meta text beside the group name.
@@ -909,7 +914,7 @@ fn group_bar(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
             .iter()
             .map(|&m| {
                 let extra = if m == LayoutMode::Grid { icon::XS + space::XS } else { 0.0 };
-                let label = if labels { space::XS + space::XXS + widgets::text_width(ui, m.label(), font.clone()) } else { 0.0 };
+                let label = if labels { space::XS + space::XXS + widgets::text_width(ui, m.display(), font.clone()) } else { 0.0 };
                 space::ROW_X + icon::MD + label + extra + space::ROW_X - space::XXS
             })
             .collect()
@@ -918,7 +923,7 @@ fn group_bar(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     let split_gap = space::SM + size::HAIRLINE;
     let total = |ws: &[f32]| ws.iter().sum::<f32>() + space::XXS * (ws.len() as f32 + 1.0) + split_gap;
     let right_reserve = if model.inspector.is_none() {
-        widgets::text_width(ui, "Inspector", theme::medium(text::BODY)) + icon::LG + space::ROW_X * 2.0 + space::XS + space::XXS + space::SM
+        widgets::text_width(ui, tr("toolbar.inspector"), theme::medium(text::BODY)) + icon::LG + space::ROW_X * 2.0 + space::XS + space::XXS + space::SM
     } else {
         0.0
     };
@@ -961,7 +966,7 @@ fn group_bar(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         let ir = Rect::from_min_size(pos2(b.min.x + space::ROW_X - space::XXS, cy - icon::MD / 2.0), Vec2::splat(icon::MD));
         icons::paint(ui, ir, m.icon(), icon::MD, fg);
         let lr = if labels {
-            ui.painter().text(pos2(ir.max.x + space::XS + space::XXS, cy), Align2::LEFT_CENTER, m.label(), font.clone(), fg)
+            ui.painter().text(pos2(ir.max.x + space::XS + space::XXS, cy), Align2::LEFT_CENTER, m.display(), font.clone(), fg)
         } else {
             ir
         };
@@ -969,7 +974,7 @@ fn group_bar(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
             icons::paint(ui, Rect::from_min_size(pos2(lr.max.x + space::XS, cy - icon::XS / 2.0), Vec2::splat(icon::XS)), "chevD", icon::XS, fg);
         }
         named(&resp, WidgetType::Button, format!("Layout: {}", m.label()));
-        if resp.on_hover_text(m.label()).clicked() {
+        if resp.on_hover_text(m.display()).clicked() {
             if m == LayoutMode::Grid {
                 if !on {
                     actions.push(Action::Tool("layout_set", json!({"group": scope.key(), "mode": "grid"})));
@@ -982,11 +987,12 @@ fn group_bar(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     }
     let mut end = rect.max.x - space::SM;
     if model.inspector.is_none() {
-        let w = widgets::text_width(ui, "Inspector", theme::medium(text::BODY)) + icon::LG + space::ROW_X * 2.0 + space::XS + space::XXS;
+        let w = widgets::text_width(ui, tr("toolbar.inspector"), theme::medium(text::BODY)) + icon::LG + space::ROW_X * 2.0 + space::XS + space::XXS;
         let r = Rect::from_min_size(pos2(end - w, cy - size::CONTROL / 2.0), vec2(w, size::CONTROL));
         end = r.min.x - space::SM;
-        let resp =
-            ui.scope_builder(UiBuilder::new().max_rect(r), |ui| widgets::button(ui, ButtonKind::Ghost, Some("panelR"), "Inspector", None)).inner;
+        let resp = ui
+            .scope_builder(UiBuilder::new().max_rect(r), |ui| widgets::button(ui, ButtonKind::Ghost, Some("panelR"), tr("toolbar.inspector"), None))
+            .inner;
         if resp.clicked() {
             actions.push(Action::Tool("inspector_show", json!({"tab": "notes"})));
         }
@@ -995,12 +1001,12 @@ fn group_bar(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     if layout.mode == LayoutMode::Board
         && let Scope::Group(g) = &scope
     {
-        let label = "Own window";
+        let label = tr("toolbar.own_window");
         let w = widgets::text_width(ui, label, theme::medium(text::BODY)) + icon::LG + space::ROW_X * 2.0 + space::XS + space::XXS;
         let r = Rect::from_min_size(pos2(end - w, cy - size::CONTROL / 2.0), vec2(w, size::CONTROL));
         if r.min.x > seg.max.x + space::MD {
             let resp = ui.scope_builder(UiBuilder::new().max_rect(r), |ui| widgets::button(ui, ButtonKind::Ghost, Some("tear"), label, None)).inner;
-            if resp.on_hover_text("Move this group, and its Board, into its own window").clicked() {
+            if resp.on_hover_text(tr("toolbar.own_window_tip")).clicked() {
                 actions.push(Action::Tool("group_tear_off", json!({"group_id": g})));
             }
         }
@@ -1088,7 +1094,7 @@ fn exit_card(ui: &mut Ui, s: &SessionView, body: Rect, actions: &mut Vec<Action>
                 actions.push(Action::Tool("session_restart", json!({"session_id": s.id})));
             }
             let e = widgets::button(ui, ButtonKind::Ghost, Some("pencil"), "Edit session…", None)
-                .on_hover_text("Change the folder, command or connection");
+                .on_hover_text(tr("pane.change_settings"));
             named(&e, WidgetType::Button, format!("Edit session {}", s.name));
             if e.clicked() {
                 actions.push(Action::EditSession(s.id.clone()));
@@ -1123,13 +1129,13 @@ fn reconnect_card(ui: &mut Ui, s: &SessionView, r: &crate::model::ReconnectNote,
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = space::SM;
             let now = widgets::button(ui, ButtonKind::Secondary, Some("restart"), "Reconnect now", None)
-                .on_hover_text("Connect again at once, with the session's settings");
+                .on_hover_text(tr("pane.reconnect_now_tip"));
             named(&now, WidgetType::Button, format!("Reconnect now {}", s.name));
             if now.clicked() {
                 actions.push(Action::Tool("session_reconnect", json!({"session_id": s.id})));
             }
             let stop = widgets::button(ui, ButtonKind::Ghost, None, "Stop retrying", None)
-                .on_hover_text("Leave it disconnected; Reconnect now or Restart starts it again");
+                .on_hover_text(tr("pane.disconnect_tip"));
             named(&stop, WidgetType::Button, format!("Stop retrying {}", s.name));
             if stop.clicked() {
                 actions.push(Action::Tool("session_reconnect_stop", json!({"session_id": s.id})));
@@ -1196,22 +1202,19 @@ pub fn sleep_action(s: &SessionView, cut_off: CutOff, quiet: bool) -> Action {
     let by_status = matches!(s.status, Status::Working | Status::Approval | Status::Question);
     let busy = by_status || cut_off != CutOff::Nothing;
     let state = match cut_off {
-        _ if by_status => format!("is busy ({})", s.status_text().to_lowercase()),
-        CutOff::Unseen => "may be busy: a remote window cannot see that of a plain shell".to_owned(),
-        CutOff::Printing | CutOff::Nothing => "is busy (producing output)".to_owned(),
+        _ if by_status => tf("menu.sleep_busy_status", &[&s.status_text().to_lowercase()]),
+        CutOff::Unseen => tr("menu.sleep_busy_remote").to_owned(),
+        CutOff::Printing | CutOff::Nothing => tr("menu.sleep_busy_output").to_owned(),
     };
     let sleep = Action::Tool("session_sleep", json!({"session_id": s.id}));
     if busy && !quiet {
         Action::Confirm(crate::app::ConfirmState {
             safe_default: false,
             also: None,
-            title: format!("Put {} to sleep?", s.name),
-            body: format!(
-                "{} {state}. Sleeping ends the process and cuts off what it does; the session stays in the sidebar to wake later.",
-                s.name
-            ),
-            yes_label: "Sleep anyway".into(),
-            no_label: "Keep it running".into(),
+            title: tf("menu.sleep_title", &[&s.name]),
+            body: tf("menu.sleep_body", &[&s.name, &state]),
+            yes_label: tr("menu.sleep_anyway").into(),
+            no_label: tr("menu.sleep_keep_running").into(),
             yes: Box::new(sleep),
         })
     } else {
@@ -1418,7 +1421,7 @@ pub fn pane(
     let run_on = run.is_some() && take_room(&mut room, run_main_w + run_caret_w + space::XS * 2.0);
     // ⋯ grows into a labelled "Actions ▾" button when there is room (the menu holds a lot).
     let actions_font = theme::medium(text::CAPTION);
-    let actions_w = space::SM + widgets::text_width(ui, "Actions", actions_font.clone()) + space::XS + icon::XS + space::SM;
+    let actions_w = space::SM + widgets::text_width(ui, tr("toolbar.actions"), actions_font.clone()) + space::XS + icon::XS + space::SM;
     let actions_labelled = !o.mini && take_room(&mut room, actions_w - size::CONTROL_SM);
     let editor_on = editor.is_some() && take_room(&mut room, icon_w);
     // Sleep (moon), beside Minimize: the last optional control to keep its room. A header too
@@ -1426,7 +1429,7 @@ pub fn pane(
     let sleep_on = !o.mini && s.status.is_live() && take_room(&mut room, icon_w);
 
     // The window bar.
-    let close_tip = if host.close_button_sleeps && s.status.is_live() { "Sleep session (Close is in Actions)" } else { "Close session" };
+    let close_tip = if host.close_button_sleeps && s.status.is_live() { tr("pane.sleep_tip") } else { tr("pane.close_tip") };
     if ctl(ui, "x", false, close_tip, &mut x) {
         actions.push(Action::CloseButton(s.id.clone()));
     }
@@ -1434,13 +1437,13 @@ pub fn pane(
         let id = if o.maximized { "pane_restore" } else { "pane_maximize" };
         Action::Tool(id, json!({"session_id": s.id, "group": scope.key()}))
     };
-    if max_btn && ctl(ui, if o.maximized { "unmax" } else { "max" }, false, if o.maximized { "Restore" } else { "Maximize" }, &mut x) {
+    if max_btn && ctl(ui, if o.maximized { "unmax" } else { "max" }, false, if o.maximized { tr("window.restore") } else { tr("window.maximize") }, &mut x) {
         actions.push(toggle_max());
     }
-    if can_min && ctl(ui, "min", false, "Minimize", &mut x) {
+    if can_min && ctl(ui, "min", false, tr("window.minimize"), &mut x) {
         actions.push(Action::Tool("pane_minimize", json!({"session_id": s.id, "group": scope.key()})));
     }
-    if sleep_on && ctl(ui, "moon", false, "Sleep — end the process, keep it in the sidebar", &mut x) {
+    if sleep_on && ctl(ui, "moon", false, tr("pane.sleep_tip_long"), &mut x) {
         actions.push(Action::Tool("session_sleep", json!({"session_id": s.id})));
     }
     x -= space::XS;
@@ -1456,7 +1459,7 @@ pub fn pane(
             let resp = ui.interact(b, Id::new(("pane-ctl", s.id.clone(), "more".to_string(), o.torn)), Sense::click());
             let (bg, fg) = if resp.hovered() { (t.row_sel, t.fg) } else { (Color32::TRANSPARENT, t.muted) };
             ui.painter().rect_filled(b, CornerRadius::same(radius::sm()), bg);
-            let lr = ui.painter().text(pos2(b.min.x + space::SM, cy), Align2::LEFT_CENTER, "Actions", actions_font.clone(), fg);
+            let lr = ui.painter().text(pos2(b.min.x + space::SM, cy), Align2::LEFT_CENTER, tr("toolbar.actions"), actions_font.clone(), fg);
             icons::paint(ui, Rect::from_min_size(pos2(lr.max.x + space::XS, cy - icon::XS / 2.0), Vec2::splat(icon::XS)), "chevD", icon::XS, fg);
             named(&resp, WidgetType::Button, tip.to_string());
             let clicked = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip).clicked();
@@ -1472,15 +1475,15 @@ pub fn pane(
             // Ctrl+. opens this menu from the keyboard, at the same place.
             ui.ctx().data_mut(|d| d.insert_temp(Id::new(("pane-more-at", s.id.clone())), more_at));
         }
-        if tear_on && ctl(ui, "tear", false, "Tear off into its own window", &mut x) {
+        if tear_on && ctl(ui, "tear", false, tr("pane.tear_off"), &mut x) {
             actions.push(Action::Tool("pane_tear_off", json!({"session_id": s.id, "group": scope.key()})));
         }
         if dock_on {
             if o.floating || o.torn {
-                if ctl(ui, "dock", false, if o.torn { "Dock back into the main window" } else { "Dock into the split tree" }, &mut x) {
+                if ctl(ui, "dock", false, if o.torn { tr("menu.dock_back") } else { tr("pane.dock_tree") }, &mut x) {
                     actions.push(Action::Tool("pane_dock", json!({"session_id": s.id, "group": scope.key()})));
                 }
-            } else if ctl(ui, "float", false, "Float inside this window", &mut x) {
+            } else if ctl(ui, "float", false, tr("pane.float_inside"), &mut x) {
                 actions.push(Action::Tool("pane_float", json!({"session_id": s.id, "group": scope.key()})));
             }
         }
@@ -1531,7 +1534,7 @@ pub fn pane(
             if rm.on_hover_text(crate::keys::os_label(run_tip).into_owned()).clicked() {
                 actions.push(Action::Tool("run_start", json!({"session_id": s.id})));
             }
-            if rc.on_hover_text("All run commands").clicked() {
+            if rc.on_hover_text(tr("pane.all_runs")).clicked() {
                 actions.push(Action::OpenMenu(Menu::Runs { session: s.id.clone(), at: pos2(caret.max.x, head.max.y + space::XS) }));
             }
         }
@@ -1635,7 +1638,7 @@ pub fn pane(
     if o.mini && (clicked || head_resp.clicked()) {
         actions.push(Action::Tool("session_focus", json!({"session_id": s.id})));
         actions.push(Action::Tool("layout_set", json!({"group": scope.key(), "mode": "focus"})));
-        actions.push(Action::Toast(format!("Focused {}. Overview is one click away in the group bar.", s.name)));
+        actions.push(Action::Toast(format!("Focused {}. Overview is one click away in the group bar.", s.name).into()));
     } else if (clicked || head_resp.clicked()) && !o.active && !o.torn {
         actions.push(Action::Tool("session_focus", json!({"session_id": s.id})));
     }
@@ -1767,7 +1770,7 @@ fn row_drop(ui: &Ui, app: &CsmApp, layout: &Layout, planned: &[(SessionId, Rect,
     let Some((PaneDrop::Swap(target), r)) = pane_drop(layout.mode, planned, src, p) else { return };
     let shown = planned.iter().any(|(id, _, _)| id == src);
     let name = model.session(&target).map_or("", |s| s.name.as_str());
-    drop_highlight(ui, r, &if shown { format!("Swap with {name}") } else { format!("Show here instead of {name}") });
+    drop_highlight(ui, r, &if shown { tf("menu.swap_with", &[name]) } else { tf("menu.show_here_instead", &[name]) });
     if !ui.input(|i| i.pointer.any_released()) {
         return;
     }
@@ -2028,11 +2031,11 @@ fn group_window(
         t.muted,
     );
     let bw =
-        widgets::text_width(ui, "Dock back into the main window", theme::medium(text::BODY)) + icon::LG + space::ROW_X * 2.0 + space::XS + space::XXS;
+        widgets::text_width(ui, tr("menu.dock_back"), theme::medium(text::BODY)) + icon::LG + space::ROW_X * 2.0 + space::XS + space::XXS;
     let br = Rect::from_min_size(pos2(bar.max.x - space::SM - bw, bar.center().y - size::CONTROL / 2.0), vec2(bw, size::CONTROL));
     if ui
         .scope_builder(UiBuilder::new().max_rect(br), |ui| {
-            widgets::button(ui, ButtonKind::Ghost, Some("dock"), "Dock back into the main window", None)
+            widgets::button(ui, ButtonKind::Ghost, Some("dock"), tr("menu.dock_back"), None)
         })
         .inner
         .clicked()
@@ -2282,7 +2285,7 @@ mod tests {
 fn paste_actions(session: &SessionId, req: PasteRequest) -> Vec<Action> {
     let mut out = Vec::new();
     if req.truncated {
-        out.push(Action::Toast(format!("The clipboard held more than {} MiB; only the first {} MiB is pasted.", PASTE_MAX_BYTES >> 20, PASTE_MAX_BYTES >> 20)));
+        out.push(Action::Toast(format!("The clipboard held more than {} MiB; only the first {} MiB is pasted.", PASTE_MAX_BYTES >> 20, PASTE_MAX_BYTES >> 20).into()));
     }
     let paste = Action::PasteText { session: session.clone(), text: req.text.clone() };
     if !req.confirm {

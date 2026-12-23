@@ -201,7 +201,7 @@ fn an_osc52_copy_is_taken_from_the_focused_session_only_and_announced() {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     while toast.is_none() && std::time::Instant::now() < deadline {
         while let Ok(e) = events.try_recv() {
-            if let csm_engine::Event::Toast { message } = e
+            if let csm_engine::Event::Toast { message, .. } = e
                 && message.starts_with("Copied to the clipboard by ")
             {
                 toast = Some(message);

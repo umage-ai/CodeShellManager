@@ -30,6 +30,7 @@ use csm_term::input::AppAuthored;
 use csm_term::{GridSize, Terminal};
 
 use crate::backend::{Backend, Call, Notice, ToolPort};
+use crate::i18n::{tf, tr};
 use crate::model::*;
 use crate::terminal::{SourceState, TerminalSource, lock};
 use crate::theme::ThemeKind;
@@ -403,7 +404,7 @@ impl Backend for EngineBackend {
             return Vec::new();
         }
         match reply {
-            Err(e) => vec![Notice::Error(e.to_string())],
+            Err(e) => vec![Notice::Error(e.to_string().into())],
             Ok(out) => {
                 if call.id == "settings_set"
                     && out.data["key"] == "Theme"
@@ -432,14 +433,14 @@ impl Backend for EngineBackend {
                 // A broadcast says how many sessions got the text and how many were skipped.
                 let said = ["state_import_wpf", "session_send_text_many", "update_check", "storage_info", "storage_clean"].contains(&call.id.as_str());
                 let say = said || (call.id != "app_quit" && effects.is_some_and(|e| e.intersects(loud)));
-                if say && !out.message.is_empty() { vec![Notice::Toast(out.message.clone())] } else { vec![] }
+                if say && !out.message.is_empty() { vec![Notice::Toast(out.message.clone().into())] } else { vec![] }
             }
         }
     }
 
     fn on_event(&mut self, event: &Event) -> Vec<Notice> {
         match event {
-            Event::Toast { message } => vec![Notice::Toast(message.clone())],
+            Event::Toast { message, msg } => vec![Notice::Toast(crate::msg::Msg::from_wire(msg.as_ref(), message.clone()))],
             // The mode changed by `theme_set` or by another client: draw it here too.
             Event::SettingChanged { key, value } if key == "Theme" => {
                 if let Some(v) = value.as_str() {
@@ -650,11 +651,11 @@ fn session_from_engine(s: &csm_engine::SessionView) -> SessionView {
     };
     let exited = s.status == EngineStatus::Exited;
     let started = match (s.asleep, s.backend, exited) {
-        (true, _, _) => "Asleep: the process is stopped; it starts again when woken".to_string(),
-        (_, _, true) => "The process ended; restart or close the session".to_string(),
-        (_, Some(b), _) if s.is_claude => format!("Running on the {b} · resumes its conversation on restart"),
-        (_, Some(b), _) => format!("Running on the {b}"),
-        (_, None, _) => "Starting".to_string(),
+        (true, _, _) => tr("detail.asleep").to_string(),
+        (_, _, true) => tr("detail.exited").to_string(),
+        (_, Some(b), _) if s.is_claude => tf("detail.running_on_claude", &[b]),
+        (_, Some(b), _) => tf("detail.running_on", &[b]),
+        (_, None, _) => tr("detail.starting").to_string(),
     };
     SessionView {
         id: s.id.clone(),

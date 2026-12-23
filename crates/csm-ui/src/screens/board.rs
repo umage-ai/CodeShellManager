@@ -22,6 +22,7 @@ use egui::{Align2, CornerRadius, CursorIcon, Id, Rect, Sense, Stroke, StrokeKind
 use serde_json::json;
 
 use crate::app::{Action, ConfirmState, Menu};
+use crate::i18n::{tf, tr};
 use crate::icons;
 use crate::model::{Scope, SessionView, Status, UiModel};
 use crate::theme::{self, Tokens, alpha, icon, radius, semibold, size, space, text};
@@ -42,6 +43,8 @@ pub enum Column {
 impl Column {
     pub const ALL: [Column; 6] = [Column::Backlog, Column::Working, Column::NeedsYou, Column::Review, Column::Idle, Column::Done];
 
+    /// The column's name in English: a widget id and the accessibility name, so tests and screen
+    /// readers match one string whatever language the window draws in.
     pub fn label(self) -> &'static str {
         match self {
             Column::Backlog => "Backlog",
@@ -50,6 +53,18 @@ impl Column {
             Column::Review => "Review",
             Column::Idle => "Idle",
             Column::Done => "Done",
+        }
+    }
+
+    /// The column's title as drawn (translated).
+    pub fn title(self) -> &'static str {
+        match self {
+            Column::Backlog => tr("board.backlog"),
+            Column::Working => tr("board.working"),
+            Column::NeedsYou => tr("board.needs_you"),
+            Column::Review => tr("board.review"),
+            Column::Idle => tr("board.idle"),
+            Column::Done => tr("board.done"),
         }
     }
 }
@@ -327,7 +342,7 @@ fn column(
     let count = cards.len() + if c == Column::Idle { p.asleep.len() } else { 0 } + if c == Column::Done { p.done_more } else { 0 };
     let head = Rect::from_min_size(r.min, vec2(r.width(), size::CONTROL + space::SM));
     let cy = head.center().y;
-    let lr = ui.painter().text(pos2(head.min.x + space::MD, cy), Align2::LEFT_CENTER, c.label().to_uppercase(), semibold(text::CAPS), t.muted);
+    let lr = ui.painter().text(pos2(head.min.x + space::MD, cy), Align2::LEFT_CENTER, c.title().to_uppercase(), semibold(text::CAPS), t.muted);
     widgets::paint_count(ui, pos2(lr.max.x + space::SM + size::COUNT / 2.0, cy), count, true, size::COUNT);
     let hr = ui.interact(head, Id::new(("board-col", c.label(), scope.key())), Sense::hover());
     named(&hr, WidgetType::Label, format!("Board column: {} ({count})", c.label()));
@@ -354,16 +369,16 @@ fn column(
                 asleep_row(ui, w, &p.asleep, scope, actions);
             }
             if c == Column::Done && p.done_more > 0 {
-                ui.label(egui::RichText::new(format!("{} more done", p.done_more)).font(theme::regular(text::CAPTION)).color(t.faint));
+                ui.label(egui::RichText::new(tf("board.more_done", &[&p.done_more.to_string()])).font(theme::regular(text::CAPTION)).color(t.faint));
             }
             if cards.is_empty() && !(c == Column::Idle && !p.asleep.is_empty()) {
                 let hint = match c {
-                    Column::Backlog => "No tasks. + adds one.",
-                    Column::Working => "Nothing running.",
-                    Column::NeedsYou => "Nobody waits for you.",
-                    Column::Review => "Nothing to review.",
-                    Column::Idle => "No idle sessions.",
-                    Column::Done => "Nothing done yet.",
+                    Column::Backlog => tr("board.empty_backlog"),
+                    Column::Working => tr("board.empty_running"),
+                    Column::NeedsYou => tr("board.empty_needs_you"),
+                    Column::Review => tr("board.empty_review"),
+                    Column::Idle => tr("board.empty_idle"),
+                    Column::Done => tr("board.empty_done"),
                 };
                 ui.add_space(space::SM);
                 ui.vertical_centered(|ui| ui.label(egui::RichText::new(hint).font(theme::regular(text::CAPTION)).color(t.faint)));
@@ -474,7 +489,7 @@ fn agent_card(
     } else if resp.clicked() {
         actions.push(Action::Tool("session_focus", json!({"session_id": s.id})));
         actions.push(Action::Tool("layout_set", json!({"group": scope.key(), "mode": "focus"})));
-        actions.push(Action::Toast(format!("Focused {}. The Board is one click away in the group bar.", s.name)));
+        actions.push(Action::Toast(format!("Focused {}. The Board is one click away in the group bar.", s.name).into()));
     }
     if resp.secondary_clicked() {
         let at = ui.ctx().pointer_latest_pos().unwrap_or(rect.right_bottom());

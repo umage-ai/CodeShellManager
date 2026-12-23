@@ -177,7 +177,7 @@ impl Rig {
 
     /// Toasts are painted text: read them from the app.
     fn toast_contains(&self, text: &str) -> bool {
-        self.h.state().ui.toasts.iter().any(|t| t.text.contains(text))
+        self.h.state().ui.toasts.iter().any(|t| t.msg.render().contains(text))
     }
 
     fn board_rows(&self) -> Vec<ShutdownRowState> {
@@ -666,6 +666,10 @@ fn an_osc52_copy_from_a_session_sets_the_clipboard_unless_turned_off() {
     r.until("the page", |r| r.has("Settings: Appearance"));
     r.h.get_by_label("Settings: Appearance").click();
     r.until("the toggle", |r| r.has("Let programs copy to the clipboard"));
+    r.h.get_by_label("Let programs copy to the clipboard").scroll_to_me();
+    for _ in 0..4 {
+        r.h.step();
+    }
     r.h.get_by_label("Let programs copy to the clipboard").click();
     r.until("the engine's setting", |r| {
         r.engine.call(Caller::Ui, "settings_get", json!({"key": "AllowOsc52Clipboard"})).unwrap().data["value"] == false

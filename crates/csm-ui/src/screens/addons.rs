@@ -9,6 +9,7 @@ use egui::{Rect, Sense, Ui, Vec2, pos2};
 use serde_json::json;
 
 use crate::app::{Action, CsmApp};
+use crate::i18n::{tf, tr};
 use crate::screens::settings::{caption, section};
 use crate::theme::{self, Tokens, size, space, text};
 use crate::widgets::{self, ButtonKind};
@@ -59,7 +60,7 @@ fn status_line(ui: &mut Ui, s: &AddonStatus) {
         let d = size::STATUS_DOT;
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(d), Sense::hover());
         ui.painter().circle_filled(rect.center(), d / 2.0, tone_color(&t, s.tone));
-        caption(ui, &format!("Status: {}", s.text));
+        caption(ui, &tf("settings.addons.status", &[&s.text]));
     });
 }
 
@@ -88,23 +89,23 @@ mod tests {
 /// The Settings page for add-ons.
 pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     let t = Tokens::get(ui.ctx());
-    section(ui, "Add-ons");
-    caption(ui, "Add-ons are built in or folders in the add-ons folder beside state.json. Each one is off until you enable it; enabling shows what it adds first.");
+    section(ui, tr("settings.addons.section"));
+    caption(ui, tr("settings.addons.intro"));
     ui.add_space(space::SM);
     ui.horizontal(|ui| {
-        if widgets::button(ui, ButtonKind::Secondary, None, "Reload", None).clicked() {
+        if widgets::button(ui, ButtonKind::Secondary, None, tr("settings.addons.reload"), None).clicked() {
             actions.push(Action::Tool("addon_reload", json!({})));
         }
-        if widgets::button(ui, ButtonKind::Secondary, None, "Open folder", None).clicked() {
+        if widgets::button(ui, ButtonKind::Secondary, None, tr("settings.addons.open_folder"), None).clicked() {
             actions.push(Action::Tool("addon_open_folder", json!({})));
         }
-        if widgets::button(ui, ButtonKind::Secondary, None, "Install samples", None).clicked() {
+        if widgets::button(ui, ButtonKind::Secondary, None, tr("settings.addons.install_samples"), None).clicked() {
             actions.push(Action::Tool("addon_install_samples", json!({})));
         }
     });
     ui.add_space(space::MD);
     if app.model.addons.is_empty() {
-        ui.label(egui::RichText::new("No add-ons found.").font(theme::regular(text::BODY)).color(t.muted));
+        ui.label(egui::RichText::new(tr("settings.addons.empty")).font(theme::regular(text::BODY)).color(t.muted));
         return;
     }
     let list = app.model.addons.clone();
@@ -129,10 +130,10 @@ fn row(ui: &mut Ui, a: &AddonSummary, screens: &[&csm_engine::DeclaredScreen], c
         let title = if a.version.is_empty() { a.name.clone() } else { format!("{} {}", a.name, a.version) };
         ui.label(egui::RichText::new(title).font(theme::medium(text::BODY)).color(t.fg));
         ui.label(egui::RichText::new(format!("{} · {}", kind_label(a.kind), state_label(a.state))).font(theme::regular(text::CAPTION)).color(t.muted));
-        if a.state == AddonState::Loaded && widgets::button(ui, ButtonKind::Ghost, None, "Disable", None).clicked() {
+        if a.state == AddonState::Loaded && widgets::button(ui, ButtonKind::Ghost, None, tr("settings.addons.disable"), None).clicked() {
             actions.push(Action::Tool("addon_disable", json!({"id": a.id})));
         }
-        if a.state == AddonState::Disabled && widgets::button(ui, ButtonKind::Primary, None, "Enable…", None).clicked() {
+        if a.state == AddonState::Disabled && widgets::button(ui, ButtonKind::Primary, None, tr("settings.addons.enable"), None).clicked() {
             actions.push(Action::AddonConsent(a.id.clone()));
         }
     });
@@ -140,33 +141,33 @@ fn row(ui: &mut Ui, a: &AddonSummary, screens: &[&csm_engine::DeclaredScreen], c
         caption(ui, m);
     }
     if let Some(rt) = &a.process {
-        let mut line = format!("Process: {}", process_label(rt.state));
+        let mut line = tf("settings.addons.process", &[process_label(rt.state)]);
         if let Some(pid) = rt.pid {
-            line.push_str(&format!(" · pid {pid}"));
+            line.push_str(&tf("settings.addons.process_pid", &[&pid.to_string()]));
         }
         if rt.restarts > 0 {
-            line.push_str(&format!(" · restarted {} time(s)", rt.restarts));
+            line.push_str(&tf("settings.addons.process_restarts", &[&rt.restarts.to_string()]));
         }
         if !rt.tools.is_empty() {
-            line.push_str(&format!(" · {} tool(s)", rt.tools.len()));
+            line.push_str(&tf("settings.addons.process_tools", &[&rt.tools.len().to_string()]));
         }
         caption(ui, &line);
         if let Some(s) = &rt.status {
             status_line(ui, s);
         }
         if let Some(e) = &rt.last_error {
-            caption(ui, &format!("Last error: {e}"));
+            caption(ui, &tf("settings.addons.last_error", &[e]));
         }
         ui.horizontal(|ui| {
             // Its screens first: opening one is what a person comes here for ("Open NEXUS").
             for s in screens {
                 let icon = Some(s.icon.as_str()).filter(|n| !n.is_empty() && crate::icons::exists(n));
-                if widgets::button(ui, ButtonKind::Primary, icon, &format!("Open {}", s.title), None).clicked() {
+                if widgets::button(ui, ButtonKind::Primary, icon, &tf("settings.addons.open", &[&s.title]), None).clicked() {
                     actions.push(Action::CloseSettings);
                     actions.push(Action::Tool("screen_open", json!({"screen": s.id, "context": context})));
                 }
             }
-            if widgets::button(ui, ButtonKind::Secondary, None, "Restart", None).clicked() {
+            if widgets::button(ui, ButtonKind::Secondary, None, tr("settings.addons.restart"), None).clicked() {
                 actions.push(Action::Tool("plugin_restart", json!({"id": a.id})));
             }
         });
@@ -175,30 +176,30 @@ fn row(ui: &mut Ui, a: &AddonSummary, screens: &[&csm_engine::DeclaredScreen], c
         caption(ui, &a.description);
     }
     for p in &a.problems {
-        caption(ui, &format!("Skipped: {p}"));
+        caption(ui, &tf("settings.addons.skipped", &[p]));
     }
 }
 
 fn process_label(s: csm_engine::RunState) -> &'static str {
     use csm_engine::RunState;
     match s {
-        RunState::Starting => "starting",
-        RunState::Running => "running",
-        RunState::Crashed => "crashed, starting again soon",
-        RunState::GaveUp => "gave up after repeated crashes",
-        RunState::Stopped => "stopped",
+        RunState::Starting => tr("settings.addons.run_starting"),
+        RunState::Running => tr("settings.addons.run_running"),
+        RunState::Crashed => tr("settings.addons.run_crashed"),
+        RunState::GaveUp => tr("settings.addons.run_gave_up"),
+        RunState::Stopped => tr("settings.addons.run_stopped"),
     }
 }
 
 fn kind_label(kind: &str) -> &str {
-    if kind == "builtin" { "built in" } else { kind }
+    if kind == "builtin" { crate::i18n::tr("theme.builtin") } else { kind }
 }
 
 fn state_label(s: AddonState) -> &'static str {
     match s {
-        AddonState::Loaded => "enabled",
-        AddonState::Disabled => "disabled",
-        AddonState::Error => "error",
+        AddonState::Loaded => tr("settings.addons.state_loaded"),
+        AddonState::Disabled => tr("settings.addons.state_disabled"),
+        AddonState::Error => tr("settings.addons.state_error"),
     }
 }
 
@@ -210,41 +211,40 @@ pub fn consent_body(a: &AddonSummary) -> String {
     let mut lines = Vec::new();
     // The exact command lines are shown: the person approves what will run, not just a name.
     if !a.profiles.is_empty() {
-        let names: Vec<String> = a.profiles.iter().map(|p| format!("{} runs `{}` (on restore: {})", p.id, p.command_line, p.resume)).collect();
-        lines.push(format!("Launch profiles: {}.", names.join("; ")));
+        let names: Vec<String> = a.profiles.iter().map(|p| tf("settings.addons.consent_profile", &[&p.id, &p.command_line, p.resume])).collect();
+        lines.push(tf("settings.addons.consent_profiles", &[&names.join("; ")]));
     }
     if !a.run_templates.is_empty() {
-        let names: Vec<String> = a.run_templates.iter().map(|r| format!("{} runs `{}`", r.id, r.command_line)).collect();
-        lines.push(format!("Run commands, run in a shell when started: {}.", names.join("; ")));
+        let names: Vec<String> = a.run_templates.iter().map(|r| tf("settings.addons.consent_run", &[&r.id, &r.command_line])).collect();
+        lines.push(tf("settings.addons.consent_runs", &[&names.join("; ")]));
     }
     if !a.slash.is_empty() {
         let names: Vec<&str> = a.slash.iter().map(|s| s.command.as_str()).collect();
-        lines.push(format!("Claude slash presets: {}.", names.join(", ")));
+        lines.push(tf("settings.addons.consent_slash", &[&names.join(", ")]));
     }
     if !a.commands.is_empty() {
-        let names: Vec<String> = a.commands.iter().map(|c| format!("{} (calls {} with {})", c.title, c.tool, c.params)).collect();
-        lines.push(format!("Palette commands: {}.", names.join("; ")));
+        let names: Vec<String> =
+            a.commands.iter().map(|c| tf("settings.addons.consent_command", &[&c.title, &c.tool, &c.params.to_string()])).collect();
+        lines.push(tf("settings.addons.consent_palette", &[&names.join("; ")]));
     }
     if a.kind == "process" {
-        let effects = if a.process_effects.is_empty() { "none declared".to_owned() } else { a.process_effects.join(", ") };
+        let effects = if a.process_effects.is_empty() { tr("settings.addons.consent_effects_none").to_owned() } else { a.process_effects.join(", ") };
         let command = a.process_command_line.clone().unwrap_or_default();
         // What the program can do is not limited by the app (SEC-88): say so first and plainly.
-        first.push("This add-on runs a program on this computer with your full user rights. CodeShellManager cannot limit what it reads, writes or runs. Enable it only if you trust where it came from.".into());
-        first.push(format!("Process add-on. It runs `{command}` as a program, with its working folder set to the add-on folder. It declares these effects: {effects}. Its tools appear in the palette, the CLI and MCP; a tool that uses an effect asks before it runs for MCP clients."));
+        first.push(tr("settings.addons.consent_process_warning").into());
+        first.push(tf("settings.addons.consent_process", &[&command, &effects]));
         if a.process_effects.iter().any(|e| e == "stores_data") {
-            first.push("It says it stores its own data in a folder the app gives it (addon-data/<id>).".into());
+            first.push(tr("settings.addons.consent_stores_data").into());
         }
         if !a.new_sessions.is_empty() {
             // The New session form: its title and the tools it runs when the person uses it.
-            let forms: Vec<String> = a.new_sessions.iter().map(|f| format!("\"{}\" (picker: {}; submit: {} runs {})", f.title, f.choices_tool, f.submit, f.tool)).collect();
-            first.push(format!("New session forms: {}. They show in the New session dialog while it runs, and each runs only its own tools when the person uses it.", forms.join("; ")));
+            let forms: Vec<String> =
+                a.new_sessions.iter().map(|f| tf("settings.addons.consent_form", &[&f.title, &f.choices_tool, &f.submit, &f.tool])).collect();
+            first.push(tf("settings.addons.consent_forms", &[&forms.join("; ")]));
         }
         if !a.process_calls.is_empty() {
             let list: Vec<String> = a.process_calls.iter().map(|c| format!("{} ({})", c.tool, c.effects)).collect();
-            first.push(format!(
-                "Standing permission: enabling this add-on lets it run exactly these app tools through the app without asking each time: {}. Other app tools it calls through the app ask as usual. If the file changes, this ends until you approve it again.",
-                list.join("; ")
-            ));
+            first.push(tf("settings.addons.consent_standing", &[&list.join("; ")]));
         }
     }
     // What the add-on says about itself comes after what it will do: it is its author's text, and a
@@ -253,12 +253,12 @@ pub fn consent_body(a: &AddonSummary) -> String {
         lines.push(a.description.clone());
     }
     if let Some(author) = &a.author {
-        lines.push(format!("By {author}."));
+        lines.push(tf("settings.addons.consent_by", &[author]));
     }
     if a.kind == "builtin" {
-        lines.push("Built into the app: it runs no program of its own. Enabling is saved; Disable turns it off again, and what it recorded is kept.".into());
+        lines.push(tr("settings.addons.consent_builtin").into());
     } else {
-        lines.push("Enabling is saved. If the file changes later, it is turned off until you enable it again.".into());
+        lines.push(tr("settings.addons.consent_external").into());
     }
     first.extend(lines);
     first.join("\n")

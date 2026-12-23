@@ -64,7 +64,7 @@ fn the_usage_screens_hide_while_the_add_on_is_off_and_come_back_when_it_is_on() 
     // The dashboard does not open; it says why.
     run(&mut h, Action::OpenUsage(None));
     assert!(!h.state().ui.usage_page.open);
-    assert!(h.state().ui.toasts.iter().any(|t| t.text.contains("Claude usage is off")));
+    assert!(h.state().ui.toasts.iter().any(|t| t.msg.render().contains("Claude usage is off")));
     // The sidebar's chips stay (the context fill does not need the add-on).
     assert_eq!(h.state().model.usage.chips.len(), chips_before);
     // Settings › Usage points to Settings › Add-ons instead of the cost per project.

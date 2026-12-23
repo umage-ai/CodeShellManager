@@ -4,6 +4,7 @@
 mod alert_event;
 mod app_state;
 mod group;
+mod language;
 mod open_with;
 mod recently_closed;
 mod run_command;
@@ -19,6 +20,7 @@ pub use app_state::{
     UI_ZOOM_RANGE, USAGE_RETENTION_DAYS_RANGE, WindowBounds, WindowPlacementState,
 };
 pub use group::SessionGroup;
+pub use language::Language;
 pub use open_with::OpenWithEntry;
 pub use recently_closed::RecentlyClosedEntry;
 pub use run_command::{RunCommandItem, RunMode};

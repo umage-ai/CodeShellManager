@@ -355,6 +355,7 @@ fn toasts(ctx: &egui::Context, app: &mut CsmApp) {
     let screen = ctx.content_rect();
     let mut y = screen.max.y - space::LG - space::XS;
     for (i, toast) in app.ui.toasts.iter().enumerate().rev() {
+        let shown = toast.msg.render_cow();
         let resp = egui::Area::new(Id::new(("toast", i)))
             .order(Order::Tooltip)
             .interactable(false)
@@ -368,7 +369,7 @@ fn toasts(ctx: &egui::Context, app: &mut CsmApp) {
                         ui.horizontal(|ui| {
                             let (mark, tint) = if toast.error { ("x", t.red) } else { ("check", t.blue) };
                             icons::show(ui, mark, icon::LG, tint);
-                            ui.add(egui::Label::new(egui::RichText::new(&toast.text).font(theme::regular(text::BODY)).color(t.fg)).wrap());
+                            ui.add(egui::Label::new(egui::RichText::new(shown.as_ref()).font(theme::regular(text::BODY)).color(t.fg)).wrap());
                         });
                     });
             });

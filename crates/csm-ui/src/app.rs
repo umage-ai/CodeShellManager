@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use crate::backend::{Backend, Call, Notice, ToolPort};
 use crate::focus::{self, FocusRegion};
 use crate::model::{GroupId, Scope, SessionId, Status, UiModel};
+use crate::msg::Msg;
 use crate::remote_window::{self, ConnectDialog, LinkTarget, RemoteStatus};
 use crate::screens;
 use crate::terminal::{TerminalRenderer, TerminalView, lock};
@@ -112,7 +113,9 @@ pub enum Action {
     /// Run the search panel's current query (`search_output` + `search_notes`).
     RunSearch,
     /// Pane divider drag finished in Free mode, or a float moved: persist the layout.
-    Toast(String),
+    Toast(Msg),
+    /// The quick-open's group picker was answered (`None`: Ungrouped). Local state, not a tool.
+    QuickGroup(Option<String>),
     /// A remote window: upload these local files into `session`'s folder on the office, then paste
     /// their office paths into it (`upload_card`). The files are read on the link's thread.
     UploadFiles { session: SessionId, paths: Vec<String> },
@@ -293,6 +296,8 @@ impl SettingsSection {
         SettingsSection::About,
     ];
 
+    /// The section's name in English: the widget id and the accessibility name stay stable, so a
+    /// test or a screen reader matches one string whatever language the window draws in.
     pub fn label(self) -> &'static str {
         match self {
             SettingsSection::General => "General",
@@ -304,6 +309,21 @@ impl SettingsSection {
             SettingsSection::Remote => "Remote access",
             SettingsSection::Usage => "Usage",
             SettingsSection::About => "About",
+        }
+    }
+
+    /// The section's name as drawn (translated).
+    pub fn display(self) -> &'static str {
+        match self {
+            SettingsSection::General => crate::i18n::tr("settings.section.general"),
+            SettingsSection::Appearance => crate::i18n::tr("settings.section.appearance"),
+            SettingsSection::Keyboard => crate::i18n::tr("settings.section.keyboard"),
+            SettingsSection::Groups => crate::i18n::tr("settings.section.groups"),
+            SettingsSection::Mcp => crate::i18n::tr("settings.section.mcp"),
+            SettingsSection::Addons => crate::i18n::tr("settings.section.addons"),
+            SettingsSection::Remote => crate::i18n::tr("settings.section.remote"),
+            SettingsSection::Usage => crate::i18n::tr("settings.section.usage"),
+            SettingsSection::About => crate::i18n::tr("settings.section.about"),
         }
     }
 
@@ -401,6 +421,9 @@ pub struct Prefs {
     pub option_as_meta: bool,
     /// The keyboard map: the defaults with the person's overrides (`keymap_*` tools, `csm_core::keymap`).
     pub keymap: csm_core::keymap::Keymap,
+    /// `Language`: the person's choice. `None` keeps the start-up language, which is English
+    /// unless the host set one from the system locale (`crate::i18n::startup_language`).
+    pub language: Option<csm_core::models::Language>,
 }
 
 impl Default for Prefs {
@@ -424,6 +447,7 @@ impl Default for Prefs {
             shift_enter_newline: true,
             option_as_meta: false,
             keymap: csm_core::keymap::Keymap::default(),
+            language: None,
         }
     }
 }
@@ -610,7 +634,8 @@ pub struct PromptState {
 
 #[derive(Debug, Clone)]
 pub struct Toast {
-    pub text: String,
+    /// What it says: drawn when the toast is, in the language on screen then.
+    pub msg: Msg,
     pub until: f64,
     /// Something failed: drawn with the error mark, not the check.
     pub error: bool,
@@ -925,6 +950,9 @@ impl CsmApp {
         };
         // The settings the screens follow (theme, terminal font size and padding, the busy warning).
         app.dispatch.submit("settings_get", json!({}));
+        // The UI starts in English (`i18n`'s default). The stored `Language` setting takes over as
+        // soon as `settings_get` answers (`prefs_from_settings`); with none stored, the host decides
+        // whether to follow the system locale (`i18n::startup_language`, docs/i18n.md).
         // Whether remote access is on (the title bar's indicator). A read; off and unavailable
         // both answer quietly.
         app.dispatch.submit("peer_status", json!({}));
@@ -1015,7 +1043,7 @@ impl CsmApp {
         }
     }
 
-    pub fn toast(&mut self, ctx: &egui::Context, text: impl Into<String>) {
+    pub fn toast(&mut self, ctx: &egui::Context, text: impl Into<Msg>) {
         self.push_toast(ctx, text.into(), false);
     }
 
@@ -1030,17 +1058,15 @@ impl CsmApp {
     }
 
     /// A toast that says something failed, and why: drawn as an error, and it stays longer.
-    pub fn error_toast(&mut self, ctx: &egui::Context, text: impl Into<String>) {
+    pub fn error_toast(&mut self, ctx: &egui::Context, text: impl Into<Msg>) {
         self.push_toast(ctx, text.into(), true);
     }
 
-    fn push_toast(&mut self, ctx: &egui::Context, text: String, error: bool) {
-        // Shortcuts in the text as this OS names them (Cmd on a Mac).
-        let text = crate::keys::os_label(&text).into_owned();
+    fn push_toast(&mut self, ctx: &egui::Context, msg: Msg, error: bool) {
         let now = ctx.input(|i| i.time);
         let secs = if error { theme::timing::ERROR_TOAST_SECS } else { theme::timing::TOAST_SECS };
         self.ui.toasts.retain(|t| t.until > now);
-        self.ui.toasts.push(Toast { text, until: now + f64::from(secs), error });
+        self.ui.toasts.push(Toast { msg, until: now + f64::from(secs), error });
         if self.ui.toasts.len() > 3 {
             self.ui.toasts.remove(0);
         }
@@ -1395,8 +1421,14 @@ impl CsmApp {
         if let Some(v) = s.values.get("Keymap") {
             p.keymap = csm_core::keymap::Keymap::new(&csm_core::keymap::overrides_from_value(v));
         }
+        // `Language`: an explicit code wins; `null` (or absent) keeps the start-up language
+        // (English unless the host applied the system locale).
+        p.language = s.values.get("Language").and_then(|v| v.as_str()).and_then(csm_core::models::Language::from_code);
         crate::keys::note_keymap(&p.keymap);
         self.prefs = p;
+        if let Some(lang) = self.prefs.language {
+            crate::i18n::set_language(lang);
+        }
     }
 
     /// Settings → Keyboard: while a chord is being recorded, the next key press is that chord, and
@@ -1479,7 +1511,7 @@ impl CsmApp {
                 csm_engine::Event::ConsentResolved { request_id } => {
                     self.ui.consents.retain(|r| r["request_id"].as_u64() != Some(*request_id));
                 }
-                csm_engine::Event::Error { message } => self.toast(ctx, message.clone()),
+                csm_engine::Event::Error { message, msg } => self.toast(ctx, Msg::from_wire(msg.as_ref(), message.clone())),
                 csm_engine::Event::WindowShowRequested => {
                     crate::notify::show_window(ctx);
                     self.shown();
@@ -1618,7 +1650,7 @@ impl CsmApp {
                         host.renderer.fonts.use_face(None);
                         let now = ctx.input(|i| i.time);
                         self.ui.toasts.retain(|t| t.until > now);
-                        self.ui.toasts.push(Toast { text, until: now + f64::from(theme::timing::TOAST_SECS), error: false });
+                        self.ui.toasts.push(Toast { msg: Msg::Text(text), until: now + f64::from(theme::timing::TOAST_SECS), error: false });
                     }
                 }
                 if let Some(atlas) = host.renderer.atlas.as_mut() {
@@ -1997,6 +2029,7 @@ impl CsmApp {
                 self.run(ctx, Action::Tool("consent_answer", json!({"request_id": request_id, "answer": answer})));
             }
             Action::Toast(t) => self.toast(ctx, t),
+            Action::QuickGroup(group) => self.ui.quick.group = group,
             Action::UploadFiles { session, paths } => {
                 let name = self.model.session(&session).map(|s| s.name.clone()).unwrap_or_default();
                 match self.backend.upload_files(&session, paths) {

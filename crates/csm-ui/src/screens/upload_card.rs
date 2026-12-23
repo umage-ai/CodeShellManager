@@ -61,7 +61,7 @@ pub fn apply(rows: &mut Vec<UploadRow>, ev: UploadEvent) -> Vec<Action> {
         }
         UploadEvent::Failed { drop, message } => {
             rows.retain(|r| r.drop != drop);
-            vec![Action::Toast(message)]
+            vec![Action::Toast(message.into())]
         }
         UploadEvent::Cancelled { drop } => {
             rows.retain(|r| r.drop != drop);
@@ -144,10 +144,10 @@ mod tests {
     fn a_failed_or_cancelled_drop_says_so_and_pastes_nothing() {
         let mut rows = vec![row(7), row(8)];
         let a = apply(&mut rows, UploadEvent::Failed { drop: 7, message: "a folder was dropped".into() });
-        assert_eq!(a, vec![Action::Toast("a folder was dropped".into())]);
+        assert_eq!(a, vec![Action::Toast(crate::msg::Msg::Text("a folder was dropped".into()))]);
         let a = apply(&mut rows, UploadEvent::Cancelled { drop: 8 });
         assert!(rows.is_empty());
-        assert!(matches!(a.as_slice(), [Action::Toast(t)] if t.contains("Nothing was pasted")));
+        assert!(matches!(a.as_slice(), [Action::Toast(t)] if t.render().contains("Nothing was pasted")));
     }
 
     #[test]

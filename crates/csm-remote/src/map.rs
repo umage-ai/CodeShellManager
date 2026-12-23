@@ -366,10 +366,10 @@ pub fn event(e: &WireEvent) -> Option<Event> {
         WireEvent::LayoutChanged => Event::LayoutChanged,
         WireEvent::InboxChanged => Event::InboxChanged,
         WireEvent::FocusRequested { session_id } => Event::FocusRequested { session_id: session_id.clone() },
-        WireEvent::Toast { message } => Event::Toast { message: message.clone() },
+        WireEvent::Toast { message, msg } => Event::Toast { message: message.clone(), msg: msg.clone() },
         WireEvent::ConsentRequested { request } => Event::ConsentRequested { request: request.clone() },
         WireEvent::ConsentResolved { request_id } => Event::ConsentResolved { request_id: *request_id },
-        WireEvent::Error { message } => Event::Error { message: message.clone() },
+        WireEvent::Error { message, msg } => Event::Error { message: message.clone(), msg: msg.clone() },
         WireEvent::QuitProgress { session_id, phase, elapsed_ms } => Event::QuitProgress { session_id: session_id.clone(), phase: phase.clone(), elapsed_ms: *elapsed_ms },
         WireEvent::ScreenChanged { instance } => Event::ScreenChanged { instance: instance.clone() },
         WireEvent::ScreenFocusRequested { instance } => Event::ScreenFocusRequested { instance: instance.clone() },
@@ -542,8 +542,12 @@ mod tests {
 
     #[test]
     fn host_events_map_to_the_ui_events_and_unknown_ones_are_dropped() {
-        let e = event(&WireEvent::Toast { message: "hi".into() });
-        assert_eq!(e, Some(Event::Toast { message: "hi".into() }));
+        let e = event(&WireEvent::Toast { message: "hi".into(), msg: None });
+        assert_eq!(e, Some(Event::Toast { message: "hi".into(), msg: None }));
+        // A keyed message keeps its key across the link, so the laptop's window can translate it.
+        let msg = csm_peer_proto::WireMessage::new("toast.copied_by", &["Odulodo"], "Copied to the clipboard by Odulodo");
+        let keyed = WireEvent::Toast { message: "Copied to the clipboard by Odulodo".into(), msg: Some(msg.clone()) };
+        assert_eq!(event(&keyed), Some(Event::Toast { message: "Copied to the clipboard by Odulodo".into(), msg: Some(msg) }));
         assert_eq!(event(&WireEvent::FocusRequested { session_id: "s".into() }), Some(Event::FocusRequested { session_id: "s".into() }));
         assert_eq!(event(&WireEvent::ConsentResolved { request_id: 7 }), Some(Event::ConsentResolved { request_id: 7 }));
     }

@@ -12,6 +12,7 @@ use serde_json::json;
 use csm_core::claude_usage::{self as cu, FillLevel, format_gap, format_tokens, format_usd};
 
 use crate::app::{Action, CsmApp};
+use crate::i18n::{tf, tr};
 use crate::model::SessionView;
 use crate::theme::{self, Tokens, alpha, radius, semibold, size, space, text};
 use crate::usage_model::{SummaryView, UsageChip};
@@ -261,13 +262,10 @@ pub fn tab(ui: &mut Ui, app: &mut CsmApp, s: &SessionView, actions: &mut Vec<Act
 pub fn settings(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     let t = Tokens::get(ui.ctx());
     ui.add_space(space::LG);
-    super::settings::section(ui, "Claude usage");
+    super::settings::section(ui, tr("settings.usage.claude_section"));
     if !app.model.claude_usage_on() {
-        super::settings::caption(
-            ui,
-            "Claude usage is off. It is a built-in add-on: enable it in Settings › Add-ons for Claude's tokens and API-equivalent cost (the Usage tab, the dashboard, cost per project). The sidebar's context fill works without it.",
-        );
-        if widgets::button(ui, ButtonKind::Secondary, Some("sliders"), "Go to Add-ons", None).clicked() {
+        super::settings::caption(ui, tr("settings.usage.off"));
+        if widgets::button(ui, ButtonKind::Secondary, Some("sliders"), tr("settings.usage.go_addons"), None).clicked() {
             app.ui.settings.section = crate::app::SettingsSection::Addons;
         }
         return;
@@ -280,26 +278,26 @@ pub fn settings(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         actions.push(Action::Tool("usage_summary", json!({"from": "week", "group_by": "project"})));
     }
     ui.add_space(space::LG);
-    super::settings::section(ui, "Claude cost per project");
-    super::settings::caption(ui, API_NOTE);
+    super::settings::section(ui, tr("settings.usage.cost_section"));
+    super::settings::caption(ui, tr("usage.api_note"));
     if let Some(e) = &usage.summary_error {
         super::settings::caption(ui, e);
     }
     let (today, week) = (usage.summary.get("today"), usage.summary.get("week"));
     match week {
         None if usage.summary_error.is_none() => {
-            ui.label(egui::RichText::new("Loading…").font(theme::regular(text::BODY)).color(t.muted));
+            ui.label(egui::RichText::new(tr("settings.usage.loading")).font(theme::regular(text::BODY)).color(t.muted));
         }
         None => {}
         Some(w) if w.rows.is_empty() => {
-            ui.label(egui::RichText::new("No Claude requests recorded this week.").font(theme::regular(text::BODY)).color(t.muted));
+            ui.label(egui::RichText::new(tr("settings.usage.empty_week")).font(theme::regular(text::BODY)).color(t.muted));
         }
         Some(w) => summary_table(ui, today, w),
     }
-    if usage.live && widgets::button(ui, ButtonKind::Secondary, Some("restart"), "Refresh cost", None).clicked() {
+    if usage.live && widgets::button(ui, ButtonKind::Secondary, Some("restart"), tr("settings.usage.refresh_cost"), None).clicked() {
         app.ui.usage.summary_asked = false;
     }
-    if widgets::button(ui, ButtonKind::Secondary, Some("gauge"), "Open the usage dashboard", None).clicked() {
+    if widgets::button(ui, ButtonKind::Secondary, Some("gauge"), tr("settings.usage.open_dashboard"), None).clicked() {
         actions.push(Action::OpenUsage(None));
     }
 }
@@ -311,8 +309,8 @@ pub fn history_controls(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>
         ui,
         app,
         "ClaudeUsageHistory",
-        "Read past Claude history",
-        "Also import every past Claude Code transcript on this machine, so the dashboard has your history. Off: only the sessions CodeShellManager runs are counted. Never read in a --clean run.",
+        tr("settings.usage.history_label"),
+        tr("settings.usage.history_hint"),
         actions,
     );
     if app.ui.settings.bool("ClaudeUsageHistory").unwrap_or(true) {
@@ -320,19 +318,19 @@ pub fn history_controls(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>
         return;
     }
     if !app.ui.usage.forget_confirm {
-        if widgets::button(ui, ButtonKind::Secondary, Some("trash"), "Forget imported history…", None).clicked() {
+        if widgets::button(ui, ButtonKind::Secondary, Some("trash"), tr("settings.usage.forget"), None).clicked() {
             app.ui.usage.forget_confirm = true;
         }
         return;
     }
-    super::settings::caption(ui, "Delete the usage imported from past transcripts? What the sessions CodeShellManager ran recorded stays.");
+    super::settings::caption(ui, tr("settings.usage.forget_confirm"));
     ui.horizontal(|ui| {
-        if widgets::button(ui, ButtonKind::Danger, Some("trash"), "Forget imported history", None).clicked() {
+        if widgets::button(ui, ButtonKind::Danger, Some("trash"), tr("settings.usage.forget_button"), None).clicked() {
             app.ui.usage.forget_confirm = false;
             app.ui.usage.summary_asked = false;
             actions.push(Action::Tool("usage_forget_history", json!({})));
         }
-        if widgets::button(ui, ButtonKind::Ghost, None, "Cancel", None).clicked() {
+        if widgets::button(ui, ButtonKind::Ghost, None, tr("settings.usage.cancel"), None).clicked() {
             app.ui.usage.forget_confirm = false;
         }
     });
@@ -343,7 +341,7 @@ fn summary_table(ui: &mut Ui, today: Option<&SummaryView>, week: &SummaryView) {
     widgets::card_frame(&t).inner_margin(egui::Margin::same(space::MD as i8)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         egui::Grid::new("usage-summary").num_columns(3).spacing(vec2(space::XL, space::SM)).show(ui, |ui| {
-            for h in ["Project", "Today", "This week"] {
+            for h in [tr("settings.usage.col_project"), tr("settings.usage.col_today"), tr("settings.usage.col_week")] {
                 widgets::caps(ui, h);
             }
             ui.end_row();
@@ -353,17 +351,17 @@ fn summary_table(ui: &mut Ui, today: Option<&SummaryView>, week: &SummaryView) {
                 let d = day.map_or_else(|| "–".to_string(), |d| cost_with_unpriced(d.cost_usd, d.unpriced_requests));
                 ui.label(egui::RichText::new(d).font(theme::regular(text::BODY)).color(t.fg));
                 ui.label(egui::RichText::new(cost_with_unpriced(r.cost_usd, r.unpriced_requests)).font(theme::regular(text::BODY)).color(t.fg))
-                    .on_hover_text(format!("{} requests · {} tokens", r.requests, format_tokens(r.tokens)));
+                    .on_hover_text(tf("settings.usage.requests", &[&r.requests.to_string(), &format_tokens(r.tokens)]));
                 ui.end_row();
             }
-            widgets::caps(ui, "Total");
+            widgets::caps(ui, tr("settings.usage.col_total"));
             ui.label(egui::RichText::new(today.map_or_else(|| "–".to_string(), |d| format_usd(d.total_cost))).font(semibold(text::BODY)).color(t.fg));
             ui.label(egui::RichText::new(format_usd(week.total_cost)).font(semibold(text::BODY)).color(t.fg));
             ui.end_row();
         });
     });
     if !week.unpriced_models.is_empty() {
-        super::settings::caption(ui, &format!("No price for {}: counted, not costed.", week.unpriced_models.join(", ")));
+        super::settings::caption(ui, &tf("settings.usage.unpriced", &[&week.unpriced_models.join(", ")]));
     }
 }
 

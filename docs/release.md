@@ -103,6 +103,7 @@ for the stable channel.
 | Window title, About, tray | "CodeShellManager" | "CodeShellManager" (About said "CodeShellManager 2" and "beta" always) | Fixed: About says "pre-release" only for a pre-release version; the heading is "CodeShellManager". The version shown is the workspace version, which the release workflow stamps from the tag; local builds say 0.0.1. |
 | Import wording | n/a | "Import from CodeShellManager (WPF)" (button, palette) | Renamed to "Import from CodeShellManager 0.x" (and the notes import likewise): people know the old app by its version, not its UI toolkit. |
 | Third-party licences | n/a | `about.toml` / `about.hbs` configured, never generated | Fixed: the release workflow runs cargo-about and ships `THIRD-PARTY-LICENSES.html` in the MSI and zip. |
+| Binary size | n/a | about 8 MB larger than before | The Simplified-Chinese UI's CJK fallback, Noto Sans SC Regular (`crates/csm-ui/assets/fonts/NotoSansSC-Regular.otf`, 8.33 MB), is `include_bytes!`-ed into `csm-ui`, so `codeshell.exe`, the MSI and the portable zip all grow by that much. Expected, not a regression; see `docs/i18n.md` ("Fonts"). |
 
 ## Release checklist (Windows)
 

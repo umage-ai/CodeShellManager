@@ -56,7 +56,7 @@ fn corpus() -> Vec<Vec<u8>> {
         }),
         c(Msg::Snapshot { snapshot: Box::new(Snapshot { version: 2, layout_key: "__ALL__".into(), ..Snapshot::default() }) }),
         c(Msg::Delta { delta: Delta { from: 1, to: 2, ops: vec![DeltaOp::Remove { id: "s1".into() }, DeltaOp::Order { ids: vec!["a".into()] }] } }),
-        c(Msg::Event { event: Some(Event::Toast { message: "x".into() }) }),
+        c(Msg::Event { event: Some(Event::Toast { message: "x".into(), msg: None }) }),
         c(Msg::Call { id: 9, tool: "session_list".into(), params: json!({"a": [1, 2, {"b": null}]}) }),
         c(Msg::Reply { id: 9, outcome: Outcome::Err { kind: ErrorKind::NotFound, message: "no".into() } }),
         c(Msg::TermSubscribe { stream: 1, session: "s".into(), instance: Some(1), from_offset: Some(5) }),

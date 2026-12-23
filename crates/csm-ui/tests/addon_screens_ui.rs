@@ -540,7 +540,7 @@ fn a_failed_tool_shows_an_error_toast() {
     h.state_mut().run(&ctx, csm_ui::Action::Tool("screen_open", json!({"screen": 7})));
     settle(&mut h);
     let toasts = &h.state().ui.toasts;
-    assert!(toasts.iter().any(|t| t.error && !t.text.is_empty()), "an error toast: {toasts:?}");
+    assert!(toasts.iter().any(|t| t.error && !t.msg.is_empty()), "an error toast: {toasts:?}");
 }
 
 /// The palette gives the active session to an add-on's tool that takes one ("Open the review"),

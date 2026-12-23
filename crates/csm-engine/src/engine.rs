@@ -433,7 +433,7 @@ fn run_loop(engine: Engine, mut state: State, rx: Receiver<Msg>, ready: Sender<(
     {
         let mut c = ctx(&mut state, &Caller::Ui, &engine, None);
         if catch_unwind(AssertUnwindSafe(|| crate::lifecycle::on_start(&mut c))).is_err() {
-            engine.events.emit(Event::Error { message: "Restoring the sessions failed unexpectedly.".into() });
+            engine.events.emit(Event::Error { message: "Restoring the sessions failed unexpectedly.".into(), msg: None });
         }
     }
     state.rt.dirty = true;
@@ -454,7 +454,7 @@ fn run_loop(engine: Engine, mut state: State, rx: Receiver<Msg>, ready: Sender<(
             last_tick = Some(Instant::now());
             let mut c = ctx(&mut state, &Caller::Ui, &engine, None);
             if catch_unwind(AssertUnwindSafe(|| crate::lifecycle::tick(&mut c))).is_err() {
-                engine.events.emit(Event::Error { message: "A scheduled task failed unexpectedly.".into() });
+                engine.events.emit(Event::Error { message: "A scheduled task failed unexpectedly.".into(), msg: None });
             }
         }
         // Messages already queued are handled together and published once (a burst of output
@@ -488,7 +488,7 @@ fn handle(msg: Msg, engine: &Engine, state: &mut State, pending: &mut HashMap<u6
             Msg::Post(job) => {
                 let mut ctx = ctx(state, &Caller::Ui, engine, None);
                 if catch_unwind(AssertUnwindSafe(|| job(&mut ctx))).is_err() {
-                    engine.events.emit(Event::Error { message: "A background task failed unexpectedly.".into() });
+                    engine.events.emit(Event::Error { message: "A background task failed unexpectedly.".into(), msg: None });
                 }
             }
             Msg::Call { caller, id, params, reply, watch } => {

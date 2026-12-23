@@ -85,7 +85,7 @@ fn until(h: &mut Harness<'static, Ui>, what: &str, f: impl Fn(&Harness<'static, 
 }
 
 fn toasts(h: &Harness<'static, Ui>) -> Vec<String> {
-    h.state().app.ui.toasts.iter().map(|t| t.text.clone()).collect()
+    h.state().app.ui.toasts.iter().map(|t| t.msg.render()).collect()
 }
 
 /// A real engine with a live Claude session (fake PTY) whose transcript is the fixture, and the

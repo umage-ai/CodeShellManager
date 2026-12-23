@@ -141,7 +141,9 @@ fn not_shown(ctx: &mut Ctx<'_>, quiet: bool, why: &str) -> ToolError {
     let message = format!("Could not open that folder in a new session: {why}.");
     if !quiet {
         ctx.events.emit(Event::WindowShowRequested);
-        ctx.events.emit(Event::Toast { message: message.clone() });
+        // The refusal is also the tool's answer (`ToolError`), which stays English wherever it is
+        // read (MCP, the CLI), so the toast carries the same text and no key.
+        ctx.events.emit(Event::Toast { message: message.clone(), msg: None });
     }
     ToolError::InvalidParams(message)
 }

@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use super::settings::{caption, section};
 use crate::app::{Action, CsmApp, DialogRequest};
 use crate::backend::Call;
+use crate::i18n::{tf, tr};
 use crate::theme::{self, Tokens, semibold, space, text};
 use crate::widgets::{self, ButtonKind};
 
@@ -134,13 +135,13 @@ pub(crate) fn on_reply(app: &mut CsmApp, ctx: &egui::Context, call: &Call, reply
 
 /// Settings → General's Backup row, and the review of a backup being imported.
 pub fn general(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
-    section(ui, "Backup");
-    caption(ui, "Export saves your sessions, groups, layouts and settings to a .csm file. Import replaces them with a backup's.");
+    section(ui, tr("settings.backup.section"));
+    caption(ui, tr("settings.backup.hint"));
     ui.horizontal(|ui| {
-        if widgets::button(ui, ButtonKind::Secondary, Some("download"), "Export…", None).clicked() {
+        if widgets::button(ui, ButtonKind::Secondary, Some("download"), tr("settings.backup.export"), None).clicked() {
             app.ui.dialog_request = Some(DialogRequest::SaveBackup { file_name: backup_file_name(now_ms()) });
         }
-        if widgets::button(ui, ButtonKind::Secondary, Some("enter"), "Import…", None).clicked() {
+        if widgets::button(ui, ButtonKind::Secondary, Some("enter"), tr("settings.backup.import"), None).clicked() {
             app.ui.dialog_request = Some(DialogRequest::OpenBackup);
         }
     });
@@ -160,27 +161,26 @@ fn review(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     widgets::card_frame(&t).inner_margin(egui::Margin::same(space::MD as i8)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = space::SM;
-        ui.label(egui::RichText::new(format!("Import {file}")).font(semibold(text::EMPH)).color(t.fg));
+        ui.label(egui::RichText::new(tf("settings.backup.title", &[&file])).font(semibold(text::EMPH)).color(t.fg));
         let n = |v: &Value| v.as_u64().unwrap_or(0);
         match (&r.error, &r.summary) {
             (Some(e), _) => {
                 ui.add(egui::Label::new(egui::RichText::new(e).font(theme::regular(text::BODY)).color(t.red)).wrap());
             }
             (None, None) => {
-                ui.label(egui::RichText::new("Reading the backup…").font(theme::regular(text::BODY)).color(t.muted));
+                ui.label(egui::RichText::new(tr("settings.backup.reading")).font(theme::regular(text::BODY)).color(t.muted));
             }
             (None, Some(s)) => {
-                let body = format!(
-                    "This backup has {} sessions and {} groups. Importing replaces your {} sessions and {} groups: they are closed, busy or not (Recently closed keeps the last ten). The imported sessions arrive asleep; wake them when you need them. Terminal settings come from the backup too; its launch commands only if you tick the box below.",
-                    n(&s["sessions"]),
-                    n(&s["groups"]),
-                    n(&s["replaces"]["sessions"]),
-                    n(&s["replaces"]["groups"]),
+                let (have_sessions, have_groups) = (n(&s["sessions"]).to_string(), n(&s["groups"]).to_string());
+                let (mine_sessions, mine_groups) = (n(&s["replaces"]["sessions"]).to_string(), n(&s["replaces"]["groups"]).to_string());
+                let body = tf(
+                    "settings.backup.summary",
+                    &[&have_sessions, &have_groups, &mine_sessions, &mine_groups],
                 );
                 ui.add(egui::Label::new(egui::RichText::new(body).font(theme::regular(text::BODY)).color(t.fg2)).wrap());
                 let commands: Vec<&str> = s["commands"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
                 if !commands.is_empty() {
-                    caption(ui, "The imported sessions run these commands when you wake them:");
+                    caption(ui, tr("settings.backup.commands"));
                     widgets::card_frame(&t).inner_margin(egui::Margin::same(space::SM as i8)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         let listing = commands.join("\n");
@@ -189,7 +189,7 @@ fn review(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                 }
                 let details: Vec<&str> = s["session_details"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
                 if !details.is_empty() {
-                    caption(ui, "They also use these SSH settings and run commands:");
+                    caption(ui, tr("settings.backup.details"));
                     widgets::card_frame(&t).inner_margin(egui::Margin::same(space::SM as i8)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.add(egui::Label::new(egui::RichText::new(details.join("\n")).font(theme::mono(text::MONO_SM)).color(t.fg)).wrap());
@@ -198,12 +198,14 @@ fn review(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                 let ls = &s["launch_settings"];
                 if ls["differs"].as_bool() == Some(true) {
                     let list = |v: &Value| v.as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default();
-                    caption(ui, "The backup has its own launch settings:");
-                    let listing = format!(
-                        "default command: {}\nlaunch commands: {}\nClaude commands: {}",
-                        ls["default_command"].as_str().unwrap_or_default(),
-                        list(&ls["launch_commands"]),
-                        list(&ls["claude_commands"])
+                    caption(ui, tr("settings.backup.launch_hint"));
+                    let listing = tf(
+                        "settings.backup.launch_listing",
+                        &[
+                            ls["default_command"].as_str().unwrap_or_default(),
+                            &list(&ls["launch_commands"]),
+                            &list(&ls["claude_commands"]),
+                        ],
                     );
                     widgets::card_frame(&t).inner_margin(egui::Margin::same(space::SM as i8)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
@@ -212,8 +214,8 @@ fn review(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                     if widgets::toggle(
                         ui,
                         adopt_launch,
-                        "Use these launch settings instead of mine",
-                        Some("Leave this off unless you made this backup yourself: your settings are kept."),
+                        tr("settings.backup.adopt_launch"),
+                        Some(tr("settings.backup.adopt_launch_hint")),
                     )
                     .clicked()
                     {
@@ -222,7 +224,7 @@ fn review(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                 }
                 let ow = &s["open_with"];
                 if ow["differs"].as_bool() == Some(true) {
-                    caption(ui, "The backup has its own Open with list. These programs would run when you use { } or Open with:");
+                    caption(ui, tr("settings.backup.open_with"));
                     let listing = ow["review"].as_str().unwrap_or_default();
                     widgets::card_frame(&t).inner_margin(egui::Margin::same(space::SM as i8)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
@@ -231,8 +233,8 @@ fn review(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                     if widgets::toggle(
                         ui,
                         adopt,
-                        "Replace my Open with list with this one",
-                        Some("Leave this off unless you made this backup yourself: your list is kept."),
+                        tr("settings.backup.adopt_open_with"),
+                        Some(tr("settings.backup.adopt_open_with_hint")),
                     )
                     .clicked()
                     {
@@ -240,7 +242,7 @@ fn review(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                     }
                 }
                 if n(&ow["dropped"]) > 0 {
-                    caption(ui, &format!("{} Open with entries were left out: they name programs that are not accepted from a backup.", n(&ow["dropped"])));
+                    caption(ui, &tf("settings.backup.dropped", &[&n(&ow["dropped"]).to_string()]));
                 }
             }
         }
@@ -248,13 +250,14 @@ fn review(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = vec2(space::SM, 0.0);
             let ready = r.error.is_none() && r.summary.is_some() && !r.importing;
-            if ready && widgets::button(ui, ButtonKind::Danger, Some("enter"), "Import and replace", None).clicked() {
+            if ready && widgets::button(ui, ButtonKind::Danger, Some("enter"), tr("settings.backup.import_replace"), None).clicked() {
                 submit = Some(json!({"path": r.path, "force": true, "adopt_open_with": adopt, "adopt_launch_settings": adopt_launch}));
             }
             if r.importing {
-                ui.label(egui::RichText::new("Importing…").font(theme::regular(text::BODY)).color(t.muted));
+                ui.label(egui::RichText::new(tr("settings.backup.importing")).font(theme::regular(text::BODY)).color(t.muted));
             }
-            if widgets::button(ui, ButtonKind::Ghost, None, if r.error.is_some() { "Close" } else { "Cancel" }, None).clicked() {
+            let cancel = if r.error.is_some() { tr("settings.backup.close") } else { tr("settings.backup.cancel") };
+            if widgets::button(ui, ButtonKind::Ghost, None, cancel, None).clicked() {
                 close = true;
             }
         });
@@ -291,20 +294,25 @@ pub fn usage(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         app.ui.settings.usage = UsageState::Loading;
         actions.push(Action::Tool("usage_stats", json!({})));
     }
-    caption(ui, "Counted on this machine only: how many sessions each command started, how long they ran, and when it was last used.");
+    caption(ui, tr("settings.usage.counted"));
     match app.ui.settings.usage.clone() {
         UsageState::NotAsked | UsageState::Loading => {
-            ui.label(egui::RichText::new("Loading…").font(theme::regular(text::BODY)).color(t.muted));
+            ui.label(egui::RichText::new(tr("settings.usage.loading")).font(theme::regular(text::BODY)).color(t.muted));
         }
         UsageState::Failed(m) => caption(ui, &m),
         UsageState::Ready(rows) if rows.is_empty() => {
-            ui.label(egui::RichText::new("No sessions counted yet.").font(theme::regular(text::BODY)).color(t.muted));
+            ui.label(egui::RichText::new(tr("settings.usage.empty")).font(theme::regular(text::BODY)).color(t.muted));
         }
         UsageState::Ready(rows) => {
             widgets::card_frame(&t).inner_margin(egui::Margin::same(space::MD as i8)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 egui::Grid::new("usage-stats").num_columns(4).spacing(vec2(space::XL, space::SM)).striped(false).show(ui, |ui| {
-                    for h in ["Command", "Sessions", "Time", "Last used"] {
+                    for h in [
+                        tr("settings.usage.col_command"),
+                        tr("settings.usage.col_sessions"),
+                        tr("settings.usage.col_time"),
+                        tr("settings.usage.col_last"),
+                    ] {
                         widgets::caps(ui, h);
                     }
                     ui.end_row();
@@ -323,7 +331,7 @@ pub fn usage(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
             });
         }
     }
-    if widgets::button(ui, ButtonKind::Secondary, Some("restart"), "Refresh", None).clicked() {
+    if widgets::button(ui, ButtonKind::Secondary, Some("restart"), tr("settings.usage.refresh"), None).clicked() {
         app.ui.settings.usage = UsageState::Loading;
         actions.push(Action::Tool("usage_stats", json!({})));
     }
