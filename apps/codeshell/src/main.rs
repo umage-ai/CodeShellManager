@@ -62,6 +62,7 @@ codeshell --remote <host-id> [--config-dir DIR] [--latte]
   --clean           start without sessions and never write the state file (safe testing)
   --config-dir DIR  keep state.json in DIR (default: CSM_CONFIG_DIR, else the user data folder)
   --autostart       started by the OS at sign-in (the window opens as Start minimized says)
+  --relaunched      started by a copy that crashed (waits 3 s first; set by the app itself)
   --demo            the mock-up's sessions instead of yours (screenshots, review)
   --static          (demo) no live shells: every session is a static transcript
   --restore         (demo) play the restore rail on start
@@ -777,6 +778,10 @@ fn start_failed(e: impl std::fmt::Display) -> ! {
     std::process::exit(1);
 }
 
+/// The most the shutdown after a crash may take (the engine's own budget is 15 s) before the
+/// process ends without it.
+const CRASH_SHUTDOWN_DEADLINE: Duration = Duration::from_secs(30);
+
 /// A crash this soon after the start does not start the app again: whatever broke is likely still
 /// broken (the graphics device still gone), and a loop of crashes helps nobody.
 const RELAUNCH_MIN_UPTIME: Duration = Duration::from_secs(60);
@@ -838,7 +843,6 @@ fn main() {
     }
     if args.relaunched {
         // The crashed copy is still exiting, and a reset graphics driver needs a moment.
-        log::warn!("started again after a crash (--relaunched)");
         std::thread::sleep(Duration::from_secs(3));
     }
     // Before any window: the taskbar puts a window on the MSI shortcut's pin only when the
@@ -909,6 +913,9 @@ fn main() {
     if let Some(dir) = &diag_dir {
         csm_engine::diag::init_file_logger(dir);
         log::info!("CodeShellManager {} ({} channel) starting", env!("CARGO_PKG_VERSION"), csm_core::channel::CURRENT.id());
+        if args.relaunched {
+            log::warn!("started again after a crash (--relaunched)");
+        }
         crash_notice = csm_engine::diag::begin_run(dir).notice();
         if let Some(n) = &crash_notice {
             log::warn!("{n}");
@@ -1208,23 +1215,46 @@ fn main() {
         Ok(r) => r,
         Err(_) => {
             crashed.store(true, Ordering::Relaxed);
+            let relaunch = relaunchable && started.elapsed() >= RELAUNCH_MIN_UPTIME;
+            if relaunchable && !relaunch {
+                log::warn!("not starting again: the crash came {}s after the start", started.elapsed().as_secs());
+            }
+            // Ends the process, once: the relaunch (if due), the log, exit code 101 (what an
+            // uncaught panic exits with).
+            let ended = Arc::new(AtomicBool::new(false));
+            let finish = move || {
+                if ended.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+                if relaunch {
+                    relaunch_after_crash();
+                }
+                csm_engine::diag::flush_log(Duration::from_secs(1));
+                std::process::exit(101);
+            };
+            // The shutdown below runs without the window's own quit before it, maybe with locks
+            // the panic left held: if it hangs, this ends the process anyway, so a copy with no
+            // window never stays behind (the watchdog and the person would see it as running).
+            let deadline = finish.clone();
+            let _ = std::thread::Builder::new().name("csm-crash-deadline".into()).spawn(move || {
+                std::thread::sleep(CRASH_SHUTDOWN_DEADLINE);
+                log::error!("the shutdown after the crash took over {}s; ending without it", CRASH_SHUTDOWN_DEADLINE.as_secs());
+                deadline();
+            });
             // The panic skipped `exiting`: shut down now (IPC first, so the relaunch is not sent
             // to this dying copy), and catch a second panic so the relaunch still happens.
             if let Some(f) = handler.on_exit.take() {
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
             }
-            let uptime = started.elapsed();
-            if relaunchable && uptime >= RELAUNCH_MIN_UPTIME {
-                relaunch_after_crash();
-            } else if relaunchable {
-                log::warn!("not starting again: the crash came {}s after the start", uptime.as_secs());
-            }
             // The window and its graphics state are not dropped: their device is gone, and the
-            // process ends here anyway. 101 is what an uncaught panic exits with.
+            // process ends here anyway.
             std::mem::forget(handler);
             std::mem::forget(event_loop);
-            csm_engine::diag::flush_log(Duration::from_secs(1));
-            std::process::exit(101);
+            finish();
+            // Only reached when the deadline thread is already ending the process.
+            loop {
+                std::thread::park();
+            }
         }
     };
     // Already run if the loop ended through `exiting`; here for any end that skipped it.
