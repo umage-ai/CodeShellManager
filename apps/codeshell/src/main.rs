@@ -85,6 +85,8 @@ struct Args {
     font_size: Option<f32>,
     /// Started by the OS's sign-in entry (logged; the window follows `StartMinimized` either way).
     autostart: bool,
+    /// Started by a copy that crashed ([`relaunch_after_crash`]): waits a moment before it starts.
+    relaunched: bool,
     /// An installer hook: do it and exit.
     installer: Option<InstallerHook>,
     /// A remote window onto this paired host (`--remote <host-id>`): no local engine.
@@ -130,6 +132,7 @@ fn parse_args_from(args: impl IntoIterator<Item = OsString>) -> Args {
             "--font-size" => a.font_size = value("--font-size").to_string_lossy().parse().ok(),
             "--inbox" => csm_pty::set_prefer_bundled(false),
             "--autostart" => a.autostart = true,
+            "--relaunched" => a.relaunched = true,
             "--autostart-refresh" => a.installer = Some(InstallerHook::Refresh),
             "--autostart-remove" => a.installer = Some(InstallerHook::Remove),
             "--remote" => a.remote = Some(value("--remote").to_string_lossy().into_owned()),
@@ -774,6 +777,45 @@ fn start_failed(e: impl std::fmt::Display) -> ! {
     std::process::exit(1);
 }
 
+/// A crash this soon after the start does not start the app again: whatever broke is likely still
+/// broken (the graphics device still gone), and a loop of crashes helps nobody.
+const RELAUNCH_MIN_UPTIME: Duration = Duration::from_secs(60);
+
+/// This run's arguments for the copy started after a crash: the same ones, without
+/// `--open-folder` (its dialog was for the crashed copy) and with `--relaunched`. Pure.
+fn relaunch_args(args: impl IntoIterator<Item = OsString>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut args = args.into_iter();
+    while let Some(a) = args.next() {
+        let a = a.to_string_lossy().into_owned();
+        match a.as_str() {
+            "--open-folder" => {
+                args.next();
+            }
+            "--relaunched" => {}
+            _ => out.push(a),
+        }
+    }
+    out.push("--relaunched".to_owned());
+    out
+}
+
+/// Starts this exe again with this run's arguments (argv, no shell, through `csm_engine::proc`).
+/// Never fails: a failure is logged, and the run marker still says "running" for the next start.
+fn relaunch_after_crash() {
+    let exe = match std::env::current_exe() {
+        Ok(e) => e,
+        Err(e) => {
+            log::error!("cannot start again after the crash: {e}");
+            return;
+        }
+    };
+    match csm_engine::proc::spawn_detached(&exe, &relaunch_args(std::env::args_os().skip(1)), None) {
+        Ok(()) => log::warn!("started CodeShellManager again after the crash"),
+        Err(e) => log::error!("cannot start again after the crash: {e}"),
+    }
+}
+
 fn main() {
     let args = parse_args();
     // First: a panic on any thread leaves `logs/crash-<UTC>.log` (release builds have no console).
@@ -793,6 +835,11 @@ fn main() {
     }
     if args.autostart {
         log::info!("started at sign-in (--autostart)");
+    }
+    if args.relaunched {
+        // The crashed copy is still exiting, and a reset graphics driver needs a moment.
+        log::warn!("started again after a crash (--relaunched)");
+        std::thread::sleep(Duration::from_secs(3));
     }
     // Before any window: the taskbar puts a window on the MSI shortcut's pin only when the
     // process carries the shortcut's AppUserModelID. A portable or dev build has no id file and
@@ -1119,6 +1166,10 @@ fn main() {
         }),
         &event_loop,
     );
+    // Set when the event loop ended in a panic: the shutdown then leaves the run marker at
+    // "running", so the next start (the relaunch below, or the person's) says it crashed.
+    let crashed = Arc::new(AtomicBool::new(false));
+    let crashed_exit = crashed.clone();
     let on_exit = move || {
         if let Some(h) = ipc
             && let Err(e) = h.shutdown()
@@ -1126,6 +1177,10 @@ fn main() {
             log::warn!("ipc: {e}");
         }
         shutdown.shutdown();
+        if crashed_exit.load(Ordering::Relaxed) {
+            log::error!("CodeShellManager stopped after a crash in the window");
+            return;
+        }
         if let Some(dir) = &diag_dir {
             // A last save that failed keeps the marker from saying "clean": the next start says so.
             match shutdown.unsaved_at_exit() {
@@ -1142,7 +1197,36 @@ fn main() {
     };
     let mut handler = WithMonitors { inner: app, monitors, read_at: None, on_exit: Some(Box::new(on_exit)) };
     let mut event_loop = event_loop;
-    let result = event_loop.run_app_on_demand(&mut handler);
+    let relaunchable = !args.demo && !args.clean;
+    let started = Instant::now();
+    // A panic in the window (the panic hook has written its crash report by now) is caught here,
+    // so the sessions still shut down and save as on a quit, and the app can start again. The
+    // usual one: the graphics driver reset (a driver update, a TDR, standby or an RDP switch), and
+    // egui-wgpu and wgpu panic on the lost device instead of reporting it (issue #248).
+    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| event_loop.run_app_on_demand(&mut handler)));
+    let result = match run {
+        Ok(r) => r,
+        Err(_) => {
+            crashed.store(true, Ordering::Relaxed);
+            // The panic skipped `exiting`: shut down now (IPC first, so the relaunch is not sent
+            // to this dying copy), and catch a second panic so the relaunch still happens.
+            if let Some(f) = handler.on_exit.take() {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+            }
+            let uptime = started.elapsed();
+            if relaunchable && uptime >= RELAUNCH_MIN_UPTIME {
+                relaunch_after_crash();
+            } else if relaunchable {
+                log::warn!("not starting again: the crash came {}s after the start", uptime.as_secs());
+            }
+            // The window and its graphics state are not dropped: their device is gone, and the
+            // process ends here anyway. 101 is what an uncaught panic exits with.
+            std::mem::forget(handler);
+            std::mem::forget(event_loop);
+            csm_engine::diag::flush_log(Duration::from_secs(1));
+            std::process::exit(101);
+        }
+    };
     // Already run if the loop ended through `exiting`; here for any end that skipped it.
     if let Some(f) = handler.on_exit.take() {
         f();
@@ -1247,5 +1331,27 @@ mod open_folder_args {
         assert!(!explorer_menu_allowed(&Args { remote: Some("h".into()), ..Args::default() }, false));
         assert!(!explorer_menu_allowed(&Args { config_dir: Some("x".into()), ..Args::default() }, false));
         assert!(!explorer_menu_allowed(&Args::default(), true));
+    }
+}
+
+#[cfg(test)]
+mod relaunch {
+    use super::*;
+
+    fn args(v: &[&str]) -> Vec<OsString> {
+        v.iter().map(OsString::from).collect()
+    }
+
+    fn strings(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn the_relaunch_keeps_the_arguments_but_the_folder_and_says_so() {
+        let out = relaunch_args(args(&["--autostart", "--config-dir", r"D:\csm", "--open-folder", r"C:\code", "--latte"]));
+        assert_eq!(out, strings(&["--autostart", "--config-dir", r"D:\csm", "--latte", "--relaunched"]));
+        // A copy that was itself relaunched passes the flag on once, not twice.
+        assert_eq!(relaunch_args(args(&["--relaunched"])), strings(&["--relaunched"]));
+        assert!(parse_args_from(args(&["--relaunched"])).relaunched);
     }
 }
