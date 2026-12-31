@@ -6,6 +6,12 @@ Release notes for 0.x (the WPF app, up to 0.11) are on the
 
 ## Unreleased
 
+- **CodeShellManager starts again after a crash in its window** (#248). When Windows resets the
+  graphics device (a driver reset or update, resuming from standby, an RDP connect or disconnect),
+  the graphics libraries CSM uses crash instead of recovering. CSM now shuts its sessions down as
+  on a quit and starts again on its own, with your sessions restored, and says on start that it
+  closed unexpectedly. A crash in the first minute after a start doesn't restart it, so it can't
+  loop while the graphics device is still gone.
 ### Fixed
 
 - **Windows: no more "Warning 1946" while installing.** On some PCs (PowerToys, OneDrive or an

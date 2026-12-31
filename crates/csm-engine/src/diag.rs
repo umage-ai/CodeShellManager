@@ -7,8 +7,9 @@
 //! block the UI thread: the logger hands lines to a writer thread over a bounded channel and
 //! drops them when it is full; the hook ignores every I/O error.
 //!
-//! Which panics end the app: one on the main (UI / event-loop) thread unwinds out of `main`, so
-//! the process exits (code 101) without saving. A panic on any other thread (PTY readers, the
+//! Which panics end the app: one on the main (UI / event-loop) thread is caught around the event
+//! loop in `codeshell`'s `main`, which shuts down as on a quit (sessions saved), starts the app
+//! again unless the run was under a minute old, and exits with code 101. A panic on any other thread (PTY readers, the
 //! engine thread, tool workers, the IPC bridge, add-on threads) ends only that thread, but may
 //! leave the feature it served stalled or a mutex poisoned. The hook logs both.
 use std::backtrace::Backtrace;
