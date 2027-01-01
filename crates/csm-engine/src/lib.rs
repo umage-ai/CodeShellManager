@@ -58,7 +58,7 @@ pub use events::{Event, Events};
 pub use index::{INDEX_FILE, IndexSetting, location as index_location, wpf_output_db};
 pub use plugin_screens::{DeclaredScreen, OPEN_TIMEOUT, ScreenInfo, ScreenPhase, ScreenStore};
 pub use peer_client::{ClientPairStatus, HostInfo, NoPeerClient, PairState, PeerClientHost};
-pub use remote_windows::{RemoteWindows, WindowSpawner};
+pub use remote_windows::{RemoteWindows, WindowEnd, WindowSpawner};
 pub use peer_host::{AuditEvent, DeviceInfo, EnableRequest, NetInterface, NoPeerHost, PairAnswer, PairingStarted, PeerHost, PeerStatus, PendingPair, RelayInfo, RelaySetRequest, Revoke};
 pub use plugins::{PluginRuntime, RemoteView, RunState};
 pub use tools::new_session::{Choice, NewSessionView};

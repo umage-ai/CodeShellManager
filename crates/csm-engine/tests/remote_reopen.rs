@@ -7,17 +7,20 @@ mod common;
 use std::sync::{Arc, Mutex};
 
 use common::{H, test_app};
-use csm_engine::{Caller, HostInfo, PeerClientHost, RemoteWindows, WindowSpawner};
+use csm_engine::{Caller, HostInfo, PeerClientHost, RemoteWindows, WindowEnd, WindowSpawner};
 use serde_json::json;
+
+/// A window's end, as the spawner is handed it.
+type Ended = Box<dyn FnOnce(WindowEnd) + Send>;
 
 #[derive(Default)]
 struct Fake {
     started: Mutex<Vec<String>>,
-    ended: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
+    ended: Mutex<Vec<Ended>>,
 }
 
 impl WindowSpawner for Fake {
-    fn spawn(&self, id: &str, ended: Box<dyn FnOnce() + Send>) -> Result<(), String> {
+    fn spawn(&self, id: &str, ended: Box<dyn FnOnce(WindowEnd) + Send>) -> Result<(), String> {
         self.started.lock().unwrap().push(id.to_owned());
         self.ended.lock().unwrap().push(ended);
         Ok(())
@@ -81,7 +84,7 @@ fn opening_and_closing_a_window_through_the_tool_updates_the_remembered_set() {
     assert_eq!(on_disk(&dir), ["a1", "b2"]);
     // The person closes b2's window.
     let end = fake.ended.lock().unwrap().remove(1);
-    end();
+    end(WindowEnd::Closed);
     assert_eq!(on_disk(&dir), ["a1"]);
     assert_eq!(rw.open_ids(), ["a1"]);
 }
@@ -93,6 +96,6 @@ fn a_quit_keeps_the_windows_that_were_open() {
     h.ok("app_quit", json!({}));
     // The window's process ends with the app.
     let end = fake.ended.lock().unwrap().remove(0);
-    end();
+    end(WindowEnd::Closed);
     assert_eq!(on_disk(&dir), ["a1"]);
 }

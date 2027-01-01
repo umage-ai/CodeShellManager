@@ -10,6 +10,12 @@
 //! it, or on its own) leaves the file as it was. The file is written at each change, not at quit,
 //! so a crash of the main app still leaves what was open.
 //!
+//! A window whose process crashed ([`WindowEnd::Crashed`]: in practice the graphics device was
+//! reset, as on waking from sleep, and egui-wgpu panicked, #248) was not closed by the person: after
+//! [`RESTART_DELAY`] it is started again, unless the app began to quit meanwhile (then it stays
+//! remembered, and the next start opens it). A window that crashes within [`RESTART_MIN_UPTIME`] of
+//! its start is not started again, so a device that is still gone can't loop.
+//!
 //! At start [`RemoteWindows::reopen`] reads what was remembered (leniently: an entry that is not a
 //! plain host id is skipped), drops every office that is not paired any more, and opens the rest
 //! through the same `open`. It pairs nothing and sends nothing: a window dials only an office the
@@ -19,26 +25,44 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 /// The file in the client folder that keeps the offices whose window is open.
 pub const FILE: &str = "open-remote-windows.json";
 /// The longest host id accepted from the file (the same bound `csm-remote` puts on a view file's name).
 const MAX_HOST_ID: usize = 64;
+/// A window that crashes this soon after its start is not started again (the app's own rule for
+/// itself, `apps/codeshell`).
+pub const RESTART_MIN_UPTIME: Duration = Duration::from_secs(60);
+/// How long after a crash the window is started again: a reset graphics driver needs a moment, and
+/// an app that is crashing too has begun its quit by then.
+pub const RESTART_DELAY: Duration = Duration::from_secs(3);
+
+/// How a window's process ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowEnd {
+    /// It ended on its own terms: the person closed or disconnected it, or it gave up (no key, an
+    /// office no longer paired), or it never started.
+    Closed,
+    /// It crashed (a panic or an abort).
+    Crashed,
+}
 
 /// Starts the process of a remote window. The real one runs `codeshell --remote <host-id>` on a
 /// thread of its own (never the caller's); tests record the call.
 pub trait WindowSpawner: Send + Sync {
     /// Starts the window for `host_id` and returns at once. `ended` is called once, from any
-    /// thread, when the window's process has ended (for whatever reason). `Err` is shown to the
-    /// person and nothing is recorded.
-    fn spawn(&self, host_id: &str, ended: Box<dyn FnOnce() + Send>) -> Result<(), String>;
+    /// thread, when the window's process has ended, with how it ended. It may block that thread
+    /// (the restart after a crash waits there). `Err` is shown to the person and nothing is
+    /// recorded.
+    fn spawn(&self, host_id: &str, ended: Box<dyn FnOnce(WindowEnd) + Send>) -> Result<(), String>;
 }
 
 /// A spawner that starts nothing (tests, `--clean`, the demo, the CLI).
 struct NoSpawner;
 
 impl WindowSpawner for NoSpawner {
-    fn spawn(&self, _: &str, _: Box<dyn FnOnce() + Send>) -> Result<(), String> {
+    fn spawn(&self, _: &str, _: Box<dyn FnOnce(WindowEnd) + Send>) -> Result<(), String> {
         Err("remote windows are not available in this build".into())
     }
 }
@@ -58,6 +82,8 @@ pub struct RemoteWindows {
     /// What the file said when this was made: the last run's open offices. Read once.
     remembered: Mutex<Vec<String>>,
     inner: Mutex<Inner>,
+    /// [`RESTART_MIN_UPTIME`] and [`RESTART_DELAY`]; tests shorten them.
+    restart: (Duration, Duration),
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -94,7 +120,7 @@ impl RemoteWindows {
     /// now, once: that is what the last run left open.
     pub fn new(file: Option<PathBuf>, spawner: Arc<dyn WindowSpawner>) -> Arc<Self> {
         let remembered = file.as_deref().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| parse(&t)).unwrap_or_default();
-        Arc::new(Self { file, spawner, remembered: Mutex::new(remembered), inner: Mutex::new(Inner::default()) })
+        Arc::new(Self { file, spawner, remembered: Mutex::new(remembered), inner: Mutex::new(Inner::default()), restart: (RESTART_MIN_UPTIME, RESTART_DELAY) })
     }
 
     /// The offices with a window open now, sorted.
@@ -115,19 +141,47 @@ impl RemoteWindows {
             *g.open.entry(host_id.to_owned()).or_insert(0) += 1;
             self.persist(&g);
         }
-        let this = self.clone();
-        let id = host_id.to_owned();
-        let ended: Box<dyn FnOnce() + Send> = Box::new(move || this.ended(&id));
-        if let Err(e) = self.spawner.spawn(host_id, ended) {
+        if let Err(e) = self.start(host_id) {
             self.ended_inner(host_id, true);
             return Err(e);
         }
         Ok(())
     }
 
-    /// A window's process ended. While the app runs that is the person closing it; once the app is
-    /// quitting it is not.
-    fn ended(&self, host_id: &str) {
+    /// Starts the window's process through the spawner; its end comes back to [`Self::ended`] with
+    /// how long it ran.
+    fn start(self: &Arc<Self>, host_id: &str) -> Result<(), String> {
+        let this = self.clone();
+        let id = host_id.to_owned();
+        let started = Instant::now();
+        let ended: Box<dyn FnOnce(WindowEnd) + Send> = Box::new(move |end| this.ended(&id, end, started.elapsed()));
+        self.spawner.spawn(host_id, ended)
+    }
+
+    /// A window's process ended after running for `ran`. Closed while the app runs, that is the
+    /// person closing it; once the app is quitting it is not. Crashed, it is started again (see the
+    /// module's doc). Runs on the spawner's thread, so the wait before the restart holds nothing else.
+    fn ended(self: &Arc<Self>, host_id: &str, end: WindowEnd, ran: Duration) {
+        let (min_uptime, delay) = self.restart;
+        if end == WindowEnd::Crashed {
+            if ran < min_uptime {
+                log::warn!("remote windows: the window onto {host_id} crashed {}s after it started; not starting it again", ran.as_secs());
+            } else {
+                if !delay.is_zero() {
+                    std::thread::sleep(delay);
+                }
+                if lock(&self.inner).quitting {
+                    // The app is going too (maybe the same crash): the next start reopens it.
+                    return;
+                }
+                log::warn!("remote windows: the window onto {host_id} crashed; starting it again");
+                match self.start(host_id) {
+                    // The office's count stays: the new window takes the crashed one's place.
+                    Ok(()) => return,
+                    Err(e) => log::warn!("remote windows: the window onto {host_id} could not start again: {e}"),
+                }
+            }
+        }
         self.ended_inner(host_id, false);
     }
 
@@ -205,16 +259,19 @@ impl RemoteWindows {
 mod tests {
     use super::*;
 
+    /// A window's end, as the spawner is handed it.
+    type Ended = Box<dyn FnOnce(WindowEnd) + Send>;
+
     /// Records what it was asked to start; the test ends a window by calling its `ended`.
     #[derive(Default)]
     struct Fake {
         started: Mutex<Vec<String>>,
-        ended: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
+        ended: Mutex<Vec<Ended>>,
         fail: Mutex<bool>,
     }
 
     impl WindowSpawner for Fake {
-        fn spawn(&self, id: &str, ended: Box<dyn FnOnce() + Send>) -> Result<(), String> {
+        fn spawn(&self, id: &str, ended: Box<dyn FnOnce(WindowEnd) + Send>) -> Result<(), String> {
             if *self.fail.lock().unwrap() {
                 return Err("no".into());
             }
@@ -231,8 +288,65 @@ mod tests {
         /// The window opened `n`th (from 0) ends.
         fn end(&self, n: usize) {
             let f = self.ended.lock().unwrap().remove(n);
-            f();
+            f(WindowEnd::Closed);
         }
+        /// The window opened `n`th (from 0) crashes.
+        fn crash(&self, n: usize) {
+            let f = self.ended.lock().unwrap().remove(n);
+            f(WindowEnd::Crashed);
+        }
+    }
+
+    /// As [`rig`], with the restart's minimum uptime `min_uptime` and no delay.
+    fn rig_restart(min_uptime: Duration) -> (tempfile::TempDir, PathBuf, Arc<Fake>, Arc<RemoteWindows>) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(FILE);
+        let fake = Arc::new(Fake::default());
+        let mut rw = RemoteWindows::new(Some(file.clone()), fake.clone());
+        Arc::get_mut(&mut rw).unwrap().restart = (min_uptime, Duration::ZERO);
+        (dir, file, fake, rw)
+    }
+
+    #[test]
+    fn a_window_that_crashes_after_a_while_is_started_again_and_stays_remembered() {
+        let (_d, file, fake, rw) = rig_restart(Duration::ZERO);
+        rw.open("a1").unwrap();
+        fake.crash(0);
+        assert_eq!(fake.started(), ["a1", "a1"], "started again");
+        assert_eq!(on_disk(&file), ["a1"]);
+        // The new window is the office's one window: closing it forgets the office.
+        fake.end(0);
+        assert!(on_disk(&file).is_empty());
+    }
+
+    #[test]
+    fn a_window_that_crashes_soon_after_its_start_is_not_started_again() {
+        let (_d, file, fake, rw) = rig_restart(Duration::from_secs(3600));
+        rw.open("a1").unwrap();
+        fake.crash(0);
+        assert_eq!(fake.started(), ["a1"]);
+        assert!(on_disk(&file).is_empty());
+    }
+
+    #[test]
+    fn a_crash_while_the_app_quits_is_not_restarted_and_the_next_start_reopens_it() {
+        let (_d, file, fake, rw) = rig_restart(Duration::ZERO);
+        rw.open("a1").unwrap();
+        rw.begin_quit();
+        fake.crash(0);
+        assert_eq!(fake.started(), ["a1"]);
+        assert_eq!(on_disk(&file), ["a1"]);
+    }
+
+    #[test]
+    fn a_window_that_cannot_start_again_after_a_crash_is_forgotten() {
+        let (_d, file, fake, rw) = rig_restart(Duration::ZERO);
+        rw.open("a1").unwrap();
+        *fake.fail.lock().unwrap() = true;
+        fake.crash(0);
+        assert_eq!(fake.started(), ["a1"]);
+        assert!(on_disk(&file).is_empty());
+        assert!(rw.open_ids().is_empty());
     }
 
     fn rig(initial: Option<&str>) -> (tempfile::TempDir, PathBuf, Arc<Fake>, Arc<RemoteWindows>) {
