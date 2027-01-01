@@ -14,7 +14,7 @@ use common::*;
 use csm_engine::{Caller, ToolError};
 use csm_remote::{LinkState, RemoteBackend};
 use csm_term::GridSize;
-use csm_ui::terminal::SourceState;
+use csm_ui::terminal::{SourceState, TerminalSource};
 
 use csm_ui::backend::{Backend as UiBackend, ToolPort};
 
@@ -620,8 +620,25 @@ fn a_burst_of_output_is_coalesced_into_few_wakes() {
     assert!(wakes <= elapsed / 16 + 2, "{wakes} wakes in {elapsed} ms");
 }
 
+/// The first copy offer that puts something on the laptop's clipboard: its notices.
+fn wait_copy(b: &mut RemoteBackend, what: &str) -> Vec<csm_ui::backend::Notice> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let (_, events) = b.poll();
+        for e in events.iter().filter(|e| matches!(e, csm_engine::Event::ClipboardOffered { .. })) {
+            let n = b.on_event(e);
+            if !n.is_empty() {
+                return n;
+            }
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// A program in an office session copies (OSC 52, as Claude Code does on a selection or Ctrl+C):
-/// the text lands on the laptop's clipboard, where the person is, and only from the pane in use.
+/// the text lands on the laptop's clipboard, where the person is, and only from the pane in use,
+/// and only just after the person's input to it.
 #[test]
 fn a_copy_by_a_remote_program_reaches_the_laptops_clipboard_from_the_pane_in_use() {
     use csm_ui::backend::Notice;
@@ -632,11 +649,22 @@ fn a_copy_by_a_remote_program_reaches_the_laptops_clipboard_from_the_pane_in_use
     b.show_panes(std::slice::from_ref(&id), Some(&id));
     settle(&mut b, "the pane's screen", |b| b.terminal(&id).is_some_and(|t| matches!(t.state(), SourceState::Running)));
 
+    // No input to the pane before it (as with output replayed when a pane is shown again): this
+    // copy does not count.
+    pty.emit(b"\x1b]52;c;bm90IGFza2VkIGZvcg==\x07");
+    // The person types (or selects with the mouse), and the program copies.
+    b.terminal(&id).unwrap().write(b"y");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !pty.written().contains(&b'y') {
+        assert!(Instant::now() < deadline, "the key did not reach the office");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     pty.emit(b"\x1b]52;c;Y29waWVkIG9uIHRoZSBvZmZpY2U=\x07");
-    let offered = wait_event(&mut b, "the copy", |e| matches!(e, csm_engine::Event::ClipboardOffered { .. }).then(|| e.clone()));
-    let notices = b.on_event(&offered);
-    assert!(notices.iter().any(|n| matches!(n, Notice::Clipboard(t) if t == "copied on the office")), "{notices:?}");
+    let notices = wait_copy(&mut b, "the copy");
+    assert!(notices.iter().any(|n| matches!(n, Notice::Clipboard(t) if t == "copied on the office")), "only the asked-for copy: {notices:?}");
     assert!(notices.iter().any(|n| matches!(n, Notice::Toast(t) if t.starts_with("Copied to the clipboard by"))), "{notices:?}");
+    // The office's own toast for a copy speaks of its clipboard: this window does not show it.
+    assert!(b.on_event(&csm_engine::Event::Toast { message: csm_engine::copy_toast("x") }).is_empty());
 
     // Shown but not the pane in use: its copy does not touch the clipboard.
     b.show_panes(std::slice::from_ref(&id), None);

@@ -97,20 +97,26 @@ pub enum Up {
     /// One wake is pending at a time, so a fast office cannot queue copies of its state.
     Snapshot,
     Event(WireEvent),
-    /// A remote pane's program copied this text (OSC 52). The window decides whether it may.
-    Clipboard { session: String, text: String },
+    /// A remote pane's program copied text (OSC 52): take it from [`Latest::take_copy`]. The window
+    /// decides whether it may reach the clipboard.
+    Clipboard,
     Reply { key: u64, outcome: Outcome },
     /// An upload's progress, or how it ended.
     Upload(UploadEvent),
 }
 
 /// The newest mirrored snapshot, waiting for the window. Only the latest is kept: a chatty office
-/// costs the laptop one copy, however many deltas it sends while the window is busy.
+/// costs the laptop one copy, however many deltas it sends while the window is busy. The same goes
+/// for a remote program's copy (OSC 52, up to 1 MiB each): only the newest waits, so a program that
+/// copies in a loop cannot fill the laptop's memory or hold up the link.
 #[derive(Default)]
 pub struct Latest {
     slot: Mutex<Option<Box<WireSnapshot>>>,
     /// A wake is in the window's queue and has not been handled yet.
     awake: AtomicBool,
+    /// The newest copy, `(session, text)`, and whether its wake is in the window's queue.
+    copy: Mutex<Option<(String, String)>>,
+    copy_awake: AtomicBool,
 }
 
 impl Latest {
@@ -118,6 +124,18 @@ impl Latest {
     fn put(&self, snap: Box<WireSnapshot>) -> bool {
         *self.slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(snap);
         !self.awake.swap(true, Ordering::AcqRel)
+    }
+
+    /// Replaces the waiting copy. `true` when the window must be woken (none was pending).
+    fn put_copy(&self, session: String, text: String) -> bool {
+        *self.copy.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((session, text));
+        !self.copy_awake.swap(true, Ordering::AcqRel)
+    }
+
+    /// The waiting copy, if any. Called by the window when it handles [`Up::Clipboard`].
+    pub fn take_copy(&self) -> Option<(String, String)> {
+        self.copy_awake.store(false, Ordering::Release);
+        self.copy.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
     }
 
     /// The waiting snapshot, if any. Called by the window when it handles [`Up::Snapshot`].
@@ -315,7 +333,17 @@ struct Stream {
     term: Arc<Mutex<Terminal>>,
     mode: Arc<AtomicU32>,
     state: Arc<AtomicU8>,
+    /// When this laptop last sent the pane input (a key, a paste, a mouse event). A program's copy
+    /// counts only shortly after ([`COPY_AFTER_INPUT`]).
+    input_at: Option<Instant>,
 }
+
+/// How long after the person's last input to a pane a copy by its program (OSC 52) still counts.
+/// A copy is what a key or a mouse selection just asked for (Claude Code copies on Ctrl+C and on a
+/// selection). Output replayed when a hidden pane is shown again or the link comes back has no
+/// input before it, so a copy made meanwhile does not overwrite what the person copied since; nor
+/// does a program that writes the clipboard on its own.
+pub(crate) const COPY_AFTER_INPUT: Duration = Duration::from_secs(5);
 
 /// How a live connection ended.
 enum End {
@@ -543,7 +571,7 @@ impl Worker {
                     // The last screen this laptop had, veiled until the link is back.
                     let _ = state.compare_exchange(RUNNING, STALE, Ordering::AcqRel, Ordering::Acquire);
                 }
-                self.streams.insert(stream, Stream { session, follower, term, mode, state });
+                self.streams.insert(stream, Stream { session, follower, term, mode, state, input_at: None });
             }
             Cmd::Unsubscribe { stream } => self.park(stream),
             Cmd::Resize { .. } | Cmd::Input { .. } => {}
@@ -642,7 +670,7 @@ impl Worker {
                 if conn.subscribe(stream, &session, follower.resume_point()).is_err() {
                     return Some(End::Lost { bye: None, why: "the connection closed".into() });
                 }
-                self.streams.insert(stream, Stream { session, follower, term, mode, state });
+                self.streams.insert(stream, Stream { session, follower, term, mode, state, input_at: None });
             }
             Cmd::Unsubscribe { stream } => {
                 self.park(stream);
@@ -654,7 +682,12 @@ impl Worker {
                 }
             }
             Cmd::Input { stream, input } => {
-                if self.streams.contains_key(&stream) {
+                if let Some(s) = self.streams.get_mut(&stream) {
+                    // The person's own input; a focus report is sent when a pane is shown or focused,
+                    // just as its missed output is replayed, so it does not count.
+                    if !matches!(input, Input::Focus(_)) {
+                        s.input_at = Some(Instant::now());
+                    }
                     let _ = conn.input(stream, input);
                 }
             }
@@ -814,8 +847,14 @@ impl Worker {
                 s.mode.store(t.mode().bits(), Ordering::Release);
                 drop(t);
                 if let Some(text) = copied {
-                    let session = s.session.clone();
-                    self.send(Up::Clipboard { session, text });
+                    if s.input_at.is_some_and(|t| t.elapsed() <= COPY_AFTER_INPUT) {
+                        let session = s.session.clone();
+                        if self.latest.put_copy(session, text) {
+                            self.send(Up::Clipboard);
+                        }
+                    } else {
+                        log::debug!("remote terminal {stream}: OSC 52 copy ignored (no input to the pane just before)");
+                    }
                 }
             }
             Ok(TermUpdate::Resized { cols, rows }) => {
@@ -1101,7 +1140,19 @@ mod tests {
             term: Arc::new(Mutex::new(new_terminal(cols, rows))),
             mode: Arc::new(AtomicU32::new(0)),
             state: Arc::new(AtomicU8::new(RUNNING)),
+            input_at: None,
         }
+    }
+
+    /// A program that copies in a loop leaves one copy waiting, the newest, and one wake.
+    #[test]
+    fn only_the_newest_copy_waits_and_it_wakes_the_window_once() {
+        let l = Latest::default();
+        assert!(l.put_copy("a".into(), "1".into()));
+        assert!(!l.put_copy("a".into(), "2".into()), "a wake is already in the queue");
+        assert_eq!(l.take_copy(), Some(("a".into(), "2".into())));
+        assert_eq!(l.take_copy(), None);
+        assert!(l.put_copy("b".into(), "3".into()), "taken: the next copy wakes the window again");
     }
 
     /// Parked emulators count toward the cap (a resumed stream takes no attach to be checked at):

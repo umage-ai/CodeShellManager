@@ -287,10 +287,12 @@ impl RemoteBackend {
     /// working in does not get to swap what they paste), only with the setting on, and the person
     /// is told which session did it.
     fn take_copy(&mut self, session: &str) -> Vec<Notice> {
-        let Some((from, text)) = self.clipboard.take() else { return Vec::new() };
-        if from != session {
+        // The office's own offer for the same copy (it arrives too) finds the slot empty or
+        // another session's copy, which it leaves for that session's offer.
+        if self.clipboard.as_ref().is_none_or(|(from, _)| from != session) {
             return Vec::new();
         }
+        let Some((_, text)) = self.clipboard.take() else { return Vec::new() };
         if !self.allow_clipboard {
             log::debug!("remote session {session}: OSC 52 copy ignored (turned off in settings)");
             return Vec::new();
@@ -300,7 +302,7 @@ impl RemoteBackend {
             return Vec::new();
         }
         let name: String = self.model.session(session).map(|s| s.name.chars().filter(|c| !c.is_control()).take(40).collect()).unwrap_or_default();
-        vec![Notice::Clipboard(text), Notice::Toast(format!("Copied to the clipboard by {name}"))]
+        vec![Notice::Clipboard(text), Notice::Toast(csm_engine::copy_toast(&name))]
     }
 
     /// A fresh drop id for this window.
@@ -416,7 +418,8 @@ impl RemoteBackend {
                 self.dirty = true;
             }
             Up::Event(e) => events.extend(map::event(&e)),
-            Up::Clipboard { session, text } => {
+            Up::Clipboard => {
+                let Some((session, text)) = self.latest.take_copy() else { return };
                 events.push(Event::ClipboardOffered { session_id: session.clone() });
                 self.clipboard = Some((session, text));
             }
@@ -632,6 +635,9 @@ impl Backend for RemoteBackend {
     /// followed; the host's quit ends only the host, never this window (see the module docs).
     fn on_event(&mut self, event: &Event) -> Vec<Notice> {
         match event {
+            // The office's toast for a program's copy speaks of the office's clipboard: this window
+            // says its own when the copy reaches this laptop (`take_copy`), and nothing when not.
+            Event::Toast { message } if csm_engine::is_copy_toast(message) => Vec::new(),
             Event::Toast { message } => vec![Notice::Toast(message.clone())],
             Event::FocusRequested { session_id } => vec![Notice::Focus(session_id.clone())],
             Event::ClipboardOffered { session_id } => self.take_copy(session_id),

@@ -1294,7 +1294,7 @@ pub(crate) fn apply_term_events(ctx: &mut Ctx<'_>, id: &str, instance: u64, even
                         .get(i)
                         .map(|s| s.name.chars().filter(|c| !c.is_control()).take(40).collect::<String>())
                         .unwrap_or_default();
-                    ctx.events.emit(Event::Toast { message: format!("Copied to the clipboard by {name}") });
+                    ctx.events.emit(Event::Toast { message: copy_toast(&name) });
                 }
             }
             _ => {}
@@ -2003,6 +2003,20 @@ fn mcp_offer_dir(state: &State) -> Option<std::path::PathBuf> {
         Some(d) if state.options.saves() => Some(d.join("mcp")),
         _ => dirs::runtime_dir().or_else(dirs::data_local_dir).map(|d| d.join(format!("{}-mcp", crate::persist::APP_DIR))),
     }
+}
+
+/// The start of the toast a program's copy (OSC 52) shows.
+const COPY_TOAST: &str = "Copied to the clipboard by ";
+
+/// The toast for a copy by the program in session `name`.
+pub fn copy_toast(name: &str) -> String {
+    format!("{COPY_TOAST}{name}")
+}
+
+/// Whether `message` is that toast. A remote window drops the office's (it speaks of the office's
+/// clipboard) and says its own when the copy reaches the laptop.
+pub fn is_copy_toast(message: &str) -> bool {
+    message.starts_with(COPY_TOAST)
 }
 
 #[cfg(test)]
