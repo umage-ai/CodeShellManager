@@ -22,7 +22,8 @@ Release notes for 0.x (the WPF app, up to 0.11) are on the
 - **Sessions in a worktree stay under their main checkout's session.** Now and then a worktree
   session moved out from under the session in the repository's main folder to a separate
   *repo (1)* heading, and came back a minute or two later. That happened when one git check timed out or
-  found git busy. CSM now keeps what it knew through such a failure, and looks again sooner.
+  found git busy. CSM now keeps what it knew through such a failure, and drops it only after
+  three failed checks in a row.
 
 ## 2.0.1 (2026-12-18)
 

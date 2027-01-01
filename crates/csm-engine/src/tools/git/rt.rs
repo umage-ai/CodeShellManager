@@ -28,9 +28,9 @@ pub(crate) const BACKGROUND_POLL: Duration = Duration::from_secs(120);
 pub(crate) const WSL_POLL: Duration = Duration::from_secs(30);
 /// Probes started at once (a 50-session restore must not spawn 50 gits in one tick).
 const MAX_PROBES: usize = 4;
-/// "Never again" for a cached WSL "not a repo" (until the folder changes).
 /// Failed status reads in a row before a session's repo is taken to be gone.
 const LOST_AFTER: u8 = 3;
+/// "Never again" for a cached WSL "not a repo" (until the folder changes).
 const NEVER: Duration = Duration::from_secs(60 * 60 * 24 * 365);
 
 /// The engine's git runtime (in `Runtime::git`).
@@ -110,6 +110,19 @@ impl SessionGit {
             changed = true;
         }
         changed
+    }
+
+    /// When the next probe is due, after one that just landed.
+    fn next_due_after(&self, status_ok: bool, wsl: bool, focused: bool, now: Instant) -> Instant {
+        if self.again {
+            now
+        } else if !status_ok && wsl && self.repo_root.is_none() {
+            // A WSL folder that is not a repo (git there is slow to ask). One that was a repo is
+            // asked again at the usual pace until it has failed [`LOST_AFTER`] times.
+            now + NEVER
+        } else {
+            now + interval(wsl, focused)
+        }
     }
 
     pub(crate) fn busy_key(&self) -> String {
@@ -248,13 +261,7 @@ fn apply_probe(ctx: &mut Ctx<'_>, id: &str, folder: &str, status: Option<GitRepo
     let wsl = run::is_wsl_folder(folder);
     let found_root = loc.as_ref().and_then(|l| l.root.clone());
     let mut changed = e.take_probe(status.is_some(), loc);
-    e.next_due = if e.again {
-        now
-    } else if status.is_none() && wsl {
-        now + NEVER
-    } else {
-        now + interval(wsl, focused)
-    };
+    e.next_due = e.next_due_after(status.is_some(), wsl, focused, now);
     e.again = false;
     if e.status != status {
         e.status = status;
@@ -355,17 +362,6 @@ pub(crate) struct GitFields {
 /// What the snapshot shows: the OSC 9001 push when there was one (it wins: the poll would show
 /// the local folder's state over a remote one), else the poll's status.
 pub(crate) fn view_fields(state: &State, s: &ShellSession) -> GitFields {
-    let mut g = polled_fields(state, s);
-    // The poll has none yet (just started, its lookup ran out of time) or none at all (the shell
-    // reports its own branch): the root remembered with the session, so a worktree session still
-    // finds its main checkout's row in the sidebar.
-    if g.repo_root.is_none() && !s.repo_root.is_empty() {
-        g.repo_root = Some(s.repo_root.clone());
-    }
-    g
-}
-
-fn polled_fields(state: &State, s: &ShellSession) -> GitFields {
     let rt = state.rt.sessions.get(&s.id);
     if let Some(rt) = rt.filter(|r| r.git_osc) {
         return GitFields { branch: rt.git_branch.clone(), dirty: rt.git_dirty, ..GitFields::default() };
@@ -448,6 +444,22 @@ mod tests {
         assert!(!e.take_probe(false, None), "a folder that is not a repo changes nothing more");
     }
 
+    /// A WSL repo whose status read failed once is asked again at the WSL pace, not never; a WSL
+    /// folder that is no repo (or no longer one) is not asked again.
+    #[test]
+    fn a_wsl_repo_is_asked_again_after_a_failed_read() {
+        let now = Instant::now();
+        let mut e = SessionGit::new(r"\\wsl$\Ubuntu\src\repo", now);
+        assert_eq!(e.next_due_after(false, true, false, now), now + NEVER, "never a repo");
+        e.take_probe(true, found(Some("/src/repo"), None));
+        e.take_probe(false, None);
+        assert_eq!(e.next_due_after(false, true, false, now), now + interval(true, false));
+        for _ in 1..LOST_AFTER {
+            e.take_probe(false, None);
+        }
+        assert_eq!(e.next_due_after(false, true, false, now), now + NEVER, "gone after LOST_AFTER failures");
+    }
+
     /// A lookup that found no root (it ran out of time) is not taken as done: the next probe
     /// looks again, and what was known stays meanwhile.
     #[test]
@@ -458,16 +470,5 @@ mod tests {
         assert!(e.take_probe(true, found(Some("C:/src/repo"), None)));
         assert!(e.located);
         assert_eq!(e.repo_root.as_deref(), Some("C:/src/repo"));
-    }
-
-    /// The poll has no root for a session yet (just started, or the shell reports its own branch):
-    /// the one remembered with the session is shown, so the sidebar can still nest its worktrees.
-    #[test]
-    fn the_view_falls_back_to_the_root_remembered_with_the_session() {
-        let state = State::default();
-        let s = ShellSession { id: "m".into(), repo_root: "C:/src/repo".into(), ..Default::default() };
-        assert_eq!(view_fields(&state, &s).repo_root.as_deref(), Some("C:/src/repo"));
-        let none = ShellSession { id: "n".into(), ..Default::default() };
-        assert_eq!(view_fields(&state, &none).repo_root, None);
     }
 }
