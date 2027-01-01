@@ -173,6 +173,14 @@ pub struct ShellSession {
     /// written only when set.
     #[serde(default, deserialize_with = "nd", skip_serializing_if = "String::is_empty")]
     pub repo_root: String,
+
+    /// Whether `working_folder` is a linked worktree, as git said with [`Self::repo_root`]: the
+    /// name git gave (`worktree of …`) when it is, empty when it is the main checkout, absent when
+    /// not known (saved before this was kept). Lets the sidebar nest a worktree session under its
+    /// main checkout's session while one is asleep or not yet asked. Not in the WPF format; written
+    /// only when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_of: Option<String>,
 }
 
 impl Default for ShellSession {
@@ -221,6 +229,7 @@ impl Default for ShellSession {
             remote_control_was_on: false,
             remote_control_seeded: false,
             repo_root: String::new(),
+            worktree_of: None,
             resume_rerun: false,
             owner_addon: String::new(),
         }

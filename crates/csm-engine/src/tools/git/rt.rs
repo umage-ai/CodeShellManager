@@ -80,8 +80,8 @@ impl SessionGit {
 
     /// Takes what a probe found: the status worked or not, and the repo's place when it was looked
     /// up. True when the root or "worktree of" changed. A failed read is often not a folder that
-    /// stopped being a repo: a git lock held by another git, or a read that ran out of time on a
-    /// busy repo. What was found stays until [`LOST_AFTER`] reads in a row have failed, so a
+    /// stopped being a repo: a read that ran out of time on a busy machine, or a folder not ready
+    /// yet (a drive after a wake). What was found stays until [`LOST_AFTER`] reads in a row have failed, so a
     /// worktree session does not leave its main checkout's row in the sidebar for a poll or two.
     /// A lookup that found no root (it ran out of time) is tried again on the next probe.
     fn take_probe(&mut self, status_ok: bool, loc: Option<Located>) -> bool {
@@ -259,20 +259,31 @@ fn apply_probe(ctx: &mut Ctx<'_>, id: &str, folder: &str, status: Option<GitRepo
     }
     e.inflight = false;
     let wsl = run::is_wsl_folder(folder);
-    let found_root = loc.as_ref().and_then(|l| l.root.clone());
-    let mut changed = e.take_probe(status.is_some(), loc);
-    e.next_due = e.next_due_after(status.is_some(), wsl, focused, now);
+    let found = loc.as_ref().and_then(|l| l.root.clone().map(|r| (r, l.worktree_of.clone().unwrap_or_default())));
+    let status_ok = status.is_some();
+    let mut changed = e.take_probe(status_ok, loc);
+    e.next_due = e.next_due_after(status_ok, wsl, focused, now);
     e.again = false;
-    if e.status != status {
+    // A failed read keeps the last status on the row (branch, changes) while the repo is still
+    // taken to be there; it goes with the repo after [`LOST_AFTER`] failures.
+    let keep_last = !status_ok && e.repo_root.is_some();
+    if !keep_last && e.status != status {
         e.status = status;
         changed = true;
     }
-    // Remembered with the session: its accent is the repository's, asleep too. A probe that finds
-    // none (git failed, the folder is away for a moment) leaves what was known.
-    if let Some(root) = found_root
-        && let Some(s) = ctx.state.app.sessions.iter_mut().find(|s| s.id == id && s.working_folder == folder && s.repo_root != root)
+    // Remembered with the session: its accent is the repository's, and the sidebar nests it by
+    // these, asleep too (`nest_fields`). A probe that finds none (git failed, the folder is away
+    // for a moment) leaves what was known.
+    if let Some((root, worktree_of)) = found
+        && let Some(s) = ctx
+            .state
+            .app
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == id && s.working_folder == folder && (s.repo_root != root || s.worktree_of.as_ref() != Some(&worktree_of)))
     {
         s.repo_root = root;
+        s.worktree_of = Some(worktree_of);
         changed = true;
         ctx.state.persist();
     }
@@ -357,6 +368,21 @@ pub(crate) struct GitFields {
     pub repo_root: Option<String>,
     pub summary: Option<String>,
     pub busy: bool,
+}
+
+/// What the sidebar nests a session by (`repo_root`, `worktree_of`): the poll's when it has a
+/// root; else what was remembered with the session (asleep, just started or restarted, or a shell
+/// that reports its own branch), when both were. A session saved with a root but no "worktree of"
+/// (before that was kept) gives nothing: taken for a main checkout, a worktree session would take
+/// the others under it. Pure.
+pub(crate) fn nest_fields(s: &ShellSession, g: &GitFields) -> (Option<String>, Option<String>) {
+    if g.repo_root.is_some() {
+        return (g.repo_root.clone(), g.worktree_of.clone());
+    }
+    match &s.worktree_of {
+        Some(w) if !s.repo_root.is_empty() => (Some(s.repo_root.clone()), Some(w.clone()).filter(|w| !w.is_empty())),
+        _ => (None, None),
+    }
 }
 
 /// What the snapshot shows: the OSC 9001 push when there was one (it wins: the poll would show
@@ -458,6 +484,21 @@ mod tests {
             e.take_probe(false, None);
         }
         assert_eq!(e.next_due_after(false, true, false, now), now + NEVER, "gone after LOST_AFTER failures");
+    }
+
+    /// Asleep, just restarted, or before git was asked: the sidebar nests the session by what was
+    /// remembered with it, and only when it is known whether it is a worktree.
+    #[test]
+    fn nesting_falls_back_to_what_was_remembered_only_when_it_is_complete() {
+        let none = GitFields::default();
+        let main = ShellSession { repo_root: "C:/src/repo".into(), worktree_of: Some(String::new()), ..Default::default() };
+        assert_eq!(nest_fields(&main, &none), (Some("C:/src/repo".into()), None));
+        let wt = ShellSession { repo_root: "C:/src/repo".into(), worktree_of: Some("repo".into()), ..Default::default() };
+        assert_eq!(nest_fields(&wt, &none), (Some("C:/src/repo".into()), Some("repo".into())));
+        let old = ShellSession { repo_root: "C:/src/repo".into(), worktree_of: None, ..Default::default() };
+        assert_eq!(nest_fields(&old, &none), (None, None), "saved before worktree_of was kept");
+        let live = GitFields { repo_root: Some("D:/other".into()), ..GitFields::default() };
+        assert_eq!(nest_fields(&wt, &live), (Some("D:/other".into()), None), "the poll wins");
     }
 
     /// A lookup that found no root (it ran out of time) is not taken as done: the next probe

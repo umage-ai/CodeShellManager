@@ -24,7 +24,7 @@ use csm_services::git::{self as g, WorktreeInfo, run, worktrees};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-pub(crate) use rt::{GitRt, tick, view_fields};
+pub(crate) use rt::{GitRt, nest_fields, tick, view_fields};
 
 use super::find;
 use crate::engine::{Ctx, ParkedReply, Reply};

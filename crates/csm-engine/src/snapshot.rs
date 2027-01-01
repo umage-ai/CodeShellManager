@@ -307,6 +307,8 @@ pub(crate) fn session_view(state: &State, s: &csm_core::models::ShellSession) ->
     let name = if s.name.trim().is_empty() { s.default_display_name() } else { s.name.clone() };
     let git = crate::tools::git::view_fields(state, s);
     let project = csm_core::tasks::project_key(git.repo_root.as_deref(), &s.group_id);
+    // The sidebar's nesting may use what was remembered with the session; the project stays the live one.
+    let nested = crate::tools::git::nest_fields(s, &git);
     SessionView {
         id: s.id.clone(),
         name,
@@ -341,8 +343,8 @@ pub(crate) fn session_view(state: &State, s: &csm_core::models::ShellSession) ->
         git_behind: git.behind,
         git_changes: git.changes,
         git_summary: git.summary,
-        worktree_of: git.worktree_of,
-        repo_root: git.repo_root,
+        worktree_of: nested.1,
+        repo_root: nested.0,
         git_busy: git.busy,
         title: rt.and_then(|r| r.title.clone()).filter(|t| !t.is_empty()),
         is_claude: crate::launch::is_claude_command(&s.command),
