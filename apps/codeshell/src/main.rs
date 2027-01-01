@@ -609,7 +609,9 @@ impl csm_engine::WindowSpawner for ProcessSpawner {
             .name("csm-remote-spawn".into())
             .spawn(move || {
                 let notify = thread_end.clone();
-                let reaped = Box::new(move |status: Option<std::process::ExitStatus>| notify(window_end(status.and_then(|s| s.code()))));
+                let reaped = Box::new(move |status: Option<std::process::ExitStatus>| {
+                    notify(status.map_or(csm_engine::WindowEnd::Closed, |s| window_end(s.code(), exit_signal(&s))));
+                });
                 if let Err(e) = csm_engine::proc::spawn_detached_notify(&exe, &argv, None, reaped) {
                     log::warn!("remote window: could not start it: {e}");
                     thread_end(csm_engine::WindowEnd::Closed);
@@ -620,16 +622,31 @@ impl csm_engine::WindowSpawner for ProcessSpawner {
     }
 }
 
-/// How a remote window's process ended, from its exit code. A panic that leaves `main` exits with
-/// 101 (Rust's code for it), and an abort or a fault with a Windows NTSTATUS error (negative as an
-/// `i32`): crashed. Anything else is the window ending on its own terms: 0 for a close or a
-/// disconnect, 1 when it gave up (no key, an office not paired), no code for a Unix signal or a
-/// status that could not be read. Pure.
-fn window_end(code: Option<i32>) -> csm_engine::WindowEnd {
-    match code {
-        Some(c) if c == 101 || c < 0 => csm_engine::WindowEnd::Crashed,
+/// How a remote window's process ended, from its exit code or (Unix) the signal that ended it. A
+/// panic exits with 101 (Rust's code for it, and the window's own on a caught one), an abort or a
+/// fault with a Windows NTSTATUS error (negative as an `i32`) or SIGILL, SIGABRT or SIGSEGV: crashed.
+/// [`csm_engine::remote_windows::EXIT_ALREADY_OPEN`]: it found a window onto its office open.
+/// Anything else is the window ending on its own terms: 0 for a close or a disconnect, 1 when it
+/// gave up (no key, an office not paired) or was ended from Task Manager, SIGTERM or SIGKILL. Pure.
+fn window_end(code: Option<i32>, signal: Option<i32>) -> csm_engine::WindowEnd {
+    match (code, signal) {
+        (Some(c), _) if c == 101 || c < 0 => csm_engine::WindowEnd::Crashed,
+        (Some(csm_engine::remote_windows::EXIT_ALREADY_OPEN), _) => csm_engine::WindowEnd::AlreadyOpen,
+        (None, Some(4 | 6 | 11)) => csm_engine::WindowEnd::Crashed,
         _ => csm_engine::WindowEnd::Closed,
     }
+}
+
+/// The signal that ended a process (Unix); none elsewhere.
+#[cfg(unix)]
+fn exit_signal(s: &std::process::ExitStatus) -> Option<i32> {
+    use std::os::unix::process::ExitStatusExt;
+    s.signal()
+}
+
+#[cfg(not(unix))]
+fn exit_signal(_: &std::process::ExitStatus) -> Option<i32> {
+    None
 }
 
 /// Whether this run reopens the remote windows the last one left open: only the real app. Not
@@ -674,7 +691,8 @@ fn run_remote_window(args: &Args, host_id: String, fonts: FontSet) {
             // The person asked for this office again: bring its window forward instead.
             let raised = csm_remote::raise::ask(&client_dir, &host_id);
             log::info!("remote window: a window onto {host_id} is already open; not opening a second (asked it to come forward: {raised})");
-            return;
+            // A code of its own: the laptop's app does not take this end for the person closing it.
+            std::process::exit(csm_engine::remote_windows::EXIT_ALREADY_OPEN);
         }
         csm_remote::connect::WindowClaim::Unavailable => None,
     };
@@ -763,7 +781,17 @@ fn run_remote_window(args: &Args, host_id: String, fonts: FontSet) {
     );
     let mut handler = WithMonitors { inner: app, monitors, read_at: None, on_exit: None };
     let mut event_loop = event_loop;
-    if let Err(e) = event_loop.run_app_on_demand(&mut handler) {
+    // A panic in the window (the panic hook has written its crash report; the usual one is a reset
+    // graphics device, #248) ends the process at once with a panic's code, and the laptop's app
+    // starts the window again (`csm_engine::remote_windows`). The window and its graphics state are
+    // not dropped: their device is gone, and a drop that hangs would keep the office's window lock.
+    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| event_loop.run_app_on_demand(&mut handler)));
+    let Ok(run) = run else {
+        std::mem::forget(handler);
+        std::mem::forget(event_loop);
+        std::process::exit(101);
+    };
+    if let Err(e) = run {
         eprintln!("event loop: {e}");
         std::process::exit(1);
     }
@@ -792,6 +820,9 @@ fn start_failed(e: impl std::fmt::Display) -> ! {
     eprintln!("could not start the engine: {e}");
     std::process::exit(1);
 }
+
+/// The remote windows of this run, for the crash path (`main`): it marks them as quitting first.
+static CRASH_QUIT: OnceLock<Arc<csm_engine::RemoteWindows>> = OnceLock::new();
 
 /// The most the shutdown after a crash may take (the engine's own budget is 15 s) before the
 /// process ends without it.
@@ -1006,6 +1037,7 @@ fn main() {
         // again. Not for `--clean`, which keeps and reads nothing there.
         let windows_file = save_path.as_deref().and_then(std::path::Path::parent).filter(|_| !args.clean).map(|d| d.join("peer-client").join(csm_engine::remote_windows::FILE));
         let remote_windows = csm_engine::RemoteWindows::new(windows_file, Arc::new(ProcessSpawner { config_dir: args.config_dir.clone() }));
+        let _ = CRASH_QUIT.set(remote_windows.clone());
         let remote_window_launcher: csm_engine::RemoteWindowLauncher = {
             let windows = remote_windows.clone();
             Arc::new(move |host_id: &str| windows.open(host_id))
@@ -1230,6 +1262,11 @@ fn main() {
         Ok(r) => r,
         Err(_) => {
             crashed.store(true, Ordering::Relaxed);
+            // First: a remote window hit by the same crash is not started again by this dying copy
+            // (the relaunch reopens it); the engine's own quit says so too, but later.
+            if let Some(w) = CRASH_QUIT.get() {
+                w.begin_quit();
+            }
             let relaunch = relaunchable && started.elapsed() >= RELAUNCH_MIN_UPTIME;
             if relaunchable && !relaunch {
                 log::warn!("not starting again: the crash came {}s after the start", started.elapsed().as_secs());
@@ -1386,11 +1423,15 @@ mod window_end {
 
     #[test]
     fn a_panic_or_an_abort_is_a_crash_and_the_rest_is_a_close() {
-        assert_eq!(window_end(Some(101)), WindowEnd::Crashed, "an uncaught panic");
-        assert_eq!(window_end(Some(0xC000_0409_u32 as i32)), WindowEnd::Crashed, "an abort on Windows");
-        assert_eq!(window_end(Some(0)), WindowEnd::Closed);
-        assert_eq!(window_end(Some(1)), WindowEnd::Closed, "gave up: no key, not paired");
-        assert_eq!(window_end(None), WindowEnd::Closed);
+        assert_eq!(window_end(Some(101), None), WindowEnd::Crashed, "a panic");
+        assert_eq!(window_end(Some(0xC000_0409_u32 as i32), None), WindowEnd::Crashed, "an abort on Windows");
+        assert_eq!(window_end(Some(0xC000_0005_u32 as i32), None), WindowEnd::Crashed, "an access violation");
+        assert_eq!(window_end(None, Some(6)), WindowEnd::Crashed, "SIGABRT");
+        assert_eq!(window_end(Some(3), None), WindowEnd::AlreadyOpen);
+        assert_eq!(window_end(Some(0), None), WindowEnd::Closed);
+        assert_eq!(window_end(Some(1), None), WindowEnd::Closed, "gave up, or Task Manager");
+        assert_eq!(window_end(None, Some(15)), WindowEnd::Closed, "SIGTERM");
+        assert_eq!(window_end(None, None), WindowEnd::Closed);
     }
 }
 

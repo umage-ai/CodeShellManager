@@ -14,7 +14,13 @@
 //! reset, as on waking from sleep, and egui-wgpu panicked, #248) was not closed by the person: after
 //! [`RESTART_DELAY`] it is started again, unless the app began to quit meanwhile (then it stays
 //! remembered, and the next start opens it). A window that crashes within [`RESTART_MIN_UPTIME`] of
-//! its start is not started again, so a device that is still gone can't loop.
+//! its start, or more than [`MAX_RESTARTS`] times in [`RESTART_PERIOD`], is not started again (a
+//! device that is still gone can't loop) but stays remembered for the next start.
+//!
+//! A window that finds one onto its office already open brings that one forward and ends
+//! ([`WindowEnd::AlreadyOpen`]). When this app tracks no other window onto the office, the open
+//! one is a window the last run left behind (it crashed, and the window had not yet): the office
+//! stays remembered.
 //!
 //! At start [`RemoteWindows::reopen`] reads what was remembered (leniently: an entry that is not a
 //! plain host id is skipped), drops every office that is not paired any more, and opens the rest
@@ -37,6 +43,11 @@ pub const RESTART_MIN_UPTIME: Duration = Duration::from_secs(60);
 /// How long after a crash the window is started again: a reset graphics driver needs a moment, and
 /// an app that is crashing too has begun its quit by then.
 pub const RESTART_DELAY: Duration = Duration::from_secs(3);
+/// At most this many restarts of one office's window in [`RESTART_PERIOD`].
+pub const MAX_RESTARTS: usize = 3;
+pub const RESTART_PERIOD: Duration = Duration::from_secs(10 * 60);
+/// The exit code of a window that found one onto its office already open (`apps/codeshell`).
+pub const EXIT_ALREADY_OPEN: i32 = 3;
 
 /// How a window's process ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +57,8 @@ pub enum WindowEnd {
     Closed,
     /// It crashed (a panic or an abort).
     Crashed,
+    /// A window onto the office was already open: it brought that one forward and ended.
+    AlreadyOpen,
 }
 
 /// Starts the process of a remote window. The real one runs `codeshell --remote <host-id>` on a
@@ -73,6 +86,8 @@ struct Inner {
     open: BTreeMap<String, usize>,
     /// The app is quitting: a window ending now is not a close by the person.
     quitting: bool,
+    /// When each office's window was last started again after a crash (within [`RESTART_PERIOD`]).
+    restarts: BTreeMap<String, Vec<Instant>>,
 }
 
 /// The open remote windows of this run and what the last run left open.
@@ -162,11 +177,27 @@ impl RemoteWindows {
     /// person closing it; once the app is quitting it is not. Crashed, it is started again (see the
     /// module's doc). Runs on the spawner's thread, so the wait before the restart holds nothing else.
     fn ended(self: &Arc<Self>, host_id: &str, end: WindowEnd, ran: Duration) {
-        let (min_uptime, delay) = self.restart;
-        if end == WindowEnd::Crashed {
-            if ran < min_uptime {
-                log::warn!("remote windows: the window onto {host_id} crashed {}s after it started; not starting it again", ran.as_secs());
-            } else {
+        match end {
+            WindowEnd::Closed => {}
+            WindowEnd::AlreadyOpen => {
+                // No other window onto the office is tracked here: the open one is left from the
+                // last run, and the office stays remembered (see the module's doc).
+                if lock(&self.inner).open.get(host_id).is_none_or(|n| *n <= 1) {
+                    return;
+                }
+            }
+            WindowEnd::Crashed => {
+                // Not started again, or started again: either way not a close by the person, so the
+                // office's count stays and the file keeps it.
+                let (min_uptime, delay) = self.restart;
+                if ran < min_uptime {
+                    log::warn!("remote windows: the window onto {host_id} crashed {}s after it started; not starting it again", ran.as_secs());
+                    return;
+                }
+                if !self.take_restart(host_id) {
+                    log::warn!("remote windows: the window onto {host_id} crashed {MAX_RESTARTS} times in {} min; not starting it again", RESTART_PERIOD.as_secs() / 60);
+                    return;
+                }
                 if !delay.is_zero() {
                     std::thread::sleep(delay);
                 }
@@ -176,13 +207,26 @@ impl RemoteWindows {
                 }
                 log::warn!("remote windows: the window onto {host_id} crashed; starting it again");
                 match self.start(host_id) {
-                    // The office's count stays: the new window takes the crashed one's place.
                     Ok(()) => return,
                     Err(e) => log::warn!("remote windows: the window onto {host_id} could not start again: {e}"),
                 }
             }
         }
         self.ended_inner(host_id, false);
+    }
+
+    /// Counts a restart of `host_id`'s window; false when it has had [`MAX_RESTARTS`] in
+    /// [`RESTART_PERIOD`] already.
+    fn take_restart(&self, host_id: &str) -> bool {
+        let now = Instant::now();
+        let mut g = lock(&self.inner);
+        let times = g.restarts.entry(host_id.to_owned()).or_default();
+        times.retain(|t| now.duration_since(*t) < RESTART_PERIOD);
+        if times.len() >= MAX_RESTARTS {
+            return false;
+        }
+        times.push(now);
+        true
     }
 
     fn ended_inner(&self, host_id: &str, failed_to_start: bool) {
@@ -299,12 +343,65 @@ mod tests {
 
     /// As [`rig`], with the restart's minimum uptime `min_uptime` and no delay.
     fn rig_restart(min_uptime: Duration) -> (tempfile::TempDir, PathBuf, Arc<Fake>, Arc<RemoteWindows>) {
+        rig_restart_after(min_uptime, Duration::ZERO)
+    }
+
+    fn rig_restart_after(min_uptime: Duration, delay: Duration) -> (tempfile::TempDir, PathBuf, Arc<Fake>, Arc<RemoteWindows>) {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join(FILE);
         let fake = Arc::new(Fake::default());
         let mut rw = RemoteWindows::new(Some(file.clone()), fake.clone());
-        Arc::get_mut(&mut rw).unwrap().restart = (min_uptime, Duration::ZERO);
+        Arc::get_mut(&mut rw).unwrap().restart = (min_uptime, delay);
         (dir, file, fake, rw)
+    }
+
+    /// The window opened `n`th (from 0) found one onto its office already open.
+    fn already_open(fake: &Fake, n: usize) {
+        let f = fake.ended.lock().unwrap().remove(n);
+        f(WindowEnd::AlreadyOpen);
+    }
+
+    #[test]
+    fn a_window_that_keeps_crashing_is_started_again_only_so_often() {
+        let (_d, file, fake, rw) = rig_restart(Duration::ZERO);
+        rw.open("a1").unwrap();
+        for _ in 0..=MAX_RESTARTS {
+            fake.crash(0);
+        }
+        assert_eq!(fake.started().len(), 1 + MAX_RESTARTS);
+        assert_eq!(on_disk(&file), ["a1"], "not started again, but remembered for the next start");
+    }
+
+    #[test]
+    fn a_quit_during_the_wait_before_a_restart_starts_nothing() {
+        let (_d, file, fake, rw) = rig_restart_after(Duration::ZERO, Duration::from_millis(300));
+        rw.open("a1").unwrap();
+        let f = fake.ended.lock().unwrap().remove(0);
+        let waiting = std::thread::spawn(move || f(WindowEnd::Crashed));
+        std::thread::sleep(Duration::from_millis(50));
+        rw.begin_quit();
+        waiting.join().unwrap();
+        assert_eq!(fake.started(), ["a1"]);
+        assert_eq!(on_disk(&file), ["a1"]);
+    }
+
+    #[test]
+    fn a_window_left_by_the_last_run_keeps_its_office_remembered() {
+        // The reopen at start ran into the window the crashed run left open.
+        let (_d, file, fake, rw) = rig(Some(r#"{"open":["a1"]}"#));
+        rw.reopen(true, ids(&["a1"]));
+        already_open(&fake, 0);
+        assert_eq!(on_disk(&file), ["a1"]);
+    }
+
+    #[test]
+    fn a_second_open_of_a_tracked_window_does_not_count_twice() {
+        let (_d, file, fake, rw) = rig(None);
+        rw.open("a1").unwrap();
+        rw.open("a1").unwrap();
+        already_open(&fake, 1); // the second brought the first forward
+        fake.end(0); // the person closes the window
+        assert!(on_disk(&file).is_empty());
     }
 
     #[test]
@@ -320,12 +417,12 @@ mod tests {
     }
 
     #[test]
-    fn a_window_that_crashes_soon_after_its_start_is_not_started_again() {
+    fn a_window_that_crashes_soon_after_its_start_is_not_started_again_but_stays_remembered() {
         let (_d, file, fake, rw) = rig_restart(Duration::from_secs(3600));
         rw.open("a1").unwrap();
         fake.crash(0);
         assert_eq!(fake.started(), ["a1"]);
-        assert!(on_disk(&file).is_empty());
+        assert_eq!(on_disk(&file), ["a1"], "the next start opens it");
     }
 
     #[test]

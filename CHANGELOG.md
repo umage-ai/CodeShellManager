@@ -12,10 +12,11 @@ Release notes for 0.x (the WPF app, up to 0.11) are on the
   on a quit and starts again on its own, with your sessions restored, and says on start that it
   closed unexpectedly. A crash in the first minute after a start doesn't restart it, so it can't
   loop while the graphics device is still gone.
-- **A remote window that crashes opens again too.** The same graphics crash closed a window onto
-  an office whenever the laptop woke from sleep, and it stayed closed. Your laptop's CodeShellManager
-  now opens it again a few seconds later, reconnected to the office. If CodeShellManager is
-  crashing at the same moment, it reopens the window when it starts again.
+- **A remote window that crashes opens again too.** The same graphics crash could close a window onto
+  an office when the laptop woke from sleep, and it stayed closed. Your laptop's CodeShellManager
+  now opens it again a few seconds later, reconnected to the office. If CodeShellManager crashes
+  too, it reopens the window when it starts again. A window that crashes in its first minute, or
+  three times in ten minutes, is not opened again until CodeShellManager's next start.
 ### Fixed
 
 - **Windows: no more "Warning 1946" while installing.** On some PCs (PowerToys, OneDrive or an
