@@ -287,8 +287,7 @@ impl RemoteBackend {
     /// working in does not get to swap what they paste), only with the setting on, and the person
     /// is told which session did it.
     fn take_copy(&mut self, session: &str) -> Vec<Notice> {
-        // The office's own offer for the same copy (it arrives too) finds the slot empty or
-        // another session's copy, which it leaves for that session's offer.
+        // An offer for another session leaves the waiting copy alone.
         if self.clipboard.as_ref().is_none_or(|(from, _)| from != session) {
             return Vec::new();
         }

@@ -338,11 +338,42 @@ struct Stream {
     input_at: Option<Instant>,
 }
 
+/// Whether `input` is the person asking the program for something that may copy (see
+/// [`COPY_AFTER_INPUT`]). A focus report is not: it is sent when a pane is shown or focused, just as
+/// its missed output is replayed.
+fn asks_for_copy(input: &Input) -> bool {
+    match input {
+        Input::Key(_) | Input::Paste(_) => true,
+        Input::Mouse(bytes) => mouse_is_button(bytes),
+        Input::Focus(_) => false,
+    }
+}
+
+/// Whether a mouse report is a button going down or up, not motion or the wheel. Reads SGR
+/// (`ESC [ < b ; x ; y M|m`) and X10 (`ESC [ M b x y`) reports, the ones the terminal sends; a
+/// report in another form counts, so a copy is never lost to a form this does not read.
+fn mouse_is_button(bytes: &[u8]) -> bool {
+    let code = if let Some(rest) = bytes.strip_prefix(b"\x1b[<") {
+        let end = rest.iter().position(|b| !b.is_ascii_digit()).unwrap_or(rest.len());
+        rest.get(..end).and_then(|d| std::str::from_utf8(d).ok()).and_then(|d| d.parse::<u32>().ok())
+    } else if let Some(rest) = bytes.strip_prefix(b"\x1b[M") {
+        rest.first().map(|b| u32::from(*b).saturating_sub(32))
+    } else {
+        None
+    };
+    // Bit 32: motion; bit 64: the wheel.
+    code.is_none_or(|c| c & (32 | 64) == 0)
+}
+
 /// How long after the person's last input to a pane a copy by its program (OSC 52) still counts.
-/// A copy is what a key or a mouse selection just asked for (Claude Code copies on Ctrl+C and on a
-/// selection). Output replayed when a hidden pane is shown again or the link comes back has no
-/// input before it, so a copy made meanwhile does not overwrite what the person copied since; nor
-/// does a program that writes the clipboard on its own.
+/// A copy is what a key or a mouse click just asked for (Claude Code copies on Ctrl+C and when a
+/// mouse selection ends). Input is a key, a paste, or a mouse button going down or up: not a focus
+/// report, not motion (a program that tracks every move would see one while the pointer rests on
+/// the pane) and not the wheel. Output replayed when a hidden pane is shown again has no input
+/// before it (the pane's stream starts afresh), so a copy made meanwhile does not overwrite what
+/// the person copied since; nor does a program that writes the clipboard on its own. After a
+/// reconnect the streams keep their last input, so a copy asked for just before the link dropped
+/// still arrives if the link is back within this time.
 pub(crate) const COPY_AFTER_INPUT: Duration = Duration::from_secs(5);
 
 /// How a live connection ended.
@@ -683,9 +714,7 @@ impl Worker {
             }
             Cmd::Input { stream, input } => {
                 if let Some(s) = self.streams.get_mut(&stream) {
-                    // The person's own input; a focus report is sent when a pane is shown or focused,
-                    // just as its missed output is replayed, so it does not count.
-                    if !matches!(input, Input::Focus(_)) {
+                    if asks_for_copy(&input) {
                         s.input_at = Some(Instant::now());
                     }
                     let _ = conn.input(stream, input);
@@ -1142,6 +1171,21 @@ mod tests {
             state: Arc::new(AtomicU8::new(RUNNING)),
             input_at: None,
         }
+    }
+
+    /// A key, a paste and a click ask for a copy; a focus report, motion and the wheel do not.
+    #[test]
+    fn only_a_key_a_paste_or_a_click_opens_the_copy_window() {
+        assert!(asks_for_copy(&Input::Key(b"y".to_vec())));
+        assert!(asks_for_copy(&Input::Paste("x".into())));
+        assert!(!asks_for_copy(&Input::Focus(true)));
+        assert!(asks_for_copy(&Input::Mouse(b"\x1b[<0;10;5M".to_vec())), "SGR press");
+        assert!(asks_for_copy(&Input::Mouse(b"\x1b[<0;12;5m".to_vec())), "SGR release");
+        assert!(!asks_for_copy(&Input::Mouse(b"\x1b[<35;10;5M".to_vec())), "SGR motion");
+        assert!(!asks_for_copy(&Input::Mouse(b"\x1b[<64;10;5M".to_vec())), "SGR wheel");
+        assert!(asks_for_copy(&Input::Mouse(b"\x1b[M ++".to_vec())), "X10 press");
+        assert!(!asks_for_copy(&Input::Mouse(b"\x1b[MC++".to_vec())), "X10 motion");
+        assert!(asks_for_copy(&Input::Mouse(b"odd".to_vec())), "an unread form counts");
     }
 
     /// A program that copies in a loop leaves one copy waiting, the newest, and one wake.

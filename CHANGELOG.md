@@ -21,8 +21,8 @@ Release notes for 0.x (the WPF app, up to 0.11) are on the
   running window to keep the pin and the window on one taskbar button.
 - **Remote window: a copy made by the program in a session lands on your laptop.** Claude Code
   copies a selection (and Ctrl+C) by asking the terminal to set the clipboard. In a remote window
-  that copy went to the office's clipboard, so pasting on the laptop gave the old text. It now goes
-  to the laptop's clipboard, from the pane you are using, right after you type or select in it,
+  that copy went only to the office's clipboard, so pasting on the laptop gave the old text. It now
+  also goes to the laptop's clipboard, from the pane you are using, right after you type or click in it,
   when the laptop's *Let programs copy to the clipboard* setting is on. Only the laptop says
   "Copied" now, not the office as well.
 

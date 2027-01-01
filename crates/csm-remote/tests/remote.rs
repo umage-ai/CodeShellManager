@@ -14,7 +14,7 @@ use common::*;
 use csm_engine::{Caller, ToolError};
 use csm_remote::{LinkState, RemoteBackend};
 use csm_term::GridSize;
-use csm_ui::terminal::{SourceState, TerminalSource};
+use csm_ui::terminal::SourceState;
 
 use csm_ui::backend::{Backend as UiBackend, ToolPort};
 
@@ -650,15 +650,25 @@ fn a_copy_by_a_remote_program_reaches_the_laptops_clipboard_from_the_pane_in_use
     settle(&mut b, "the pane's screen", |b| b.terminal(&id).is_some_and(|t| matches!(t.state(), SourceState::Running)));
 
     // No input to the pane before it (as with output replayed when a pane is shown again): this
-    // copy does not count.
-    pty.emit(b"\x1b]52;c;bm90IGFza2VkIGZvcg==\x07");
-    // The person types (or selects with the mouse), and the program copies.
-    b.terminal(&id).unwrap().write(b"y");
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !pty.written().contains(&b'y') {
-        assert!(Instant::now() < deadline, "the key did not reach the office");
-        std::thread::sleep(Duration::from_millis(5));
+    // copy does not count. The text after it shows it has reached the laptop's pane.
+    pty.emit(b"\x1b]52;c;bm90IGFza2VkIGZvcg==\x07uninvited-copy-seen");
+    settle(&mut b, "the uninvited copy on the laptop", |b| {
+        b.terminal(&id).is_some_and(|t| text_of(&screen_of_pane(t.as_ref())).contains("uninvited-copy-seen"))
+    });
+    let (_, events) = b.poll();
+    for e in &events {
+        assert!(!b.on_event(e).iter().any(|n| matches!(n, Notice::Clipboard(_))), "a copy nobody asked for: {e:?}");
     }
+    // The person types (or clicks), and the program copies.
+    let type_key = |b: &RemoteBackend, key: u8| {
+        b.terminal(&id).unwrap().write(&[key]);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !pty.written().contains(&key) {
+            assert!(Instant::now() < deadline, "the key did not reach the office");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    type_key(&b, b'y');
     pty.emit(b"\x1b]52;c;Y29waWVkIG9uIHRoZSBvZmZpY2U=\x07");
     let notices = wait_copy(&mut b, "the copy");
     assert!(notices.iter().any(|n| matches!(n, Notice::Clipboard(t) if t == "copied on the office")), "only the asked-for copy: {notices:?}");
@@ -668,6 +678,7 @@ fn a_copy_by_a_remote_program_reaches_the_laptops_clipboard_from_the_pane_in_use
 
     // Shown but not the pane in use: its copy does not touch the clipboard.
     b.show_panes(std::slice::from_ref(&id), None);
+    type_key(&b, b'z');
     pty.emit(b"\x1b]52;c;ZnJvbSBhIHBhbmUgbm90IGluIHVzZQ==\x07");
     let offered = wait_event(&mut b, "the second copy", |e| matches!(e, csm_engine::Event::ClipboardOffered { .. }).then(|| e.clone()));
     assert!(b.on_event(&offered).is_empty());
