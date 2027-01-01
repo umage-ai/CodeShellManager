@@ -577,13 +577,14 @@ fn claude_process_running() -> bool {
 /// Starts a remote window as a process of its own (`remote_window_open`, and the reopen at start):
 /// this exe, by argv, `--remote <host-id>`, with the same state folder. The child starts on a thread
 /// of its own, never on the caller's; `spawn` returns once that thread is started. The thread
-/// reports when the child ends, so the open windows can be remembered (`csm_engine::remote_windows`).
+/// reports when the child ends and how (`window_end`), so the open windows can be remembered and a
+/// crashed one started again (`csm_engine::remote_windows`).
 struct ProcessSpawner {
     config_dir: Option<PathBuf>,
 }
 
 impl csm_engine::WindowSpawner for ProcessSpawner {
-    fn spawn(&self, host_id: &str, ended: Box<dyn FnOnce() + Send>) -> Result<(), String> {
+    fn spawn(&self, host_id: &str, ended: Box<dyn FnOnce(csm_engine::WindowEnd) + Send>) -> Result<(), String> {
         let exe = std::env::current_exe().map_err(|e| format!("this program's path is not known: {e}"))?;
         let mut argv = vec!["--remote".to_owned(), host_id.to_owned()];
         if let Some(dir) = &self.config_dir {
@@ -594,10 +595,10 @@ impl csm_engine::WindowSpawner for ProcessSpawner {
         let cell = Arc::new(std::sync::Mutex::new(Some(ended)));
         let on_end = {
             let cell = cell.clone();
-            move || {
+            move |end: csm_engine::WindowEnd| {
                 let f = cell.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
                 if let Some(f) = f {
-                    f();
+                    f(end);
                 }
             }
         };
@@ -607,13 +608,27 @@ impl csm_engine::WindowSpawner for ProcessSpawner {
         std::thread::Builder::new()
             .name("csm-remote-spawn".into())
             .spawn(move || {
-                if let Err(e) = csm_engine::proc::spawn_detached_notify(&exe, &argv, None, Box::new(thread_end.clone())) {
+                let notify = thread_end.clone();
+                let reaped = Box::new(move |status: Option<std::process::ExitStatus>| notify(window_end(status.and_then(|s| s.code()))));
+                if let Err(e) = csm_engine::proc::spawn_detached_notify(&exe, &argv, None, reaped) {
                     log::warn!("remote window: could not start it: {e}");
-                    thread_end();
+                    thread_end(csm_engine::WindowEnd::Closed);
                 }
             })
             .map(|_| ())
             .map_err(|e| format!("no thread to start the window on: {e}"))
+    }
+}
+
+/// How a remote window's process ended, from its exit code. A panic that leaves `main` exits with
+/// 101 (Rust's code for it), and an abort or a fault with a Windows NTSTATUS error (negative as an
+/// `i32`): crashed. Anything else is the window ending on its own terms: 0 for a close or a
+/// disconnect, 1 when it gave up (no key, an office not paired), no code for a Unix signal or a
+/// status that could not be read. Pure.
+fn window_end(code: Option<i32>) -> csm_engine::WindowEnd {
+    match code {
+        Some(c) if c == 101 || c < 0 => csm_engine::WindowEnd::Crashed,
+        _ => csm_engine::WindowEnd::Closed,
     }
 }
 
@@ -1361,6 +1376,21 @@ mod open_folder_args {
         assert!(!explorer_menu_allowed(&Args { remote: Some("h".into()), ..Args::default() }, false));
         assert!(!explorer_menu_allowed(&Args { config_dir: Some("x".into()), ..Args::default() }, false));
         assert!(!explorer_menu_allowed(&Args::default(), true));
+    }
+}
+
+#[cfg(test)]
+mod window_end {
+    use super::window_end;
+    use csm_engine::WindowEnd;
+
+    #[test]
+    fn a_panic_or_an_abort_is_a_crash_and_the_rest_is_a_close() {
+        assert_eq!(window_end(Some(101)), WindowEnd::Crashed, "an uncaught panic");
+        assert_eq!(window_end(Some(0xC000_0409_u32 as i32)), WindowEnd::Crashed, "an abort on Windows");
+        assert_eq!(window_end(Some(0)), WindowEnd::Closed);
+        assert_eq!(window_end(Some(1)), WindowEnd::Closed, "gave up: no key, not paired");
+        assert_eq!(window_end(None), WindowEnd::Closed);
     }
 }
 
